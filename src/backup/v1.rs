@@ -1,0 +1,166 @@
+//! Version 1 of the backup file (`design/backup-format.md`): the typed records
+//! that are written by the export and read by the restore.
+//!
+//! Every field except the lists is optional when reading (rule 2: a missing field
+//! is its default) and unknown fields are ignored (rule 3). Values stay plain
+//! text and numbers here; the restore checks them with the app's own rules
+//! ([`super::check`]). A future version gets its own module and a converter to the
+//! current one (rule 4).
+
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// Reads a list where `null` counts as empty (rule 2: a missing or `null` list is
+/// empty).
+fn list<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// The whole file.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Backup {
+    /// Always `bocka-backup`.
+    pub format: String,
+    /// The format version (1).
+    pub version: u32,
+    /// When the file was made (RFC 3339, UTC); informational.
+    pub exported_at: Option<String>,
+    /// The app version that made the file; informational.
+    pub app_version: Option<String>,
+    /// The instance's time zone when the file was made; informational.
+    pub time_zone: Option<String>,
+    /// All tags.
+    #[serde(deserialize_with = "list")]
+    pub tags: Vec<Tag>,
+    /// All tasks, active and completed.
+    #[serde(deserialize_with = "list")]
+    pub tasks: Vec<Task>,
+    /// All custom views.
+    #[serde(deserialize_with = "list")]
+    pub views: Vec<View>,
+    /// All events.
+    #[serde(deserialize_with = "list")]
+    pub events: Vec<Event>,
+}
+
+/// A tag.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tag {
+    /// Public id (UUID).
+    pub id: Option<String>,
+    /// Display name.
+    pub name: Option<String>,
+    /// Creation instant.
+    pub created_at: Option<String>,
+}
+
+/// A task with its tags and its recurrence rule.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Task {
+    /// Public id (UUID).
+    pub id: Option<String>,
+    /// Title.
+    pub title: Option<String>,
+    /// Description, `null` for none.
+    pub description: Option<String>,
+    /// Due date `YYYY-MM-DD`.
+    pub due_date: Option<String>,
+    /// Start date `YYYY-MM-DD`.
+    pub start_date: Option<String>,
+    /// Reminder time `HH:MM`.
+    pub remind_at: Option<String>,
+    /// Creation instant.
+    pub created_at: Option<String>,
+    /// Completion instant, `null` while the task is active.
+    pub completed_at: Option<String>,
+    /// Instant of the latest check of a recurring task.
+    pub last_completed_at: Option<String>,
+    /// Ids of the task's tags.
+    #[serde(deserialize_with = "list")]
+    pub tags: Vec<String>,
+    /// The repeat rule, `null` for none.
+    pub recurrence: Option<Recurrence>,
+}
+
+/// A repeat rule with its stored state.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Recurrence {
+    /// Kind name (`weekly`, `monthly_day`, ...).
+    pub kind: Option<String>,
+    /// Interval length.
+    pub n: Option<i64>,
+    /// Interval unit (`day`, `week`, `month`).
+    pub unit: Option<String>,
+    /// Weekday 1 (Monday) to 7.
+    pub weekday: Option<i64>,
+    /// Month 1 to 12.
+    pub month: Option<i64>,
+    /// Day of the month.
+    pub day: Option<i64>,
+    /// The date the rule counts from.
+    pub anchor: Option<String>,
+    /// False once the rule has ended; a missing value means active.
+    pub active: Option<bool>,
+    /// Due date before the latest check (for undo).
+    pub prev_due_date: Option<String>,
+    /// Start date before the latest check (for undo).
+    pub prev_start_date: Option<String>,
+}
+
+/// A custom view.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct View {
+    /// Public id (UUID).
+    pub id: Option<String>,
+    /// Name.
+    pub name: Option<String>,
+    /// `all` or `any`.
+    pub match_mode: Option<String>,
+    /// Start date range, first day.
+    pub start_from: Option<String>,
+    /// Start date range, last day.
+    pub start_to: Option<String>,
+    /// Due date range, first day.
+    pub due_from: Option<String>,
+    /// Due date range, last day.
+    pub due_to: Option<String>,
+    /// `due` or `start`.
+    pub window_basis: Option<String>,
+    /// Days of the rolling window.
+    pub window_days: Option<i64>,
+    /// Ids of the view's tags.
+    #[serde(deserialize_with = "list")]
+    pub tags: Vec<String>,
+    /// Creation instant.
+    pub created_at: Option<String>,
+}
+
+/// An event.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Event {
+    /// Public id (UUID).
+    pub id: Option<String>,
+    /// Name.
+    pub name: Option<String>,
+    /// First day.
+    pub start_date: Option<String>,
+    /// Last day.
+    pub end_date: Option<String>,
+    /// Ids of the event's tags.
+    #[serde(deserialize_with = "list")]
+    pub tags: Vec<String>,
+    /// Ids of the recurring tasks the event pauses.
+    #[serde(deserialize_with = "list")]
+    pub pauses: Vec<String>,
+    /// Creation instant.
+    pub created_at: Option<String>,
+}

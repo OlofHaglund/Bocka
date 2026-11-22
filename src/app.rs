@@ -7,11 +7,20 @@ use leptos_router::{
     components::{Route, Router, Routes},
 };
 
+use crate::pages::{HomePage, LoginPage, SettingsPage, SetupPage};
+
 /// Full HTML document rendered by the server around [`App`].
+///
+/// `<html>` carries `data-theme` (`system`, `light` or `dark`) from the `theme`
+/// cookie on every page, including login and setup (APP007).
 pub fn shell(options: LeptosOptions) -> impl IntoView {
+    let theme = crate::theme::current().as_str();
+    // The page's Content-Security-Policy carries this render's script nonce.
+    #[cfg(feature = "ssr")]
+    crate::security_headers::set_page_csp();
     view! {
         <!DOCTYPE html>
-        <html lang="en">
+        <html lang="en" data-theme=theme>
             <head>
                 <meta charset="utf-8"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
@@ -32,23 +41,17 @@ pub fn App() -> impl IntoView {
     provide_meta_context();
 
     view! {
-        <Stylesheet id="leptos" href="/pkg/todo-list.css"/>
-        <Title text="TODO-list"/>
+        <Stylesheet id="leptos" href="/pkg/bocka.css"/>
+        <Title text="Bocka"/>
         <Router>
             <main>
                 <Routes fallback=|| "Page not found.".into_view()>
                     <Route path=StaticSegment("") view=HomePage/>
+                    <Route path=StaticSegment("login") view=LoginPage/>
+                    <Route path=StaticSegment("setup") view=SetupPage/>
+                    <Route path=StaticSegment("settings") view=SettingsPage/>
                 </Routes>
             </main>
         </Router>
-    }
-}
-
-/// Landing page placeholder until the first use case is implemented.
-#[component]
-fn HomePage() -> impl IntoView {
-    view! {
-        <h1>"TODO-list"</h1>
-        <p>"Empty project shell."</p>
     }
 }

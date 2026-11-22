@@ -1,0 +1,351 @@
+//! Small browser-only helpers (JavaScript through `wasm-bindgen`) for what the
+//! framework has no safe call for: the `tz` cookie, modal dialogs, focus, the
+//! text caret, the notification permission, service worker and push
+//! subscription of reminders (TK006) and the notification switch (APP005,
+//! APP006), the theme cookie (APP007) and the context menu's focus and
+//! long-press handling (VL003, TK007). In the server build (and when only checking the code) the same
+//! functions exist as no-ops, so components compile for both targets; they are
+//! only ever called from event handlers and effects that run in the browser.
+
+#[cfg(feature = "hydrate")]
+mod imp {
+    use leptos::web_sys::Element;
+    use wasm_bindgen::{JsValue, prelude::wasm_bindgen};
+
+    #[wasm_bindgen(inline_js = r#"
+export function sync_time_zone() {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (!zone) return false;
+    const current = document.cookie.split('; ').find((c) => c.startsWith('tz='));
+    if (current && current.slice(3) === zone) return false;
+    document.cookie = 'tz=' + zone + '; Path=/; Max-Age=31536000; SameSite=Lax; Secure';
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+export function open_modal(el) {
+  if (!el || el.open) return;
+  el.__opener = document.activeElement;
+  el.showModal();
+}
+export function close_modal(el) {
+  if (!el || !el.open) return;
+  el.close();
+  const opener = el.__opener;
+  el.__opener = null;
+  if (opener && opener.focus && document.contains(opener)) opener.focus();
+}
+export function blur_active() {
+  const el = document.activeElement;
+  if (el && el !== document.body && el.blur) el.blur();
+}
+function bytes_of(key) {
+  const text = key.replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(text + '='.repeat((4 - (text.length % 4)) % 4));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
+}
+function text_of(buffer) {
+  return btoa(String.fromCharCode(...new Uint8Array(buffer)))
+    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+const PUSH_OFF = 'push_off';
+export function push_off() {
+  try { return localStorage.getItem(PUSH_OFF) === '1'; } catch (e) { return false; }
+}
+export function set_push_off(off) {
+  try {
+    if (off) localStorage.setItem(PUSH_OFF, '1'); else localStorage.removeItem(PUSH_OFF);
+  } catch (e) {}
+}
+function push_supported() {
+  return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+}
+async function existing_subscription() {
+  if (!push_supported()) return null;
+  const registration = await navigator.serviceWorker.getRegistration('/');
+  return registration ? registration.pushManager.getSubscription() : null;
+}
+async function status() {
+  if (!push_supported()) return 'unsupported';
+  if (Notification.permission === 'denied') return 'denied';
+  if (push_off()) return 'off';
+  const sub = await existing_subscription();
+  if (!sub) return 'off';
+  return 'on\n' + sub.endpoint;
+}
+export function push_status(done) {
+  status().then(done, () => done('error'));
+}
+export function unsubscribe_push(done) {
+  existing_subscription()
+    .then((sub) => (sub ? sub.unsubscribe() : true))
+    .then(() => done('ok'), () => done('error'));
+}
+async function subscribe(key, force) {
+  if (!push_supported()) {
+    return 'unsupported';
+  }
+  if (!force && push_off()) return 'off';
+  let permission = Notification.permission;
+  if (permission === 'default') permission = await Notification.requestPermission();
+  if (permission !== 'granted') return 'denied';
+  const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+  await navigator.serviceWorker.ready;
+  const options = { userVisibleOnly: true, applicationServerKey: bytes_of(key) };
+  let sub = await registration.pushManager.getSubscription();
+  if (!sub) {
+    sub = await registration.pushManager.subscribe(options);
+  }
+  let p256dh = sub.getKey('p256dh');
+  if (!p256dh || text_of(p256dh).length === 0) return 'error';
+  return sub.endpoint + '\n' + text_of(p256dh) + '\n' + text_of(sub.getKey('auth'));
+}
+export function subscribe_push(key, force, done) {
+  subscribe(key, force).then(done, () => done('error'));
+}
+export function set_theme(value) {
+  if (value !== 'system' && value !== 'light' && value !== 'dark') return;
+  document.cookie = 'theme=' + value + '; Path=/; Max-Age=31536000; SameSite=Lax; Secure';
+  document.documentElement.setAttribute('data-theme', value);
+}
+export function document_theme() {
+  return document.documentElement.getAttribute('data-theme') || 'system';
+}
+export function remember_focus() { window.__menu_opener = document.activeElement; }
+export function restore_focus() {
+  const el = window.__menu_opener;
+  window.__menu_opener = null;
+  if (el && el.focus && document.contains(el)) el.focus();
+}
+export function focus_menu(x, y) {
+  requestAnimationFrame(() => {
+    const menu = document.querySelector('.context-menu');
+    if (!menu) return;
+    // Positioned through the style object, not a style attribute: the CSP forbids inline styles.
+    menu.style.left = x + 'px';
+    menu.style.top = y + 'px';
+    const box = menu.getBoundingClientRect();
+    if (box.right > window.innerWidth) menu.style.left = Math.max(0, window.innerWidth - box.width - 4) + 'px';
+    if (box.bottom > window.innerHeight) menu.style.top = Math.max(0, window.innerHeight - box.height - 4) + 'px';
+    const item = menu.querySelector('[role="menuitem"]');
+    if (item) item.focus();
+  });
+}
+export function menu_step(menu, delta) {
+  const items = Array.from(menu.querySelectorAll('[role="menuitem"]'));
+  if (!items.length) return;
+  let i = items.indexOf(document.activeElement);
+  i = i < 0 ? 0 : (i + delta + items.length) % items.length;
+  items[i].focus();
+}
+export function anchor_x(el) { return Math.round(el.getBoundingClientRect().left + 8); }
+export function anchor_y(el) { return Math.round(el.getBoundingClientRect().bottom); }
+export function install_long_press() {
+  if (window.__long_press) return;
+  window.__long_press = true;
+  let timer = null;
+  const clear = () => { if (timer) { clearTimeout(timer); timer = null; } };
+  document.addEventListener('touchstart', (ev) => {
+    clear();
+    if (ev.touches.length !== 1) return;
+    const touch = ev.touches[0];
+    const target = ev.target && ev.target.closest ? ev.target.closest('[data-menu]') : null;
+    if (!target) return;
+    timer = setTimeout(() => {
+      timer = null;
+      target.dispatchEvent(new MouseEvent('contextmenu', {
+        bubbles: true, cancelable: true, clientX: touch.clientX, clientY: touch.clientY,
+      }));
+    }, 600);
+  }, { passive: true });
+  ['touchend', 'touchmove', 'touchcancel'].forEach((name) =>
+    document.addEventListener(name, clear, { passive: true }));
+}
+const DISMISSED = 'reminders_dismissed';
+function dismissed_list() {
+  try { return JSON.parse(localStorage.getItem(DISMISSED) || '[]'); } catch (e) { return []; }
+}
+export function reminder_dismissed(key) { return dismissed_list().includes(key); }
+export function dismiss_reminder(key) {
+  try {
+    const list = dismissed_list().filter((k) => k !== key);
+    list.push(key);
+    localStorage.setItem(DISMISSED, JSON.stringify(list.slice(-200)));
+  } catch (e) {}
+}
+export function on_push_message(done) {
+  window.__reminder_callback = done;
+  if (window.__reminder_listener || !('serviceWorker' in navigator)) return;
+  window.__reminder_listener = true;
+  navigator.serviceWorker.addEventListener('message', () => {
+    if (window.__reminder_callback) window.__reminder_callback();
+  });
+}
+export function set_caret(el, pos) { if (el && el.setSelectionRange) el.setSelectionRange(pos, pos); }
+export function caret(el) { return (el && el.selectionStart) || 0; }
+"#)]
+    extern "C" {
+        /// Writes the `tz` cookie when it is missing or different; true if it changed.
+        pub fn sync_time_zone() -> bool;
+        /// Opens the `<dialog>` as a modal (focus trap, backdrop, inert page) and
+        /// remembers the focused element, which gets focus back on close.
+        pub fn open_modal(el: &Element);
+        /// Closes the `<dialog>` if it is open and returns focus to its opener.
+        pub fn close_modal(el: &Element);
+        /// Removes focus from the focused element, so its `blur` handler runs.
+        pub fn blur_active();
+        /// Asks for notification permission, registers `/sw.js` and subscribes to push
+        /// with the public VAPID key `key`; calls `done` with `unsupported`, `denied`,
+        /// `error`, `off` (this device was switched off and `force` is false), or
+        /// `endpoint\np256dh\nauth`.
+        #[wasm_bindgen(js_name = subscribe_push)]
+        pub fn subscribe_push_js(key: &str, force: bool, done: &JsValue);
+        /// Reads the browser's push state and calls `done` with `unsupported`,
+        /// `denied`, `off`, `error`, or `on\nendpoint`.
+        #[wasm_bindgen(js_name = push_status)]
+        pub fn push_status_js(done: &JsValue);
+        /// Unsubscribes this browser from push; calls `done` with `ok` or `error`.
+        #[wasm_bindgen(js_name = unsubscribe_push)]
+        pub fn unsubscribe_push_js(done: &JsValue);
+        /// True when notifications were switched off on this device (`localStorage`).
+        pub fn push_off() -> bool;
+        /// Remembers that notifications were switched off (true) or on (false).
+        pub fn set_push_off(off: bool);
+        /// Stores the theme cookie and sets `data-theme` on `<html>`; only the three
+        /// fixed words are accepted.
+        pub fn set_theme(value: &str);
+        /// The `data-theme` of `<html>` (`system` when missing).
+        pub fn document_theme() -> String;
+        /// Remembers the focused element, which `restore_focus` gives focus back to.
+        pub fn remember_focus();
+        /// Returns focus to the element saved by `remember_focus`.
+        pub fn restore_focus();
+        /// Moves focus to the first item of the open context menu (after it was
+        /// drawn), places it at window pixels `x`, `y` and keeps it inside the window.
+        pub fn focus_menu(x: i32, y: i32);
+        /// Moves focus to the next (1) or previous (-1) item of the menu.
+        pub fn menu_step(menu: &Element, delta: i32);
+        /// Left edge of an element in window pixels, for a menu opened by keyboard.
+        pub fn anchor_x(el: &Element) -> i32;
+        /// Bottom edge of an element in window pixels.
+        pub fn anchor_y(el: &Element) -> i32;
+        /// Turns a long press on an element with `data-menu` into a `contextmenu`
+        /// event (touch devices that do not send one); installed once.
+        pub fn install_long_press();
+        /// True when the reminder `key` was dismissed in this browser.
+        pub fn reminder_dismissed(key: &str) -> bool;
+        /// Remembers in this browser that the reminder `key` was dismissed.
+        pub fn dismiss_reminder(key: &str);
+        /// Calls `done` whenever the service worker posts a push message to the page.
+        #[wasm_bindgen(js_name = on_push_message)]
+        pub fn on_push_message_js(done: &JsValue);
+        /// Puts the text caret of an input or text area at `pos` (UTF-16 units).
+        pub fn set_caret(el: &Element, pos: u32);
+        /// The caret position of an input or text area (UTF-16 units).
+        pub fn caret(el: &Element) -> u32;
+    }
+}
+
+/// Subscribes this browser to push (permission, service worker, subscription) and
+/// calls `done` once with the outcome: `unsupported`, `denied`, `error`, `off`, or
+/// the three lines `endpoint`, `p256dh` and `auth`. `force` is true only for the
+/// settings switch: without it a device that was switched off stays off (`off`).
+#[cfg(feature = "hydrate")]
+pub fn subscribe_push(key: &str, force: bool, done: impl FnOnce(String) + 'static) {
+    let callback = wasm_bindgen::closure::Closure::once_into_js(done);
+    imp::subscribe_push_js(key, force, &callback);
+}
+
+/// Reads this browser's push state and calls `done` once: `unsupported`,
+/// `denied`, `off`, `error`, or `on` and the endpoint on a second line.
+#[cfg(feature = "hydrate")]
+pub fn push_status(done: impl FnOnce(String) + 'static) {
+    let callback = wasm_bindgen::closure::Closure::once_into_js(done);
+    imp::push_status_js(&callback);
+}
+
+/// Unsubscribes this browser from push and calls `done` once with `ok` or `error`.
+#[cfg(feature = "hydrate")]
+pub fn unsubscribe_push(done: impl FnOnce(String) + 'static) {
+    let callback = wasm_bindgen::closure::Closure::once_into_js(done);
+    imp::unsubscribe_push_js(&callback);
+}
+
+/// Calls `done` whenever the service worker posts a push message to the page (a
+/// reminder just fired); the latest callback replaces earlier ones.
+#[cfg(feature = "hydrate")]
+pub fn on_push_message(done: impl Fn() + 'static) {
+    let callback = wasm_bindgen::closure::Closure::<dyn Fn()>::new(done).into_js_value();
+    imp::on_push_message_js(&callback);
+}
+
+#[cfg(feature = "hydrate")]
+pub use imp::*;
+
+/// Server build: no browser, nothing to do.
+#[cfg(not(feature = "hydrate"))]
+mod noop {
+    use leptos::web_sys::Element;
+
+    /// No-op outside the browser.
+    pub fn open_modal(_: &Element) {}
+    /// No-op outside the browser.
+    pub fn close_modal(_: &Element) {}
+    /// No-op outside the browser.
+    pub fn blur_active() {}
+    /// No-op outside the browser.
+    pub fn set_caret(_: &Element, _: u32) {}
+    /// Always 0 outside the browser.
+    pub fn caret(_: &Element) -> u32 {
+        0
+    }
+    /// No-op outside the browser.
+    pub fn subscribe_push(_: &str, _: bool, _: impl FnOnce(String) + 'static) {}
+    /// No-op outside the browser.
+    pub fn push_status(_: impl FnOnce(String) + 'static) {}
+    /// No-op outside the browser.
+    pub fn unsubscribe_push(_: impl FnOnce(String) + 'static) {}
+    /// Never switched off outside the browser.
+    pub fn push_off() -> bool {
+        false
+    }
+    /// No-op outside the browser.
+    pub fn set_push_off(_: bool) {}
+    /// No-op outside the browser.
+    pub fn set_theme(_: &str) {}
+    /// Always `system` outside the browser (the server reads the cookie itself).
+    pub fn document_theme() -> String {
+        "system".to_owned()
+    }
+    /// No-op outside the browser.
+    pub fn remember_focus() {}
+    /// No-op outside the browser.
+    pub fn restore_focus() {}
+    /// No-op outside the browser.
+    pub fn focus_menu(_: i32, _: i32) {}
+    /// No-op outside the browser.
+    pub fn menu_step(_: &Element, _: i32) {}
+    /// Always 0 outside the browser.
+    pub fn anchor_x(_: &Element) -> i32 {
+        0
+    }
+    /// Always 0 outside the browser.
+    pub fn anchor_y(_: &Element) -> i32 {
+        0
+    }
+    /// No-op outside the browser.
+    pub fn install_long_press() {}
+    /// Never dismissed outside the browser.
+    pub fn reminder_dismissed(_: &str) -> bool {
+        false
+    }
+    /// No-op outside the browser.
+    pub fn dismiss_reminder(_: &str) {}
+    /// No-op outside the browser.
+    pub fn on_push_message(_: impl Fn() + 'static) {}
+}
+
+#[cfg(not(feature = "hydrate"))]
+pub use noop::*;

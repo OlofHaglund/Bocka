@@ -1,0 +1,121 @@
+# One pod with two containers: the app and its own Postgres (DP001).
+# Create the Secret first (secret.example.yaml / README). Apply with:
+#   kubectl apply -f deploy/kubernetes/bocka.yaml
+# Local test with podman: podman kube play --publish 127.0.0.1:3000:3000 ...
+# (README). Set the image below to a published one
+# (ghcr.io/<owner>/bocka:<tag>, README "Publishing the image") or to the one
+# you built and pushed.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: bocka-data
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: bocka
+  labels:
+    app: bocka
+spec:
+  # One replica and Recreate: two Postgres processes must never share the volume.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: bocka
+  template:
+    metadata:
+      labels:
+        app: bocka
+    spec:
+      automountServiceAccountToken: false
+      # fsGroup makes the volume writable for the postgres user (UID 70).
+      securityContext:
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: app
+          image: localhost/bocka:dev
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+          env:
+            # The app builds DATABASE_URL from these three variables when
+            # DATABASE_URL is not set (src/config.rs). The `$(VAR)` form does
+            # not work in `podman kube play`, and `kubectl exec` sessions such
+            # as reset-password get the same variables this way.
+            - name: POSTGRES_USER
+              valueFrom: {secretKeyRef: {name: bocka-db, key: POSTGRES_USER}}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: bocka-db, key: POSTGRES_PASSWORD}}
+            - name: POSTGRES_DB
+              valueFrom: {secretKeyRef: {name: bocka-db, key: POSTGRES_DB}}
+            # true only when every request passes the Ingress (AS-2).
+            - name: TRUST_PROXY
+              value: "false"
+          startupProbe:
+            httpGet: {path: /healthz, port: 3000}
+            periodSeconds: 3
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: {path: /healthz, port: 3000}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /healthz, port: 3000}
+            periodSeconds: 20
+            failureThreshold: 6
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+        - name: postgres
+          image: docker.io/library/postgres:17-alpine
+          args: ["-c", "listen_addresses=localhost"]
+          env:
+            - name: POSTGRES_USER
+              valueFrom: {secretKeyRef: {name: bocka-db, key: POSTGRES_USER}}
+            - name: POSTGRES_PASSWORD
+              valueFrom: {secretKeyRef: {name: bocka-db, key: POSTGRES_PASSWORD}}
+            - name: POSTGRES_DB
+              valueFrom: {secretKeyRef: {name: bocka-db, key: POSTGRES_DB}}
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+            periodSeconds: 5
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 70
+            runAsGroup: 70
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: bocka-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: bocka
+spec:
+  type: ClusterIP
+  selector:
+    app: bocka
+  ports:
+    - name: http
+      port: 3000
+      targetPort: 3000

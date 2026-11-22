@@ -1,0 +1,254 @@
+//! Tag syntax (TA001, `design/tags.md`): finding `#word` tokens in a title,
+//! what is left of the title, tag names, and the token under the caret for
+//! autocomplete. Pure functions, no database; compiled for the browser too.
+
+use super::validation::{TitleError, validate_title};
+
+/// Longest tag name, in characters.
+pub const TAG_MAX: usize = 30;
+/// Most distinct tags in one title and on one task.
+pub const TAGS_PER_TASK: usize = 10;
+
+/// Everything that can go wrong with a tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TagError {
+    /// A name of more than [`TAG_MAX`] characters.
+    Long,
+    /// A name that is empty or has a character that is not allowed.
+    Name,
+    /// More than [`TAGS_PER_TASK`] distinct tags.
+    Count,
+    /// The instance already has the maximum number of tags.
+    Limit,
+    /// Too many new tags in the last minute.
+    Rate,
+    /// A tag handle that is malformed or unknown.
+    Gone,
+}
+
+impl TagError {
+    /// The error code shown through `tasks::messages`.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Long => "tag_long",
+            Self::Name => "tag_name",
+            Self::Count => "tag_count",
+            Self::Limit => "tag_limit",
+            Self::Rate => "tag_rate",
+            Self::Gone => "tag_gone",
+        }
+    }
+}
+
+/// Why a title with tags was rejected: a title rule or a tag rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TitleInputError {
+    /// The title (as typed, or what is left of it) broke a title rule.
+    Title(TitleError),
+    /// A tag token broke a tag rule.
+    Tag(TagError),
+}
+
+/// A title split into its text and its tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedTitle {
+    /// What is left of the title, trimmed and validated.
+    pub title: String,
+    /// The distinct tags in order of first appearance, in the first spelling.
+    pub tags: Vec<String>,
+}
+
+/// True for a character allowed in a tag name: a Unicode letter or digit, `_` or `-`.
+pub fn is_tag_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '-'
+}
+
+/// The key a tag is found by: the lowercase of its name (`str::to_lowercase`).
+pub fn name_key(name: &str) -> String {
+    name.to_lowercase()
+}
+
+/// Checks a tag name given without `#` (the "+" list of the detail view).
+///
+/// Trims Unicode whitespace. Empty, or a character that is not allowed, is
+/// [`TagError::Name`]; more than [`TAG_MAX`] characters is [`TagError::Long`]
+/// (length is checked first). Returns the name as typed.
+pub fn validate_tag_name(raw: &str) -> Result<String, TagError> {
+    let name = raw.trim_matches(char::is_whitespace);
+    if name.chars().take(TAG_MAX + 1).count() > TAG_MAX {
+        return Err(TagError::Long);
+    }
+    if name.is_empty() || !name.chars().all(is_tag_char) {
+        return Err(TagError::Name);
+    }
+    Ok(name.to_owned())
+}
+
+/// One run of the title: whitespace, or a word (no whitespace).
+struct Piece<'a> {
+    /// The text of the run.
+    text: &'a str,
+    /// True for a whitespace run.
+    space: bool,
+}
+
+/// Splits `text` into alternating whitespace and word runs.
+fn pieces(text: &str) -> Vec<Piece<'_>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut current: Option<bool> = None;
+    for (i, c) in text.char_indices() {
+        let space = c.is_whitespace();
+        if current.is_some_and(|prev| prev != space) {
+            out.push(Piece {
+                text: &text[start..i],
+                space: !space,
+            });
+            start = i;
+        }
+        current = Some(space);
+    }
+    if let Some(space) = current {
+        out.push(Piece {
+            text: &text[start..],
+            space,
+        });
+    }
+    out
+}
+
+/// The tag name if `word` is a tag token: `#` plus 1 to [`TAG_MAX`] allowed
+/// characters. `Err(Long)` for a longer run of allowed characters. `Ok(None)`
+/// for anything else (plain text).
+fn token_name(word: &str) -> Result<Option<&str>, TagError> {
+    let Some(name) = word.strip_prefix('#') else {
+        return Ok(None);
+    };
+    if name.is_empty() || !name.chars().all(is_tag_char) {
+        return Ok(None);
+    }
+    if name.chars().take(TAG_MAX + 1).count() > TAG_MAX {
+        return Err(TagError::Long);
+    }
+    Ok(Some(name))
+}
+
+/// Splits the raw title the user typed into title and tags, in the order of
+/// `design/tags.md`: the raw title is trimmed and checked for length and
+/// characters (`title_empty`, `title_long`, `title_chars`); tag tokens are found
+/// (`tag_long`, then `tag_count` for more than 10 distinct tags, ignoring case);
+/// the tokens are removed with the whitespace before them (the whitespace after
+/// them for a token at the start); what is left must pass the title rules again
+/// (a title of only tags is `title_empty`).
+pub fn parse_title(raw: &str) -> Result<ParsedTitle, TitleInputError> {
+    let typed = validate_title(raw).map_err(TitleInputError::Title)?;
+    let runs = pieces(&typed);
+    let mut tokens: Vec<(usize, &str)> = Vec::new();
+    for (i, run) in runs.iter().enumerate() {
+        if !run.space
+            && let Some(name) = token_name(run.text).map_err(TitleInputError::Tag)?
+        {
+            tokens.push((i, name));
+        }
+    }
+    let mut tags: Vec<String> = Vec::new();
+    for (_, name) in &tokens {
+        if !tags.iter().any(|t| name_key(t) == name_key(name)) {
+            tags.push((*name).to_owned());
+        }
+    }
+    if tags.len() > TAGS_PER_TASK {
+        return Err(TitleInputError::Tag(TagError::Count));
+    }
+    let mut removed = vec![false; runs.len()];
+    for (i, _) in &tokens {
+        removed[*i] = true;
+        if *i > 0 {
+            removed[*i - 1] = true;
+        } else if runs.len() > 1 {
+            removed[1] = true;
+        }
+    }
+    let rest: String = runs
+        .iter()
+        .zip(&removed)
+        .filter(|(_, gone)| !**gone)
+        .map(|(run, _)| run.text)
+        .collect();
+    let title = validate_title(&rest).map_err(TitleInputError::Title)?;
+    Ok(ParsedTitle { title, tags })
+}
+
+/// A tag token being typed: where it is in the text and what follows the `#`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveToken {
+    /// Start of the `#`, in UTF-16 code units (what a browser's caret uses).
+    pub start: usize,
+    /// End of the token (the caret), in UTF-16 code units.
+    pub end: usize,
+    /// The characters after the `#` (0 to [`TAG_MAX`], all allowed).
+    pub prefix: String,
+}
+
+/// The tag-token prefix under the caret, for autocomplete: a `#` at the start or
+/// after whitespace, then 0 to [`TAG_MAX`] allowed characters up to the caret,
+/// with whitespace or the end of the text right after the caret. `caret` is a
+/// UTF-16 offset, as a browser reports it.
+pub fn active_token(text: &str, caret: usize) -> Option<ActiveToken> {
+    let mut offset = 0;
+    let mut before = Vec::new();
+    let mut after = text;
+    for c in text.chars() {
+        if offset >= caret {
+            break;
+        }
+        offset += c.len_utf16();
+        before.push((offset - c.len_utf16(), c));
+        after = &after[c.len_utf8()..];
+    }
+    if offset != caret || after.chars().next().is_some_and(|c| !c.is_whitespace()) {
+        return None;
+    }
+    let word_start = before
+        .iter()
+        .rposition(|(_, c)| c.is_whitespace())
+        .map_or(0, |i| i + 1);
+    let word = &before[word_start..];
+    let (hash_at, hash) = *word.first()?;
+    if hash != '#' {
+        return None;
+    }
+    let prefix: String = word[1..].iter().map(|(_, c)| *c).collect();
+    if prefix.chars().count() > TAG_MAX || !prefix.chars().all(is_tag_char) {
+        return None;
+    }
+    Some(ActiveToken {
+        start: hash_at,
+        end: caret,
+        prefix,
+    })
+}
+
+/// Replaces `token` in `text` by `#` + `name` + a space (no second space when
+/// whitespace already follows). Returns the new text and the caret position
+/// (UTF-16) after the inserted space.
+pub fn complete_token(text: &str, token: &ActiveToken, name: &str) -> (String, usize) {
+    let mut head = String::new();
+    let mut tail = String::new();
+    let mut offset = 0;
+    for c in text.chars() {
+        if offset < token.start {
+            head.push(c);
+        } else if offset >= token.end {
+            tail.push(c);
+        }
+        offset += c.len_utf16();
+    }
+    let space_follows = tail.chars().next().is_some_and(char::is_whitespace);
+    let insert = format!("#{name} ");
+    let caret = head.encode_utf16().count() + insert.encode_utf16().count();
+    if space_follows {
+        tail.remove(0);
+    }
+    (format!("{head}{insert}{tail}"), caret)
+}

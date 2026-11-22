@@ -1,0 +1,303 @@
+//! The export (APP001): reads the tags, tasks, views and events with an explicit
+//! list of columns and builds the version 1 file. No secret table (password hash,
+//! sessions, login attempts, push subscriptions, VAPID keys) and no internal
+//! database id is read: records are named by their public UUIDs.
+
+use std::collections::HashMap;
+
+use sqlx::{PgConnection, PgPool};
+
+use super::{
+    format::{FORMAT, VERSION},
+    instant::with_zone,
+    v1,
+};
+
+/// A made backup and what the response needs to name it.
+pub struct Exported {
+    /// The file content (JSON).
+    pub json: Vec<u8>,
+    /// Today's date in the owner's zone, `YYYY-MM-DD`, for the file name.
+    pub file_date: String,
+    /// Number of tasks, for the log.
+    pub tasks: usize,
+}
+
+/// Reads everything in one repeatable-read, read-only transaction (so the file is
+/// consistent) and builds the JSON. `zone` is a validated time zone name; it only
+/// decides the date in the file name.
+pub async fn export(pool: &PgPool, zone: &str) -> Result<Exported, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let (exported_at, file_date, time_zone): (String, String, String) = sqlx::query_as(concat!(
+        "SELECT ",
+        "to_json(now() AT TIME ZONE 'UTC') #>> '{}'",
+        ", to_char((now() AT TIME ZONE $1)::date, 'YYYY-MM-DD'),
+                (SELECT time_zone FROM instance WHERE id = 1)"
+    ))
+    .bind(zone)
+    .fetch_one(&mut *tx)
+    .await?;
+    let backup = v1::Backup {
+        format: FORMAT.to_owned(),
+        version: VERSION,
+        exported_at: Some(with_zone(&exported_at)),
+        app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+        time_zone: Some(time_zone),
+        tags: read_tags(&mut tx).await?,
+        tasks: read_tasks(&mut tx, None).await?,
+        views: read_views(&mut tx).await?,
+        events: read_events(&mut tx).await?,
+    };
+    tx.commit().await?;
+    let tasks = backup.tasks.len();
+    let json = serde_json::to_vec_pretty(&backup)
+        .map_err(|e| sqlx::Error::Protocol(format!("backup serialisation: {e}")))?;
+    Ok(Exported {
+        json,
+        file_date,
+        tasks,
+    })
+}
+
+/// Groups `(owner, item)` rows by owner and sorts each group's items.
+fn group<K: std::hash::Hash + Eq>(rows: Vec<(K, String)>) -> HashMap<K, Vec<String>> {
+    let mut map: HashMap<K, Vec<String>> = HashMap::new();
+    for (owner, item) in rows {
+        map.entry(owner).or_default().push(item);
+    }
+    for items in map.values_mut() {
+        items.sort();
+    }
+    map
+}
+
+/// All tags, oldest first.
+async fn read_tags(conn: &mut PgConnection) -> Result<Vec<v1::Tag>, sqlx::Error> {
+    let rows: Vec<(String, String, String)> = sqlx::query_as(concat!(
+        "SELECT public_id::text, name, ",
+        "to_json(created_at AT TIME ZONE 'UTC') #>> '{}'",
+        " FROM tags ORDER BY created_at, public_id"
+    ))
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, name, created)| v1::Tag {
+            id: Some(id),
+            name: Some(name),
+            created_at: Some(with_zone(&created)),
+        })
+        .collect())
+}
+
+/// One task row: internal id, then the columns in file order.
+type TaskRow = (
+    i64,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
+/// One recurrence row: task id, kind, n, unit, weekday, month, day, anchor, active,
+/// previous due and start date.
+type RuleRow = (
+    i64,
+    String,
+    Option<i32>,
+    Option<String>,
+    Option<i32>,
+    Option<i32>,
+    Option<i32>,
+    String,
+    bool,
+    Option<String>,
+    Option<String>,
+);
+
+/// The task with internal id `id` as a backup record (tags as ids, with its
+/// rule), or `None` when there is none. Used for the undo snapshot of a deleted
+/// task (TK007).
+pub async fn read_task(conn: &mut PgConnection, id: i64) -> Result<Option<v1::Task>, sqlx::Error> {
+    Ok(read_tasks(conn, Some(id)).await?.pop())
+}
+
+/// All tasks (active and completed) with their tags and rules, oldest first; with
+/// `only` set, just that task.
+async fn read_tasks(
+    conn: &mut PgConnection,
+    only: Option<i64>,
+) -> Result<Vec<v1::Task>, sqlx::Error> {
+    let rows: Vec<TaskRow> = sqlx::query_as(concat!(
+        "SELECT id, public_id::text, title, description,
+                to_char(due_date, 'YYYY-MM-DD'), to_char(start_date, 'YYYY-MM-DD'),
+                to_char(remind_at, 'HH24:MI'), ",
+        "to_json(created_at AT TIME ZONE 'UTC') #>> '{}'",
+        ", ",
+        "to_json(completed_at AT TIME ZONE 'UTC') #>> '{}'",
+        ", ",
+        "to_json(last_completed_at AT TIME ZONE 'UTC') #>> '{}'",
+        " FROM tasks WHERE $1::bigint IS NULL OR id = $1 ORDER BY created_at, public_id"
+    ))
+    .bind(only)
+    .fetch_all(&mut *conn)
+    .await?;
+    let links: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT tt.task_id, g.public_id::text
+           FROM task_tags tt JOIN tags g ON g.id = tt.tag_id
+          WHERE $1::bigint IS NULL OR tt.task_id = $1",
+    )
+    .bind(only)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut tags = group(links);
+    let rules: Vec<RuleRow> = sqlx::query_as(
+        "SELECT task_id, kind, n, unit, weekday, month, day, to_char(anchor, 'YYYY-MM-DD'),
+                active, to_char(prev_due_date, 'YYYY-MM-DD'), to_char(prev_start_date, 'YYYY-MM-DD')
+           FROM task_recurrence WHERE $1::bigint IS NULL OR task_id = $1",
+    )
+    .bind(only)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut rules: HashMap<i64, v1::Recurrence> = rules
+        .into_iter()
+        .map(
+            |(id, kind, n, unit, weekday, month, day, anchor, active, prev_due, prev_start)| {
+                let number = |v: Option<i32>| v.map(i64::from);
+                let rule = v1::Recurrence {
+                    kind: Some(kind),
+                    n: number(n),
+                    unit,
+                    weekday: number(weekday),
+                    month: number(month),
+                    day: number(day),
+                    anchor: Some(anchor),
+                    active: Some(active),
+                    prev_due_date: prev_due,
+                    prev_start_date: prev_start,
+                };
+                (id, rule)
+            },
+        )
+        .collect();
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, public_id, title, description, due, start, remind, created, done, last)| {
+                v1::Task {
+                    id: Some(public_id),
+                    title: Some(title),
+                    description,
+                    due_date: due,
+                    start_date: start,
+                    remind_at: remind,
+                    created_at: Some(with_zone(&created)),
+                    completed_at: done.map(|d| with_zone(&d)),
+                    last_completed_at: last.map(|d| with_zone(&d)),
+                    tags: tags.remove(&id).unwrap_or_default(),
+                    recurrence: rules.remove(&id),
+                }
+            },
+        )
+        .collect())
+}
+
+/// One view row: internal id, then the columns in file order.
+type ViewRow = (
+    i64,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i32>,
+    String,
+);
+
+/// All custom views with their tags, oldest first.
+async fn read_views(conn: &mut PgConnection) -> Result<Vec<v1::View>, sqlx::Error> {
+    let rows: Vec<ViewRow> = sqlx::query_as(concat!(
+        "SELECT id, public_id::text, name, match_mode,
+                to_char(start_from, 'YYYY-MM-DD'), to_char(start_to, 'YYYY-MM-DD'),
+                to_char(due_from, 'YYYY-MM-DD'), to_char(due_to, 'YYYY-MM-DD'),
+                window_basis, window_days, ",
+        "to_json(created_at AT TIME ZONE 'UTC') #>> '{}'",
+        " FROM views ORDER BY created_at, public_id"
+    ))
+    .fetch_all(&mut *conn)
+    .await?;
+    let links: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT vt.view_id, g.public_id::text
+           FROM view_tags vt JOIN tags g ON g.id = vt.tag_id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut tags = group(links);
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, public_id, name, mode, sf, st, df, dt, basis, days, created)| v1::View {
+                id: Some(public_id),
+                name: Some(name),
+                match_mode: Some(mode),
+                start_from: sf,
+                start_to: st,
+                due_from: df,
+                due_to: dt,
+                window_basis: basis,
+                window_days: days.map(i64::from),
+                tags: tags.remove(&id).unwrap_or_default(),
+                created_at: Some(with_zone(&created)),
+            },
+        )
+        .collect())
+}
+
+/// All events with their tags and the tasks they pause, oldest first.
+async fn read_events(conn: &mut PgConnection) -> Result<Vec<v1::Event>, sqlx::Error> {
+    let rows: Vec<(i64, String, String, String, String, String)> = sqlx::query_as(concat!(
+        "SELECT id, public_id::text, name, to_char(start_date, 'YYYY-MM-DD'),
+                to_char(end_date, 'YYYY-MM-DD'), ",
+        "to_json(created_at AT TIME ZONE 'UTC') #>> '{}'",
+        " FROM events ORDER BY created_at, public_id"
+    ))
+    .fetch_all(&mut *conn)
+    .await?;
+    let tag_links: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT et.event_id, g.public_id::text
+           FROM event_tags et JOIN tags g ON g.id = et.tag_id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let pause_links: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT p.event_id, t.public_id::text
+           FROM event_pauses p JOIN tasks t ON t.id = p.task_id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut tags = group(tag_links);
+    let mut pauses = group(pause_links);
+    Ok(rows
+        .into_iter()
+        .map(|(id, public_id, name, start, end, created)| v1::Event {
+            id: Some(public_id),
+            name: Some(name),
+            start_date: Some(start),
+            end_date: Some(end),
+            tags: tags.remove(&id).unwrap_or_default(),
+            pauses: pauses.remove(&id).unwrap_or_default(),
+            created_at: Some(with_zone(&created)),
+        })
+        .collect())
+}

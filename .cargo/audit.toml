@@ -1,0 +1,18 @@
+# cargo-audit configuration. Every ignored advisory is explained here and in
+# known-gaps.md (GAP-85). Review this list on every dependency update.
+[advisories]
+ignore = [
+  # rsa 0.9 (Marvin timing attack): pulled in by web-push-native -> jwt-simple,
+  # which also supports RSA JWTs. The app only signs ES256 (P-256) VAPID tokens
+  # and never creates, loads or uses an RSA key, so the vulnerable code paths are
+  # not reachable.
+  "RUSTSEC-2023-0071",
+  # crypto-bigint 0.5 (timing variability): used by p256 for the VAPID ES256
+  # signature. Signing happens only in the reminder scheduler, not in response to
+  # a request an attacker can time. Fixed in crypto-bigint 0.7, which needs a
+  # new p256/elliptic-curve release used by web-push-native; revisit then.
+  "RUSTSEC-2026-0387",
+  # libsqlite3-sys (C SQLite CVE): only present in Cargo.lock as an optional
+  # sqlx dependency; the sqlite feature is not enabled, so it is never compiled.
+  "RUSTSEC-2026-0459",
+]

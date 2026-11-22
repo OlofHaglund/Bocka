@@ -1,0 +1,60 @@
+# Deleting Tasks and Views
+
+Delete for tasks (TK007) and for custom views and events (VL003), and the
+right-click menu they share. Assumptions and gaps: AS-58, AS-59, GAP-82 in
+[known-gaps.md](../known-gaps.md).
+
+Owner decisions: a right-click menu on a view or a task with "Delete"; tasks
+also have a Delete button in the detail view; a deleted task can be undone
+for a short time (no confirmation dialog); custom views and events can be
+deleted (with a confirmation dialog); the three default views cannot.
+
+## Context menu
+
+- `contextmenu` (right-click, or long-press on touch) on a custom view or
+  event link in the pane, or on a task row, opens a small menu at the
+  pointer instead of the browser's menu. The same menu opens with the
+  keyboard: the `ContextMenu` key or `Shift+F10` on the focused link or the
+  row's title button.
+- The menu (`role="menu"`, items `role="menuitem"`) has one item, "Delete".
+  Focus moves into it; Up/Down, Enter, Escape (closes and returns focus) and
+  a click outside work. Only one menu is open at a time.
+- No menu on the default views, tags, or anything else: the browser's own
+  menu appears there.
+
+## Deleting a task (TK007)
+
+- From the menu or the detail view's "Delete" button (which closes the
+  dialog). Server function `delete_task(task)` (Origin guard, session,
+  instance lock). Unknown or malformed handle: `task_gone`, nothing written.
+- The task is removed for real, with its tag links, recurrence and event
+  pauses (all cascade). Orphan tags are cleaned up as usual (tags.md). This
+  frees room under the task limits (closes GAP-38). A recurring task is
+  deleted with its whole series.
+- **Undo:** before deleting, the task is copied into `deleted_tasks(token
+  uuid pk, data jsonb, deleted_at)` as one task record of the backup format
+  (backup-format.md, version 1), plus the names and ids of its tags and the
+  ids of the events that paused it. The page shows a banner "Task deleted.
+  Undo" for 10 seconds; "Undo" calls `undo_delete_task(token)` (Origin guard,
+  session, instance lock), which re-creates the task with the same handle,
+  links its tags (re-creating a tag that was cleaned up, with its old id),
+  and restores pauses of events that still exist. The usual limits apply
+  (`task_limit`, `task_total`, `tag_limit`); an unknown or expired token is
+  `undo_gone`.
+- An undo token works for 60 seconds (the banner shows 10; the margin covers
+  slow networks). The scheduler loop purges older rows. The token is a random
+  UUID, only in the page's memory (never in a URL or log).
+- A deleted task's reminder does not fire (the row is gone).
+
+## Deleting a view or an event (VL003)
+
+- From the menu: a confirmation dialog "Delete view <name>?" (name as text)
+  with Delete and Cancel. Server functions `delete_view(view)` and
+  `delete_event(event)` (Origin guard, session, instance lock). Unknown
+  handle: `view_gone`.
+- Deleting removes the view (or event) and its tag links (and pauses).
+  Tasks are not changed: tasks already moved past an event stay where they
+  are; future occurrences are no longer skipped. Tags that are now unused
+  are cleaned up as usual.
+- This frees room under the 20 views-and-events limit (GAP-53, GAP-71).
+- If the deleted view is the one shown, the page goes to Today.

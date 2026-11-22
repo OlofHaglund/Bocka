@@ -1,7 +1,8 @@
 [package]
-name = "todo-list"
+name = "bocka"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-only"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -11,8 +12,8 @@ leptos = "0.8"
 leptos_meta = "0.8"
 leptos_router = "0.8"
 leptos_axum = { version = "0.8", optional = true }
-axum = { version = "0.8", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros"], optional = true }
+axum = { version = "0.8", features = ["multipart"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"], optional = true }
 sqlx = { version = "0.9", default-features = false, features = [
     "runtime-tokio",
     "tls-rustls",
@@ -21,8 +22,17 @@ sqlx = { version = "0.9", default-features = false, features = [
     "migrate",
 ], optional = true }
 dotenvy = { version = "0.15", optional = true }
+serde = { version = "1", features = ["derive"] }
 wasm-bindgen = { version = "0.2", optional = true }
 console_error_panic_hook = { version = "0.1", optional = true }
+argon2 = { version = "0.6.0", optional = true }
+sha2 = { version = "0.11.1", optional = true }
+base64 = { version = "0.23.1", optional = true }
+getrandom = { version = "0.3", optional = true }
+# Web Push (TK006): encryption and VAPID signing build the request, reqwest sends it.
+serde_json = { version = "=1.0.154", optional = true }
+web-push-native = { version = "=0.5.0", optional = true }
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-webpki-roots"], optional = true }
 
 [features]
 # Browser build (WebAssembly): hydrates the server-rendered page.
@@ -34,6 +44,13 @@ ssr = [
     "dep:leptos_axum",
     "dep:sqlx",
     "dep:dotenvy",
+    "dep:argon2",
+    "dep:sha2",
+    "dep:base64",
+    "dep:getrandom",
+    "dep:serde_json",
+    "dep:web-push-native",
+    "dep:reqwest",
     "leptos/ssr",
     "leptos_meta/ssr",
     "leptos_router/ssr",
@@ -48,7 +65,7 @@ codegen-units = 1
 panic = "abort"
 
 [package.metadata.leptos]
-output-name = "todo-list"
+output-name = "bocka"
 site-root = "target/site"
 site-pkg-dir = "pkg"
 style-file = "style/main.css"
@@ -61,4 +78,13 @@ bin-default-features = false
 lib-features = ["hydrate"]
 lib-default-features = false
 lib-profile-release = "wasm-release"
-env = "DEV"
+
+# Argon2 is far too slow unoptimised; keep debug builds and tests usable.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
+[dev-dependencies]
+# In-process HTTP tests of the router (`Router` as a one-shot service).
+tower = { version = "0.5", features = ["util"] }

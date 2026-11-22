@@ -1,0 +1,141 @@
+//! Request middleware: resolves the session cookie, keeps the cookie fresh, and
+//! redirects page requests according to the setup and login state
+//! (`design/login-screen.md`).
+
+use axum::{
+    extract::{Request, State},
+    http::{Method, header},
+    middleware::Next,
+    response::{IntoResponse, Redirect, Response},
+};
+use leptos::logging::warn;
+
+use super::{instance, service::AuthState, session};
+
+pub use super::session::Authenticated;
+
+/// Resolves the session and inserts `Option<Authenticated>` into the request
+/// extensions. Redirects page `GET`s by setup and login state (see
+/// [`page_redirect`]) and re-sends the cookie when the expiry slid. Static files
+/// under `/pkg/` skip all of it.
+pub async fn session_layer(
+    State(state): State<AuthState>,
+    mut req: Request,
+    next: Next,
+) -> Response {
+    if req.uri().path().starts_with("/pkg/") {
+        return next.run(req).await;
+    }
+    let token = session::token_from_headers(req.headers());
+    let auth = lookup(&state, token.as_deref()).await;
+    let path = req.uri().path().to_owned();
+    if req.method() == Method::GET {
+        let set_up = is_set_up(&state).await;
+        if let Some(target) = page_redirect(req.method(), &path, set_up, auth.is_some()) {
+            let mut response = Redirect::temporary(target).into_response();
+            if is_private(&path) {
+                harden_private_response(&mut response);
+            }
+            return response;
+        }
+    }
+    req.extensions_mut().insert(auth.clone());
+    let private = is_private(&path);
+    let mut response = next.run(req).await;
+    if private {
+        harden_private_response(&mut response);
+    }
+    refresh_cookie(&mut response, token.as_deref(), auth.as_ref());
+    response
+}
+
+/// Marks a response as owner-only: no shared cache or proxy may store it and the
+/// browser must not reuse it, so a task list or a password form never shows up
+/// after logout (TK002-A5, AU007-A5).
+fn harden_private_response(response: &mut Response) {
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
+    // A tag or custom view handle in the URL must not reach other sites (TA002-A3).
+    headers.insert(header::REFERRER_POLICY, "same-origin".parse().unwrap());
+}
+
+/// True for responses that depend on the login state or carry credentials: the
+/// home page `/`, the setup, login, settings and change-password pages, the backup
+/// and restore routes and the server functions under `/api/`.
+pub fn is_private(path: &str) -> bool {
+    matches!(
+        path,
+        "/" | "/setup"
+            | "/login"
+            | "/password"
+            | "/settings"
+            | "/settings/backup.json"
+            | "/settings/restore"
+    ) || path.starts_with("/api/")
+}
+
+/// Looks the token up; database trouble is logged and treated as logged out.
+async fn lookup(state: &AuthState, token: Option<&str>) -> Option<Authenticated> {
+    match session::authenticate(&state.pool, token?).await {
+        Ok(found) => found,
+        Err(e) => {
+            warn!("session lookup failed: {e}");
+            None
+        }
+    }
+}
+
+/// Whether a password is set. Database trouble is logged and counts as set up, so
+/// an outage never opens `/setup`.
+async fn is_set_up(state: &AuthState) -> bool {
+    match instance::is_set_up(&state.pool).await {
+        Ok(set_up) => set_up,
+        Err(e) => {
+            warn!("setup state lookup failed: {e}");
+            true
+        }
+    }
+}
+
+/// Where a page `GET` must be redirected, if anywhere (the route table in
+/// `design/login-screen.md`). Before setup every page goes to `/setup`, except
+/// `/setup` itself, `/healthz`, `/sw.js`, `/pkg/` and `/api/`. After setup `/setup` and
+/// `/login` lead away when they are not needed, `/`, `/settings` and `/password` need a login,
+/// and `/password` leads on to `/settings` (AU007, APP003).
+pub fn page_redirect(
+    method: &Method,
+    path: &str,
+    set_up: bool,
+    logged_in: bool,
+) -> Option<&'static str> {
+    if method != Method::GET {
+        return None;
+    }
+    if !set_up {
+        let exempt = matches!(path, "/setup" | "/healthz" | "/sw.js")
+            || path.starts_with("/pkg/")
+            || path.starts_with("/api/");
+        return (!exempt).then_some("/setup");
+    }
+    match (path, logged_in) {
+        ("/setup", false) => Some("/login"),
+        ("/setup" | "/login", true) => Some("/"),
+        ("/" | "/password" | "/settings", false) => Some("/login"),
+        ("/password", true) => Some("/settings"),
+        _ => None,
+    }
+}
+
+/// Re-sends the cookie with the new `Max-Age` after the expiry slid, unless the
+/// handler already set a cookie itself (login, logout).
+fn refresh_cookie(response: &mut Response, token: Option<&str>, auth: Option<&Authenticated>) {
+    let (Some(token), Some(max_age)) = (token, auth.and_then(|a| a.refreshed_max_age)) else {
+        return;
+    };
+    if response.headers().contains_key(header::SET_COOKIE) {
+        return;
+    }
+    if let Ok(value) = session::session_cookie(token, max_age).parse() {
+        response.headers_mut().append(header::SET_COOKIE, value);
+    }
+}

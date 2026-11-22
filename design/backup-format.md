@@ -1,0 +1,99 @@
+# Backup Format
+
+The JSON file made by Backup (APP001) and read by Restore (APP002). The owner
+asked for a common format (JSON) with a structure that stays stable across
+versions of the app.
+
+## Stability rules
+
+1. The file always has `"format": "bocka-backup"` and an integer
+   `"version"`. This document describes **version 1**.
+2. Within a version, fields are only **added**, never renamed, removed or
+   given a new meaning. New fields are optional; a reader treats a missing
+   field as its default (`null` or empty list).
+3. A reader **ignores unknown fields** (a newer app's additions), but refuses
+   a file whose `version` is higher than it knows (`backup_version`).
+4. A change that cannot follow rule 2 creates a new version. The app keeps a
+   reader for every older version and converts it to the current one, so
+   every backup ever made can be restored.
+5. Values use plain, portable forms: dates `YYYY-MM-DD`, instants RFC 3339 in
+   UTC (`2026-11-14T18:00:00Z`), times `HH:MM`, enums as fixed lower-case
+   words, ids as UUID strings.
+6. Records refer to each other by `id` (the record's public UUID), never by
+   database ids. Restore keeps these ids, so links such as
+   `/?view=tag:<uuid>` keep working.
+
+## Version 1
+
+```json
+{
+  "format": "bocka-backup",
+  "version": 1,
+  "exported_at": "2026-11-14T18:00:00Z",
+  "app_version": "0.1.0",
+  "time_zone": "Europe/Stockholm",
+  "tags": [
+    { "id": "uuid", "name": "Work", "created_at": "…" }
+  ],
+  "tasks": [
+    {
+      "id": "uuid",
+      "title": "Take out the trash",
+      "description": null,
+      "due_date": "2026-11-16",
+      "start_date": null,
+      "remind_at": "07:00",
+      "created_at": "…",
+      "completed_at": null,
+      "last_completed_at": null,
+      "tags": ["tag uuid"],
+      "recurrence": {
+        "kind": "weekly", "n": null, "unit": null, "weekday": 1,
+        "month": null, "day": null, "anchor": "2026-11-16",
+        "active": true, "prev_due_date": null, "prev_start_date": null
+      }
+    }
+  ],
+  "views": [
+    {
+      "id": "uuid", "name": "Work this week", "match_mode": "all",
+      "start_from": null, "start_to": null, "due_from": null, "due_to": null,
+      "window_basis": "due", "window_days": 7, "tags": ["tag uuid"],
+      "created_at": "…"
+    }
+  ],
+  "events": [
+    {
+      "id": "uuid", "name": "Vacation", "start_date": "2026-12-20",
+      "end_date": "2027-01-02", "tags": ["tag uuid"],
+      "pauses": ["task uuid"], "created_at": "…"
+    }
+  ]
+}
+```
+
+`recurrence` is `null` for a task without a rule. `app_version` is
+informational only. The top-level `time_zone` is informational (restore
+keeps the instance's zone).
+
+## Validation on restore
+
+All rules of the app apply to every record, as if it were created through the
+UI: title, description, dates and their range and order, recurrence
+(including `anchor` within the date range), reminder time, tag names and case
+uniqueness, view and event names and their uniqueness, view conditions,
+event period, the limits (2000 tasks, 500 active, 100 tags, 10 tags per task
+or view, 20 views and events together, 50 pauses per event). Also:
+
+- `format` must be `bocka-backup` (`backup_format`); `version` 1
+  (`backup_version`); the file must be valid UTF-8 JSON with an object at the
+  top (`backup_json`).
+- Every `id` is a UUID and unique within its list (`backup_ids`); every
+  reference (`tags`, `pauses`) names a record in the file (`backup_refs`);
+  pauses name tasks with an active rule.
+- Instants are RFC 3339; `completed_at` and `created_at` may not be in the
+  future by more than a day (`backup_values`).
+- A field with the wrong JSON type, or an unknown enum word: `backup_values`.
+- The redirect carries only the error code (conventions). The server log
+  records the list, position and rule (for example `tasks[17] title_long`),
+  never the content of a field.

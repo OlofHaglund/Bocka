@@ -1,0 +1,805 @@
+//! HTTP-level auth tests: the redirect table of `design/login-screen.md` (pure and
+//! through the real router), the server functions setup, login, change password
+//! and logout with their `Origin` checks, cookie attributes, throttling by peer
+//! address and the cache headers of the auth pages.
+
+use axum::http::{Method, StatusCode};
+use leptos::server_fn::ServerFn;
+use sqlx::PgPool;
+
+use super::{harness::*, *};
+use crate::auth::{
+    api::{ChangePassword, Login, Logout, Setup},
+    middleware::{is_private, page_redirect},
+    session,
+};
+
+/// A form body of the setup function.
+fn setup_form(password: &str, repeat: &str) -> String {
+    format!(
+        "username=owner&password={}&repeat={}",
+        enc(password),
+        enc(repeat)
+    )
+}
+
+/// A form body of the login function.
+fn login_form(password: &str) -> String {
+    format!("username=owner&password={}", enc(password))
+}
+
+/// A form body of the change function.
+fn change_form(current: &str, password: &str, repeat: &str) -> String {
+    format!(
+        "username=owner&current={}&password={}&repeat={}",
+        enc(current),
+        enc(password),
+        enc(repeat)
+    )
+}
+
+/// The cookie attributes of a `Set-Cookie` value, without the name/value pair.
+fn attributes(cookie: &str) -> Vec<&str> {
+    cookie.split("; ").skip(1).collect()
+}
+
+/// Asserts that `reply` sets a session cookie with all required attributes and
+/// returns its token.
+fn assert_session_cookie(reply: &Reply) -> String {
+    let cookie = reply
+        .set_cookies()
+        .into_iter()
+        .find(|c| c.starts_with("session=") && !c.starts_with("session=;"))
+        .unwrap_or_else(|| panic!("no session cookie in {:?}", reply.headers));
+    let attrs = attributes(&cookie);
+    for want in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"] {
+        assert!(attrs.contains(&want), "{want} missing in {cookie}");
+    }
+    let max_age: i64 = attrs
+        .iter()
+        .find_map(|a| a.strip_prefix("Max-Age="))
+        .unwrap_or_else(|| panic!("no Max-Age in {cookie}"))
+        .parse()
+        .unwrap();
+    let ninety_days = 90 * 24 * 3600;
+    assert!(
+        (ninety_days - 120..=ninety_days).contains(&max_age),
+        "{cookie}"
+    );
+    reply.session_token().unwrap()
+}
+
+/// A set-up instance and its router: the password is [`PASSWORD`], one session
+/// exists and its token is returned.
+async fn owner(pool: &PgPool) -> (axum::Router, String) {
+    let s = state(pool.clone());
+    let token = set_up(&s).await.token;
+    (app(pool), token)
+}
+
+// ---- redirect table (pure) -------------------------------------------------
+
+/// The route table of `design/login-screen.md`, cell by cell.
+#[test]
+fn page_redirect_follows_the_route_table() {
+    use Method as M;
+    // (path, set up, logged in) -> redirect target
+    let table: [(&str, bool, bool, Option<&str>); 16] = [
+        ("/setup", false, false, None),
+        ("/login", false, false, Some("/setup")),
+        ("/password", false, false, Some("/setup")),
+        ("/", false, false, Some("/setup")),
+        ("/setup", true, false, Some("/login")),
+        ("/login", true, false, None),
+        ("/password", true, false, Some("/login")),
+        ("/", true, false, Some("/login")),
+        ("/setup", true, true, Some("/")),
+        ("/login", true, true, Some("/")),
+        ("/password", true, true, Some("/settings")),
+        ("/", true, true, None),
+        // A session cookie before setup does not matter.
+        ("/", false, true, Some("/setup")),
+        ("/login", false, true, Some("/setup")),
+        ("/setup", false, true, None),
+        ("/password", false, true, Some("/setup")),
+    ];
+    for (path, set_up, logged_in, want) in table {
+        assert_eq!(
+            page_redirect(&M::GET, path, set_up, logged_in),
+            want,
+            "{path} set_up={set_up} logged_in={logged_in}"
+        );
+    }
+}
+
+/// Before setup only `/setup`, `/healthz`, `/pkg/` and `/api/` are reachable; any
+/// other page goes to `/setup`. After setup other paths are left alone.
+#[test]
+fn before_setup_only_the_exempt_paths_are_reachable() {
+    let get = &Method::GET;
+    for path in ["/healthz", "/pkg/bocka.js", "/api/login123", "/setup"] {
+        assert_eq!(page_redirect(get, path, false, false), None, "{path}");
+    }
+    for path in ["/anything", "/favicon.ico", "/tasks", "/login/", "/setup/x"] {
+        assert_eq!(
+            page_redirect(get, path, false, false),
+            Some("/setup"),
+            "{path}"
+        );
+    }
+    for logged_in in [false, true] {
+        assert_eq!(page_redirect(get, "/anything", true, logged_in), None);
+        assert_eq!(page_redirect(get, "/healthz", true, logged_in), None);
+    }
+}
+
+/// Only page `GET`s are redirected; a `POST` (a server function call) never is.
+#[test]
+fn only_get_requests_are_redirected() {
+    for method in [Method::POST, Method::PUT, Method::DELETE, Method::HEAD] {
+        for (set_up, logged_in) in [(false, false), (true, false), (true, true)] {
+            for path in ["/", "/setup", "/login", "/password"] {
+                assert_eq!(page_redirect(&method, path, set_up, logged_in), None);
+            }
+        }
+    }
+}
+
+/// The pages that carry state or credentials are `private`; static files are not.
+#[test]
+fn private_paths_are_the_auth_pages_home_and_api() {
+    for path in ["/", "/setup", "/login", "/password", "/api/login", "/api/x"] {
+        assert!(is_private(path), "{path}");
+    }
+    for path in ["/pkg/bocka.js", "/healthz", "/favicon.ico"] {
+        assert!(!is_private(path), "{path}");
+    }
+}
+
+// ---- redirect table (router) -----------------------------------------------
+
+/// Fresh database: `/`, `/login` and `/password` redirect to `/setup`; `/setup`
+/// shows the form with its fields and texts.
+#[sqlx::test]
+async fn fresh_instance_sends_every_page_to_setup(pool: PgPool) {
+    let router = app(&pool);
+    for path in ["/", "/login", "/password", "/anything"] {
+        let reply = send(&router, Call::get(path)).await;
+        assert!(
+            redirects_to(&reply, "/setup"),
+            "{path}: {}",
+            reply.location()
+        );
+    }
+    let reply = send(&router, Call::get("/setup")).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    for text in [
+        "Set up Bocka",
+        "Choose the password that protects this instance.",
+        "Repeat password",
+        "Save password",
+    ] {
+        assert!(reply.body.contains(text), "{text}");
+    }
+}
+
+/// Set up, logged out: `/` and `/password` go to `/login`, `/setup` too; `/login`
+/// shows the form with a password field only (plus the fixed hidden username).
+#[sqlx::test]
+async fn logged_out_visitors_get_the_login_page(pool: PgPool) {
+    let (router, _) = owner(&pool).await;
+    for path in ["/", "/password", "/setup"] {
+        let reply = send(&router, Call::get(path)).await;
+        assert!(
+            redirects_to(&reply, "/login"),
+            "{path}: {}",
+            reply.location()
+        );
+    }
+    let reply = send(&router, Call::get("/login")).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.body.contains("Log in"));
+    assert!(!reply.body.to_lowercase().contains("email"));
+    assert_eq!(reply.body.matches("type=\"password\"").count(), 1);
+}
+
+/// Logged in: `/login` and `/setup` go to `/`; `/` and `/settings` are shown and
+/// `/password` leads on to `/settings` (APP003).
+#[sqlx::test]
+async fn logged_in_visitors_get_home_and_the_settings_page(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    for path in ["/login", "/setup"] {
+        let reply = send(&router, Call::get(path).session(&token)).await;
+        assert!(redirects_to(&reply, "/"), "{path}: {}", reply.location());
+    }
+    let home = send(&router, Call::get("/").session(&token)).await;
+    assert_eq!(home.status, StatusCode::OK);
+    // The home page has no header, no password link and no log out button (AS-47).
+    assert!(!home.body.contains("Change password") && !home.body.contains("Log out"));
+    let old = send(&router, Call::get("/password").session(&token)).await;
+    assert!(redirects_to(&old, "/settings"), "{}", old.location());
+    let page = send(&router, Call::get("/settings").session(&token)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    for text in [
+        "Current password",
+        "New password",
+        "Repeat new password",
+        "You will be signed out on all other devices.",
+    ] {
+        assert!(page.body.contains(text), "{text}");
+    }
+}
+
+/// Unknown, malformed, expired and replayed cookies count as logged out: a
+/// redirect to `/login`, never a 500.
+#[sqlx::test]
+async fn bad_cookies_are_logged_out(pool: PgPool) {
+    let (router, old) = owner(&pool).await;
+    session::delete(&pool, &old).await.unwrap();
+    let unknown = session::new_token().unwrap();
+    for cookie in [
+        "session=garbage".to_owned(),
+        "session=".to_owned(),
+        "session=%00%00".to_owned(),
+        format!("session={}", "A".repeat(500)),
+        format!("session={unknown}"),
+        format!("session={old}"),
+        "other=1".to_owned(),
+    ] {
+        let reply = send(&router, Call::get("/").cookie(&cookie)).await;
+        assert!(
+            redirects_to(&reply, "/login"),
+            "{cookie}: {:?}",
+            reply.status
+        );
+    }
+}
+
+/// The auth pages, home and their redirects are `private, no-store`.
+#[sqlx::test]
+async fn auth_pages_are_not_cacheable(pool: PgPool) {
+    let fresh = app(&pool);
+    for path in ["/setup", "/login"] {
+        let reply = send(&fresh, Call::get(path)).await;
+        let cache = reply
+            .headers
+            .get("cache-control")
+            .map(|v| v.to_str().unwrap().to_owned());
+        assert_eq!(
+            cache.as_deref(),
+            Some("private, no-store"),
+            "{path} {:?}",
+            reply.status
+        );
+    }
+    let (router, token) = owner(&pool).await;
+    for path in ["/", "/settings"] {
+        let reply = send(&router, Call::get(path).session(&token)).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        assert_eq!(
+            reply.headers["cache-control"], "private, no-store",
+            "{path}"
+        );
+    }
+    let redirect = send(&router, Call::get("/")).await;
+    assert_eq!(redirect.headers["cache-control"], "private, no-store");
+}
+
+/// The error banner shows fixed texts for known codes and never echoes the value.
+#[sqlx::test]
+async fn error_banner_uses_fixed_texts(pool: PgPool) {
+    let (router, _) = owner(&pool).await;
+    let reply = send(&router, Call::get("/login?error=invalid")).await;
+    assert!(reply.body.contains("Invalid password."));
+    let hostile = send(
+        &router,
+        Call::get("/login?error=%3Cscript%3Ealert(1)%3C/script%3E"),
+    )
+    .await;
+    assert!(hostile.body.contains("Something went wrong. Try again."));
+    assert!(!hostile.body.contains("<script>alert(1)"));
+}
+
+// ---- setup -----------------------------------------------------------------
+
+/// A valid setup post stores the hash, sets the session cookie with all
+/// attributes, redirects to `/`, and neither body nor headers contain the password.
+#[sqlx::test]
+async fn setup_post_logs_the_owner_in(pool: PgPool) {
+    let router = app(&pool);
+    let reply = send(
+        &router,
+        Call::post(Setup::PATH, setup_form(PASSWORD, PASSWORD)),
+    )
+    .await;
+    assert!(
+        redirects_to(&reply, "/"),
+        "{:?} {}",
+        reply.status,
+        reply.location()
+    );
+    let token = assert_session_cookie(&reply);
+    assert!(stored_hash(&pool).await.unwrap().starts_with("$argon2id$"));
+    assert_eq!(sessions(&pool).await, 1);
+    assert!(!format!("{:?}{}", reply.headers, reply.body).contains(PASSWORD));
+    let home = send(&router, Call::get("/").session(&token)).await;
+    assert_eq!(home.status, StatusCode::OK);
+}
+
+/// A rejected setup (too short, too long, mismatch) redirects back with an error
+/// code only: nothing stored, the password nowhere in the response.
+#[sqlx::test]
+async fn rejected_setup_redirects_with_a_code_only(pool: PgPool) {
+    let router = app(&pool);
+    let long = "l".repeat(129);
+    let cases = [
+        (setup_form("short pw", "short pw"), "pw_short"),
+        (setup_form(&long, &long), "pw_long"),
+        (
+            setup_form("a long enough password", "not the same at all"),
+            "mismatch",
+        ),
+    ];
+    for (body, code) in cases {
+        let reply = send(&router, Call::post(Setup::PATH, body)).await;
+        assert!(
+            redirects_to(&reply, &format!("/setup?error={code}")),
+            "{}",
+            reply.location()
+        );
+        assert!(reply.session_token().is_none());
+        assert!(!reply.body.contains("long enough password"));
+    }
+    assert_eq!(stored_hash(&pool).await, None);
+    assert_eq!(sessions(&pool).await, 0);
+}
+
+/// After setup a setup post changes nothing and redirects to `/login`; the old
+/// password still logs in.
+#[sqlx::test]
+async fn setup_post_after_setup_changes_nothing(pool: PgPool) {
+    let (router, _) = owner(&pool).await;
+    let hash = stored_hash(&pool).await;
+    let reply = send(
+        &router,
+        Call::post(Setup::PATH, setup_form(OTHER_PASSWORD, OTHER_PASSWORD)),
+    )
+    .await;
+    assert!(redirects_to(&reply, "/login"), "{}", reply.location());
+    assert!(reply.session_token().is_none());
+    assert_eq!(stored_hash(&pool).await, hash);
+    let ok = send(&router, Call::post(Login::PATH, login_form(PASSWORD))).await;
+    assert!(redirects_to(&ok, "/"));
+}
+
+/// Two concurrent setup posts with different passwords: exactly one succeeds
+/// (cookie, redirect to `/`), the other redirects to `/login`; no 5xx.
+#[sqlx::test]
+async fn concurrent_setup_posts_have_one_winner(pool: PgPool) {
+    let router = app(&pool);
+    let (a, b) = tokio::join!(
+        send(
+            &router,
+            Call::post(
+                Setup::PATH,
+                setup_form("first racing password", "first racing password")
+            )
+        ),
+        send(
+            &router,
+            Call::post(
+                Setup::PATH,
+                setup_form("second racing password", "second racing password")
+            )
+        ),
+    );
+    for reply in [&a, &b] {
+        assert!(!reply.status.is_server_error(), "{:?}", reply.status);
+        assert!(reply.status.is_redirection());
+    }
+    let winners = [&a, &b]
+        .iter()
+        .filter(|r| r.session_token().is_some())
+        .count();
+    assert_eq!(winners, 1);
+    let loser = if a.session_token().is_some() { &b } else { &a };
+    assert_eq!(loser.location(), "/login");
+    assert_eq!(sessions(&pool).await, 1);
+}
+
+/// A setup post with a foreign, `null` or missing `Origin` stores nothing.
+#[sqlx::test]
+async fn setup_with_a_bad_origin_stores_nothing(pool: PgPool) {
+    let router = app(&pool);
+    for origin in BAD_ORIGINS {
+        let call = Call::post(Setup::PATH, setup_form(PASSWORD, PASSWORD)).origin(origin);
+        let reply = send(&router, call).await;
+        assert!(
+            redirects_to(&reply, "/setup?error=origin"),
+            "{origin:?}: {}",
+            reply.location()
+        );
+        assert!(reply.session_token().is_none());
+        assert_eq!(stored_hash(&pool).await, None, "{origin:?}");
+        assert_eq!(sessions(&pool).await, 0);
+    }
+}
+
+// ---- login -----------------------------------------------------------------
+
+/// The correct password sets the cookie (all attributes) and redirects to `/`.
+#[sqlx::test]
+async fn login_post_sets_the_cookie_and_redirects_home(pool: PgPool) {
+    let (router, _) = owner(&pool).await;
+    let reply = send(&router, Call::post(Login::PATH, login_form(PASSWORD))).await;
+    assert!(redirects_to(&reply, "/"), "{}", reply.location());
+    let token = assert_session_cookie(&reply);
+    assert_eq!(sessions(&pool).await, 2);
+    let home = send(&router, Call::get("/").session(&token)).await;
+    assert_eq!(home.status, StatusCode::OK);
+}
+
+/// A wrong password redirects to `/login?error=invalid` with no cookie and no session.
+#[sqlx::test]
+async fn login_post_with_a_wrong_password_creates_no_session(pool: PgPool) {
+    let (router, _) = owner(&pool).await;
+    let reply = send(&router, Call::post(Login::PATH, login_form(WRONG))).await;
+    assert!(
+        redirects_to(&reply, "/login?error=invalid"),
+        "{}",
+        reply.location()
+    );
+    assert!(reply.set_cookies().is_empty());
+    assert_eq!(sessions(&pool).await, 1);
+    assert!(!reply.location().contains(WRONG) && !reply.body.contains(WRONG));
+}
+
+/// Before setup a login post goes to `/setup` and creates no session.
+#[sqlx::test]
+async fn login_post_before_setup_goes_to_setup(pool: PgPool) {
+    let router = app(&pool);
+    let reply = send(&router, Call::post(Login::PATH, login_form(PASSWORD))).await;
+    assert!(redirects_to(&reply, "/setup"), "{}", reply.location());
+    assert_eq!(sessions(&pool).await, 0);
+}
+
+/// A planted `session=KNOWN` cookie is replaced: the response sets a different
+/// token and `KNOWN` does not authenticate afterwards (AU002-A4). A planted token
+/// that is a real session loses its row.
+#[sqlx::test]
+async fn login_replaces_a_planted_cookie(pool: PgPool) {
+    let (router, real) = owner(&pool).await;
+    let known = session::new_token().unwrap();
+    for planted in [&known, &real] {
+        let reply = send(
+            &router,
+            Call::post(Login::PATH, login_form(PASSWORD)).session(planted),
+        )
+        .await;
+        let new = assert_session_cookie(&reply);
+        assert_ne!(&new, planted);
+        let probe = send(&router, Call::get("/").session(planted)).await;
+        assert!(redirects_to(&probe, "/login"), "planted token still works");
+    }
+}
+
+/// A login post with a foreign, `null` or missing `Origin` is refused and creates
+/// no session, and costs no failure (it is rejected before the password is read).
+#[sqlx::test]
+async fn login_with_a_bad_origin_is_refused(pool: PgPool) {
+    let (router, _) = owner(&pool).await;
+    for origin in BAD_ORIGINS {
+        let reply = send(
+            &router,
+            Call::post(Login::PATH, login_form(PASSWORD)).origin(origin),
+        )
+        .await;
+        assert!(
+            redirects_to(&reply, "/login?error=origin"),
+            "{origin:?}: {}",
+            reply.location()
+        );
+        assert!(reply.session_token().is_none());
+    }
+    assert_eq!(sessions(&pool).await, 1);
+    assert_eq!(all_failures(&pool).await, 0);
+}
+
+/// A password of 129+ characters is refused; the body limit refuses much larger
+/// bodies; neither creates a session.
+#[sqlx::test]
+async fn oversized_login_input_is_refused(pool: PgPool) {
+    let (router, _) = owner(&pool).await;
+    let reply = send(
+        &router,
+        Call::post(Login::PATH, login_form(&"p".repeat(129))),
+    )
+    .await;
+    assert!(
+        redirects_to(&reply, "/login?error=invalid"),
+        "{}",
+        reply.location()
+    );
+    let huge = login_form(&"p".repeat(BODY_LIMIT));
+    let reply = send(&router, Call::post(Login::PATH, huge)).await;
+    assert!(reply.session_token().is_none());
+    assert!(reply.status.is_client_error() || reply.status.is_redirection());
+    assert_eq!(sessions(&pool).await, 1);
+}
+
+/// Ten wrong logins from one peer block the eleventh, even with the right
+/// password; another peer still logs in; rotating `X-Forwarded-For` does not
+/// help (it is not trusted here).
+#[sqlx::test]
+async fn login_throttle_is_per_peer_address(pool: PgPool) {
+    let (router, _) = owner(&pool).await;
+    for i in 0..10 {
+        let call = Call::post(Login::PATH, login_form(WRONG))
+            .header("x-forwarded-for", format!("198.51.100.{i}"));
+        let reply = send(&router, call).await;
+        assert!(
+            redirects_to(&reply, "/login?error=invalid"),
+            "{i}: {}",
+            reply.location()
+        );
+    }
+    let blocked = send(
+        &router,
+        Call::post(Login::PATH, login_form(PASSWORD)).header("x-forwarded-for", "192.0.2.77"),
+    )
+    .await;
+    assert!(
+        redirects_to(&blocked, "/login?error=throttled"),
+        "{}",
+        blocked.location()
+    );
+    assert!(blocked.session_token().is_none());
+    let other = send(
+        &router,
+        Call::post(Login::PATH, login_form(PASSWORD)).peer("198.51.100.99:5000"),
+    )
+    .await;
+    assert!(redirects_to(&other, "/"));
+    assert!(other.session_token().is_some());
+}
+
+/// With 100 failures across IPs the next login is throttled for everyone while an
+/// existing session still loads the home page (AU002-A2).
+#[sqlx::test]
+async fn global_throttle_does_not_end_existing_sessions(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    seed_failures_from_many_ips(&pool, 100).await;
+    let reply = send(&router, Call::post(Login::PATH, login_form(PASSWORD))).await;
+    assert!(
+        redirects_to(&reply, "/login?error=throttled"),
+        "{}",
+        reply.location()
+    );
+    let home = send(&router, Call::get("/").session(&token)).await;
+    assert_eq!(home.status, StatusCode::OK);
+}
+
+// ---- sliding cookie ---------------------------------------------------------
+
+/// A request after a day of idleness re-sends the cookie with a new `Max-Age`
+/// (never more than 90 days); a fresh session gets no new cookie.
+#[sqlx::test]
+async fn stale_session_gets_a_refreshed_cookie(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    let fresh = send(&router, Call::get("/").session(&token)).await;
+    assert!(fresh.set_cookies().is_empty(), "{:?}", fresh.set_cookies());
+    sqlx::query("UPDATE sessions SET last_seen_at = now() - interval '2 days'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let stale = send(&router, Call::get("/").session(&token)).await;
+    assert_eq!(assert_session_cookie(&stale), token);
+}
+
+// ---- change password -----------------------------------------------------------
+
+/// Without a session `/settings` (and `/password`) redirects to `/login` and the function changes
+/// nothing.
+#[sqlx::test]
+async fn change_without_a_session_changes_nothing(pool: PgPool) {
+    let (router, _) = owner(&pool).await;
+    let hash = stored_hash(&pool).await;
+    let reply = send(
+        &router,
+        Call::post(
+            ChangePassword::PATH,
+            change_form(PASSWORD, OTHER_PASSWORD, OTHER_PASSWORD),
+        ),
+    )
+    .await;
+    assert!(redirects_to(&reply, "/login"), "{}", reply.location());
+    assert_eq!(stored_hash(&pool).await, hash);
+    assert_eq!(sessions(&pool).await, 1);
+}
+
+/// A valid change redirects to `/settings?notice=password_changed`, sets a new cookie, ends
+/// the old session and the response contains no password; the notice is shown.
+#[sqlx::test]
+async fn valid_change_over_http(pool: PgPool) {
+    let (router, old) = owner(&pool).await;
+    let other_device = send(&router, Call::post(Login::PATH, login_form(PASSWORD))).await;
+    let other_token = other_device.session_token().unwrap();
+    let call = Call::post(
+        ChangePassword::PATH,
+        change_form(PASSWORD, OTHER_PASSWORD, OTHER_PASSWORD),
+    )
+    .session(&old);
+    let reply = send(&router, call).await;
+    assert!(
+        redirects_to(&reply, "/settings?notice=password_changed"),
+        "{}",
+        reply.location()
+    );
+    let new = assert_session_cookie(&reply);
+    assert_ne!(new, old);
+    assert_eq!(sessions(&pool).await, 1);
+    for dead in [&old, &other_token] {
+        let probe = send(&router, Call::get("/").session(dead)).await;
+        assert!(redirects_to(&probe, "/login"));
+    }
+    let home = send(
+        &router,
+        Call::get("/settings?notice=password_changed").session(&new),
+    )
+    .await;
+    assert!(home.body.contains("Password changed."));
+    assert!(!format!("{:?}{}", reply.headers, reply.body).contains(OTHER_PASSWORD));
+    let relogin = send(&router, Call::post(Login::PATH, login_form(OTHER_PASSWORD))).await;
+    assert!(redirects_to(&relogin, "/"));
+    let old_pw = send(&router, Call::post(Login::PATH, login_form(PASSWORD))).await;
+    assert!(redirects_to(&old_pw, "/login?error=invalid"));
+}
+
+/// Wrong current password and bad new passwords redirect to `/settings?error=..`;
+/// the hash stays and the codes are fixed.
+#[sqlx::test]
+async fn refused_change_redirects_with_a_code(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    let hash = stored_hash(&pool).await;
+    let cases = [
+        (
+            change_form(WRONG, OTHER_PASSWORD, OTHER_PASSWORD),
+            "current_wrong",
+        ),
+        (change_form(PASSWORD, "short", "short"), "pw_short"),
+        (
+            change_form(PASSWORD, OTHER_PASSWORD, "different repeat 123"),
+            "mismatch",
+        ),
+    ];
+    for (body, code) in cases {
+        let reply = send(
+            &router,
+            Call::post(ChangePassword::PATH, body).session(&token),
+        )
+        .await;
+        assert!(
+            redirects_to(&reply, &format!("/settings?error={code}")),
+            "{}",
+            reply.location()
+        );
+        assert!(reply.session_token().is_none());
+    }
+    assert_eq!(stored_hash(&pool).await, hash);
+    assert_eq!(sessions(&pool).await, 1);
+}
+
+/// A foreign, `null` or missing `Origin` changes nothing.
+#[sqlx::test]
+async fn change_with_a_bad_origin_changes_nothing(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    let hash = stored_hash(&pool).await;
+    for origin in BAD_ORIGINS {
+        let call = Call::post(
+            ChangePassword::PATH,
+            change_form(PASSWORD, OTHER_PASSWORD, OTHER_PASSWORD),
+        )
+        .session(&token)
+        .origin(origin);
+        let reply = send(&router, call).await;
+        assert!(
+            redirects_to(&reply, "/settings?error=origin"),
+            "{origin:?}: {}",
+            reply.location()
+        );
+        assert_eq!(stored_hash(&pool).await, hash);
+        assert!(
+            session::authenticate(&pool, &token)
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+    assert_eq!(all_failures(&pool).await, 0);
+}
+
+/// Wrong current passwords count toward the throttle over HTTP too: after ten,
+/// the correct current password is refused.
+#[sqlx::test]
+async fn change_failures_trip_the_throttle(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    for _ in 0..10 {
+        let call = Call::post(
+            ChangePassword::PATH,
+            change_form(WRONG, OTHER_PASSWORD, OTHER_PASSWORD),
+        )
+        .session(&token);
+        send(&router, call).await;
+    }
+    let call = Call::post(
+        ChangePassword::PATH,
+        change_form(PASSWORD, OTHER_PASSWORD, OTHER_PASSWORD),
+    )
+    .session(&token);
+    let reply = send(&router, call).await;
+    assert!(
+        redirects_to(&reply, "/settings?error=throttled"),
+        "{}",
+        reply.location()
+    );
+}
+
+// ---- logout --------------------------------------------------------------------
+
+/// Logout deletes the row, clears the cookie and redirects to `/login`; replaying
+/// the old cookie is logged out.
+#[sqlx::test]
+async fn logout_ends_the_session_and_clears_the_cookie(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    let reply = send(&router, Call::post(Logout::PATH, "").session(&token)).await;
+    assert!(redirects_to(&reply, "/login"), "{}", reply.location());
+    let cleared = reply
+        .set_cookies()
+        .into_iter()
+        .find(|c| c.starts_with("session=;"))
+        .expect("cookie cleared");
+    assert!(cleared.contains("Max-Age=0"));
+    assert_eq!(sessions(&pool).await, 0);
+    let replay = send(&router, Call::get("/").session(&token)).await;
+    assert!(redirects_to(&replay, "/login"));
+}
+
+/// Logout with a foreign, `null` or missing `Origin` is refused: the session stays.
+#[sqlx::test]
+async fn logout_with_a_bad_origin_is_refused(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    for origin in BAD_ORIGINS {
+        let reply = send(
+            &router,
+            Call::post(Logout::PATH, "").session(&token).origin(origin),
+        )
+        .await;
+        assert!(
+            redirects_to(&reply, "/?error=origin"),
+            "{origin:?}: {}",
+            reply.location()
+        );
+        assert!(
+            session::authenticate(&pool, &token)
+                .await
+                .unwrap()
+                .is_some(),
+            "{origin:?}"
+        );
+    }
+}
+
+/// Logout without a session is harmless and still ends at the login page.
+#[sqlx::test]
+async fn logout_without_a_session_goes_to_login(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    let reply = send(&router, Call::post(Logout::PATH, "")).await;
+    assert!(redirects_to(&reply, "/login"));
+    assert_eq!(sessions(&pool).await, 1);
+    assert!(
+        session::authenticate(&pool, &token)
+            .await
+            .unwrap()
+            .is_some()
+    );
+}

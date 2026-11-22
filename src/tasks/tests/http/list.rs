@@ -1,0 +1,378 @@
+//! HTTP tests for `list_tasks` (TK002, VL001), the caching headers, and the set of
+//! registered server functions (VL001-A4).
+
+use axum::http::{StatusCode, header};
+use leptos::server_fn::ServerFn;
+use sqlx::PgPool;
+
+use super::{Call, db_date, invalid_cookies, login, send};
+use crate::tasks::{
+    api::{CreateTask, ListTasks, SetTaskCompleted},
+    tests::{add, complete_at},
+};
+
+/// A read-only `list_tasks` call (no `Origin` needed) asking for JSON.
+fn list_call(body: impl Into<String>) -> Call<'static> {
+    let mut call = Call::post(ListTasks::PATH, body).json();
+    call.origin = None;
+    call
+}
+
+/// TK002-A3, VL001: `list_tasks` without a valid session answers 401, with no
+/// rows and no title text, for every kind of invalid cookie.
+#[sqlx::test]
+async fn list_without_a_valid_session_is_401_with_no_rows(pool: PgPool) {
+    add(&pool, "TOPSECRET-TITLE", None, None).await;
+    let cookies = invalid_cookies(&pool).await;
+    let router = super::app(&pool);
+    for cookie in cookies {
+        let mut call = list_call("view=all");
+        if let Some(c) = &cookie {
+            call = call.cookie(c.clone());
+        }
+        let reply = send(&router, call).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{cookie:?}");
+        assert!(!reply.body.contains("TOPSECRET"), "{cookie:?}");
+        assert!(
+            !reply.body.contains("\"active\""),
+            "{cookie:?}: {}",
+            reply.body
+        );
+    }
+}
+
+/// TK002: `list_tasks` called with extra fields (`user_id`, `id`, `all=true`)
+/// returns the same as without them, in every view.
+#[sqlx::test]
+async fn list_ignores_extra_fields(pool: PgPool) {
+    let token = login(&pool).await;
+    add(&pool, "ALPHA-one", None, None).await;
+    add(&pool, "BRAVO-two", None, None).await;
+    let router = super::app(&pool);
+    for view in ["today", "tomorrow", "all"] {
+        let plain = send(&router, list_call(format!("view={view}")).session(&token)).await;
+        assert!(
+            plain.status.is_success(),
+            "{:?} {}",
+            plain.status,
+            plain.body
+        );
+        for extra in ["&user_id=1", "&user_id=1&id=1", "&all=true", "&user_id=2"] {
+            let reply = send(
+                &router,
+                list_call(format!("view={view}{extra}")).session(&token),
+            )
+            .await;
+            assert!(!reply.status.is_server_error(), "{:?}", reply.status);
+            assert_eq!(reply.status, plain.status, "{view}{extra}");
+            assert_eq!(reply.body, plain.body, "{view}{extra}");
+        }
+    }
+    let reply = send(&router, list_call("view=all").session(&token)).await;
+    assert!(reply.body.contains("ALPHA-one") && reply.body.contains("BRAVO-two"));
+}
+
+/// VL001: the three views return their own tasks as JSON, `today` equals the date
+/// in the zone of the `tz` cookie, and the response has `active` and `completed`.
+#[sqlx::test]
+async fn list_returns_the_view_and_todays_date_in_the_zone(pool: PgPool) {
+    let token = login(&pool).await;
+    let today = db_date(&pool, "UTC", 0).await;
+    let tomorrow = db_date(&pool, "UTC", 1).await;
+    add(&pool, "due-today", Some(&today), None).await;
+    add(&pool, "due-tomorrow", Some(&tomorrow), None).await;
+    let (id, _) = add(&pool, "done-today", Some(&today), None).await;
+    complete_at(&pool, id, "now").await;
+    let router = super::app(&pool);
+    let t = send(&router, list_call("view=today").session(&token)).await;
+    assert!(t.status.is_success(), "{}", t.body);
+    assert!(t.body.contains("due-today") && !t.body.contains("due-tomorrow"));
+    assert!(t.body.contains("done-today"));
+    assert!(
+        t.body.contains(&format!("\"today\":\"{today}\"")),
+        "{}",
+        t.body
+    );
+    let tm = send(&router, list_call("view=tomorrow").session(&token)).await;
+    assert!(tm.body.contains("due-tomorrow") && !tm.body.contains("due-today"));
+    let all = send(&router, list_call("view=all").session(&token)).await;
+    assert!(all.body.contains("due-today") && all.body.contains("due-tomorrow"));
+
+    // The zone of the cookie decides `today`.
+    for zone in ["Pacific/Kiritimati", "Etc/GMT+12"] {
+        let want = db_date(&pool, zone, 0).await;
+        let reply = send(&router, list_call("view=all").session(&token).tz(zone)).await;
+        assert!(
+            reply.body.contains(&format!("\"today\":\"{want}\"")),
+            "{zone}: {}",
+            reply.body
+        );
+    }
+}
+
+/// VL001-A3: hostile, duplicate or missing `tz` cookies fall back to UTC: no 500,
+/// `today` is the UTC date.
+#[sqlx::test]
+async fn hostile_tz_cookies_fall_back_to_utc(pool: PgPool) {
+    let token = login(&pool).await;
+    let utc = db_date(&pool, "UTC", 0).await;
+    let router = super::app(&pool);
+    let long = "A".repeat(4000);
+    for tz in [
+        "Europe/Nowhere",
+        "'; DROP TABLE tasks;--",
+        long.as_str(),
+        "EST5EDT,M3.2.0,M11.1.0",
+        "+99:00",
+        "pacific/auckland",
+        "",
+    ] {
+        let reply = send(&router, list_call("view=today").session(&token).tz(tz)).await;
+        assert!(
+            reply.status.is_success(),
+            "{:?}: {:?}",
+            tz.len(),
+            reply.status
+        );
+        assert!(
+            reply.body.contains(&format!("\"today\":\"{utc}\"")),
+            "{:?}",
+            tz.len()
+        );
+    }
+    // Two `tz` cookies, in one header and in two headers: no 500.
+    for call in [
+        list_call("view=today")
+            .session(&token)
+            .cookie("tz=Asia/Tokyo; tz=Europe/Nowhere"),
+        list_call("view=today")
+            .session(&token)
+            .tz("Asia/Tokyo")
+            .tz("Europe/Nowhere"),
+    ] {
+        let reply = send(&router, call).await;
+        assert!(reply.status.is_success(), "{:?}", reply.status);
+    }
+}
+
+/// VL001-A1, A2: `view` values `Today`, `ALL`, ` all`, `all OR 1=1`, `user:5`,
+/// `../..`, `%00`, `<script>`, empty and a long value behave as Today and give no
+/// 500.
+#[sqlx::test]
+async fn hostile_view_values_behave_as_today(pool: PgPool) {
+    let token = login(&pool).await;
+    let today = db_date(&pool, "UTC", 0).await;
+    add(&pool, "T-today", Some(&today), None).await;
+    add(&pool, "T-nodate", None, None).await;
+    let router = super::app(&pool);
+    let long = "a".repeat(8000);
+    for view in [
+        "Today",
+        "ALL",
+        " all",
+        "all OR 1=1",
+        "user:5",
+        "../..",
+        "\0",
+        "<script>",
+        "",
+        "zzz",
+        long.as_str(),
+    ] {
+        let reply = send(
+            &router,
+            list_call(format!("view={}", super::enc(view))).session(&token),
+        )
+        .await;
+        assert!(
+            reply.status.is_success(),
+            "{:?}: {:?}",
+            view.len(),
+            reply.status
+        );
+        assert!(
+            reply.body.contains("T-today") && !reply.body.contains("T-nodate"),
+            "{:?}",
+            view.len()
+        );
+    }
+}
+
+/// VL001-A2: a 1 MB `view` is stopped by the body limit with no server error.
+#[ignore = "BUG: a body over the limit sent to list_tasks with Accept: application/json answers HTTP 500 (src/tasks/api.rs list_tasks / framework body-limit error); spec VL001 says 1 MB view gives no 500"]
+#[sqlx::test]
+async fn oversized_view_is_not_a_server_error(pool: PgPool) {
+    let token = login(&pool).await;
+    let reply = send(
+        &super::app(&pool),
+        list_call(format!("view={}", "a".repeat(1_000_000))).session(&token),
+    )
+    .await;
+    assert!(!reply.status.is_server_error(), "{:?}", reply.status);
+}
+
+/// VL001: a repeated `view=` field behaves as Today and gives no 500 (spec;
+/// GAP-49 records HTTP 500 for repeated fields).
+#[ignore = "BUG: repeated view= to list_tasks answers HTTP 500 (framework Args error, GAP-49); spec VL001 says repeated view= behaves as Today with no 500"]
+#[sqlx::test]
+async fn repeated_view_fields_behave_as_today(pool: PgPool) {
+    let token = login(&pool).await;
+    let reply = send(
+        &super::app(&pool),
+        list_call("view=all&view=tomorrow").session(&token),
+    )
+    .await;
+    assert_ne!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// TK002-A6: error responses contain no SQL text or row data.
+#[sqlx::test]
+async fn error_responses_leak_nothing(pool: PgPool) {
+    let token = login(&pool).await;
+    add(&pool, "TOPSECRET-TITLE", None, None).await;
+    let router = super::app(&pool);
+    for call in [
+        list_call("view=all"),
+        list_call("view=all").session("garbage"),
+        list_call("view=all&view=today").session(&token),
+        Call::post(CreateTask::PATH, "title=t").session(&token),
+    ] {
+        let reply = send(&router, call).await;
+        let lower = reply.body.to_lowercase();
+        for word in [
+            "select ",
+            "insert ",
+            "from tasks",
+            "sqlx",
+            "postgres",
+            "user_id",
+            "topsecret",
+        ] {
+            assert!(!lower.contains(word), "{word}: {}", reply.body);
+        }
+    }
+}
+
+/// TK002-A5, VL001-A5: the authenticated `/` (any query), the redirects of the
+/// state-changing functions (success and failure), and the `list_tasks` responses
+/// (also anonymous) are `private, no-store`.
+#[sqlx::test]
+async fn private_responses_are_not_cacheable(pool: PgPool) {
+    let token = login(&pool).await;
+    let (_, h) = add(&pool, "x", None, None).await;
+    let router = super::app(&pool);
+    let want = "private, no-store";
+    for path in [
+        "/",
+        "/?view=today",
+        "/?view=tomorrow",
+        "/?view=all",
+        "/?view=zzz",
+        "/?error=server",
+    ] {
+        let home = send(&router, Call::get(path).session(&token)).await;
+        assert_eq!(home.status, StatusCode::OK, "{path}");
+        assert_eq!(home.headers[header::CACHE_CONTROL], want, "{path}");
+    }
+    let posts = [
+        Call::post(CreateTask::PATH, "title=x&due_date=&start_date=&view=today"),
+        Call::post(CreateTask::PATH, "title=&due_date=&start_date=&view=today"),
+        Call::post(
+            SetTaskCompleted::PATH,
+            format!("task={h}&completed=true&view=today"),
+        ),
+        Call::post(SetTaskCompleted::PATH, "task=x&completed=true&view=today"),
+    ];
+    for call in posts {
+        let reply = send(&router, call.session(&token)).await;
+        assert_eq!(reply.headers[header::CACHE_CONTROL], want);
+    }
+    let own = send(&router, list_call("view=all").session(&token)).await;
+    assert_eq!(own.headers[header::CACHE_CONTROL], want);
+    let anonymous = send(&router, list_call("view=all")).await;
+    assert_eq!(anonymous.headers[header::CACHE_CONTROL], want);
+    let logged_out = send(&router, Call::get("/")).await;
+    assert_eq!(logged_out.headers[header::CACHE_CONTROL], want);
+}
+
+/// TK002: logged-out `GET /` still redirects to `/login`.
+#[sqlx::test]
+async fn logged_out_home_redirects_to_login(pool: PgPool) {
+    super::login(&pool).await; // sets the password, so the instance is set up
+    let reply = send(&super::app(&pool), Call::get("/")).await;
+    assert!(super::redirects_to(&reply, "/login"), "{:?}", reply.status);
+}
+
+/// VL001-A4, VL002, TA001: the registered server functions of the task area are
+/// exactly the specified ones (nothing for pinning, deleting or editing views and
+/// tags), and no route with such names answers.
+#[sqlx::test]
+async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
+    let router = super::app(&pool);
+    let paths: Vec<String> = leptos::server_fn::axum::server_fn_paths()
+        .map(|(p, _)| p.to_string())
+        .collect();
+    assert!(paths.iter().any(|p| p == ListTasks::PATH), "{paths:?}");
+    let specified = [
+        "create_task",
+        "set_task_completed",
+        "list_tasks",
+        "get_task_detail",
+        "update_task_title",
+        "update_task_description",
+        "update_task_dates",
+        "add_task_tag",
+        "remove_task_tag",
+        "search_tags",
+        "create_view",
+        "create_event",
+        "list_recurring_tasks",
+        "delete_task",
+        "undo_delete_task",
+        "delete_view",
+        "delete_event",
+    ];
+    for p in &paths {
+        let name = p
+            .trim_start_matches("/api/")
+            .trim_end_matches(|c: char| c.is_ascii_digit());
+        assert!(!name.contains("pin"), "unexpected server function {p}");
+        assert!(!name.contains("setting"), "unexpected server function {p}");
+        if ["task", "tag", "view"].iter().any(|k| name.contains(k)) {
+            assert!(specified.contains(&name), "unexpected server function {p}");
+        }
+    }
+    for name in specified {
+        assert!(
+            paths.iter().any(|p| p.starts_with(&format!("/api/{name}"))),
+            "missing server function {name}"
+        );
+    }
+    let token = login(&pool).await;
+    for name in [
+        "pin_view",
+        "unpin_view",
+        "list_views",
+        "list_tags",
+        "create_tag",
+        "delete_view",
+        "delete_tag",
+        "rename_tag",
+        "update_view",
+        "delete_task",
+    ] {
+        let path = format!("/api/{name}");
+        for call in [
+            Call::post(&path, "name=x").session(&token),
+            Call::get(&path).session(&token),
+        ] {
+            let reply = send(&router, call).await;
+            assert!(
+                reply.status.is_client_error() || reply.status.is_redirection(),
+                "{path}: {:?}",
+                reply.status
+            );
+            assert!(!reply.status.is_success(), "{path}");
+        }
+    }
+}

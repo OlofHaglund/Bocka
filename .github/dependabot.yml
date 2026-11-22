@@ -1,0 +1,8 @@
+# Weekly update pull requests for the actions pinned by commit SHA in
+# .github/workflows (PB001-A1, design/release.md).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

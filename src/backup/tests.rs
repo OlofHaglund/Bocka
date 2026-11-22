@@ -1,0 +1,436 @@
+//! Tests for APP001 backup, APP002 restore, APP003 change password on the settings
+//! page and APP004 logout, written from `user-stories/APP00*.md`,
+//! `design/settings.md` and `design/backup-format.md`. The HTTP tests call the real
+//! router in-process (the harness merges `backup::router`).
+//!
+//! This file holds the shared helpers and the rich fixture. Tests by subject:
+//! [`export`] (download, headers, secrets, round trip, links), [`restore`] (order of
+//! checks, hostile files, rollback, reminders, what is kept) and [`settings`] (the
+//! page, change password, logout).
+
+mod export;
+mod restore;
+mod settings;
+
+use axum::{
+    Router,
+    body::Body,
+    extract::ConnectInfo,
+    http::{Request, header},
+};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use tower::ServiceExt;
+
+use crate::auth::{
+    service::{self, AuthState},
+    tests::harness::{Call, HOST, REQUEST_TIMEOUT, Reply, send},
+};
+
+/// The owner's password.
+pub(super) const PASSWORD: &str = "correct horse battery";
+/// A password that is well-formed but wrong.
+pub(super) const WRONG: &str = "wrong horse battery!!";
+/// The peer address of the harness's default calls (the client IP of throttling).
+pub(super) const PEER_IP: &str = "203.0.113.7";
+
+/// A set-up instance and its router; returns the router and the first session's token.
+pub(super) async fn owner(pool: &PgPool) -> (Router, String) {
+    let state = AuthState::new(pool.clone(), false).unwrap();
+    let token = service::setup(&state, PASSWORD, PASSWORD, "203.0.113.5", None)
+        .await
+        .unwrap()
+        .token;
+    (crate::auth::tests::harness::app(pool), token)
+}
+
+/// The id of record number `n` in the fixtures.
+pub(super) fn id(n: u32) -> String {
+    format!("00000000-0000-4000-8000-{n:012}")
+}
+
+/// A `GET /settings/backup.json` with the session `token`.
+pub(super) async fn download(router: &Router, token: Option<&str>) -> Reply {
+    let mut call = Call::get("/settings/backup.json");
+    if let Some(token) = token {
+        call = call.session(token);
+    }
+    send(router, call).await
+}
+
+/// The export as JSON without `exported_at` (the only field that changes).
+pub(super) async fn exported(router: &Router, token: &str) -> Value {
+    let reply = download(router, Some(token)).await;
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let mut value: Value = serde_json::from_str(&reply.body).unwrap();
+    value.as_object_mut().unwrap().remove("exported_at");
+    value
+}
+
+/// How a restore request is built.
+pub(super) struct Restore<'a> {
+    /// The session cookie token.
+    pub token: Option<&'a str>,
+    /// The `Origin` header.
+    pub origin: Option<&'a str>,
+    /// The `file` field; `None` leaves the field out.
+    pub file: Option<Vec<u8>>,
+    /// The `password` field; `None` leaves the field out.
+    pub password: Option<&'a str>,
+    /// Put the file before the password in the form.
+    pub file_first: bool,
+}
+
+impl<'a> Restore<'a> {
+    /// A valid request (own origin, the right password) for `file`.
+    pub fn new(token: &'a str, file: impl Into<Vec<u8>>) -> Self {
+        Restore {
+            token: Some(token),
+            origin: Some("http://app.test"),
+            file: Some(file.into()),
+            password: Some(PASSWORD),
+            file_first: false,
+        }
+    }
+}
+
+/// Posts a multipart restore form through the router.
+pub(super) async fn restore(router: &Router, r: Restore<'_>) -> Reply {
+    const BOUNDARY: &str = "XtestboundaryX";
+    let mut file_part = Vec::new();
+    if let Some(file) = &r.file {
+        file_part.extend_from_slice(
+            format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"b.json\"\r\nContent-Type: application/json\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        file_part.extend_from_slice(file);
+        file_part.extend_from_slice(b"\r\n");
+    }
+    let mut password_part = Vec::new();
+    if let Some(password) = r.password {
+        password_part.extend_from_slice(
+            format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"password\"\r\n\r\n{password}\r\n"
+            )
+            .as_bytes(),
+        );
+    }
+    let mut body = Vec::new();
+    if r.file_first {
+        body.extend(file_part);
+        body.extend(password_part);
+    } else {
+        body.extend(password_part);
+        body.extend(file_part);
+    }
+    body.extend_from_slice(format!("--{BOUNDARY}--\r\n").as_bytes());
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/settings/restore")
+        .header(header::HOST, HOST)
+        .header(header::ACCEPT, "text/html")
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}"),
+        );
+    if let Some(token) = r.token {
+        req = req.header(header::COOKIE, format!("session={token}"));
+    }
+    if let Some(origin) = r.origin {
+        req = req.header(header::ORIGIN, origin);
+    }
+    let mut req = req.body(Body::from(body)).unwrap();
+    req.extensions_mut().insert(ConnectInfo(
+        format!("{PEER_IP}:4000")
+            .parse::<std::net::SocketAddr>()
+            .unwrap(),
+    ));
+    let exchange = async {
+        let response = router.clone().oneshot(req).await.unwrap();
+        let (parts, body) = response.into_parts();
+        let bytes = axum::body::to_bytes(body, usize::MAX).await.unwrap();
+        Reply {
+            status: parts.status,
+            headers: parts.headers,
+            body: String::from_utf8_lossy(&bytes).into_owned(),
+        }
+    };
+    tokio::time::timeout(REQUEST_TIMEOUT, exchange)
+        .await
+        .expect("HANG: restore")
+}
+
+/// The error code of a redirect to `/settings?error=<code>`, or the whole location.
+pub(super) fn error_code(reply: &Reply) -> String {
+    assert!(
+        reply.status.is_redirection(),
+        "not a redirect: {} {}",
+        reply.status,
+        reply.body
+    );
+    reply
+        .location()
+        .strip_prefix("/settings?error=")
+        .unwrap_or(reply.location())
+        .to_owned()
+}
+
+/// Number of recorded login failures from any IP.
+pub(super) async fn failures(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM auth_attempts")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// Everything restore must leave alone: password hash, sessions, push subscriptions,
+/// VAPID keys and time zone.
+pub(super) async fn kept(pool: &PgPool) -> String {
+    let instance: (Option<String>, String, Option<String>, Option<String>) = sqlx::query_as(
+        "SELECT password_hash, time_zone, vapid_private, vapid_public FROM instance WHERE id = 1",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let sessions: Vec<(String, String)> = sqlx::query_as(
+        "SELECT encode(token_hash, 'hex'), expires_at::text FROM sessions ORDER BY id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let subs: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT endpoint, p256dh, auth FROM push_subscriptions ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    format!("{instance:?} {sessions:?} {subs:?}")
+}
+
+/// Sets one field of a JSON object.
+pub(super) fn set(value: &mut Value, key: &str, to: Value) {
+    value.as_object_mut().unwrap().insert(key.to_owned(), to);
+}
+
+/// A complete task record (all fields, `null` where empty).
+pub(super) fn task(n: u32, title: &str) -> Value {
+    json!({
+        "id": id(100 + n), "title": title, "description": null, "due_date": null,
+        "start_date": null, "remind_at": null, "created_at": "2026-01-01T10:00:00Z",
+        "completed_at": null, "last_completed_at": null, "tags": [], "recurrence": null
+    })
+}
+
+/// A complete recurrence record.
+pub(super) fn rule(
+    kind: &str,
+    n: Option<i64>,
+    unit: Option<&str>,
+    weekday: Option<i64>,
+    month: Option<i64>,
+    day: Option<i64>,
+    anchor: &str,
+) -> Value {
+    json!({
+        "kind": kind, "n": n, "unit": unit, "weekday": weekday, "month": month, "day": day,
+        "anchor": anchor, "active": true, "prev_due_date": null, "prev_start_date": null
+    })
+}
+
+/// A complete tag record.
+pub(super) fn tag(n: u32, name: &str) -> Value {
+    json!({ "id": id(n), "name": name, "created_at": "2026-01-0{}T08:00:00.123456Z".replace("{}", &n.to_string()) })
+}
+
+/// A complete view record with no conditions; set the wanted ones.
+pub(super) fn view(n: u32, name: &str) -> Value {
+    json!({
+        "id": id(300 + n), "name": name, "match_mode": "all", "start_from": null,
+        "start_to": null, "due_from": null, "due_to": null, "window_basis": null,
+        "window_days": null, "tags": [], "created_at": "2026-02-01T09:00:00Z"
+    })
+}
+
+/// A backup file around the given lists.
+pub(super) fn file(
+    tags: Vec<Value>,
+    tasks: Vec<Value>,
+    views: Vec<Value>,
+    events: Vec<Value>,
+) -> Value {
+    json!({
+        "format": "bocka-backup", "version": 1, "exported_at": "2026-11-14T18:00:00Z",
+        "app_version": "0.0.1", "time_zone": "Europe/Stockholm",
+        "tags": tags, "tasks": tasks, "views": views, "events": events
+    })
+}
+
+/// A small valid file: one tag, one task.
+pub(super) fn small() -> Value {
+    let mut t = task(1, "small task");
+    set(&mut t, "tags", json!([id(1)]));
+    file(vec![tag(1, "Small")], vec![t], vec![], vec![])
+}
+
+/// The rich fixture: every recurrence kind (incl. an ended rule on a completed
+/// task, undo dates, a recurring task checked today), reminders, completed tasks,
+/// views of every condition type and events with tags and pauses.
+pub(super) fn rich() -> Value {
+    let tags = vec![
+        tag(1, "Work"),
+        tag(2, "Home"),
+        tag(3, "Urgent"),
+        tag(4, "Trip"),
+    ];
+    let mut tasks = Vec::new();
+    let mut t = task(1, "Weekly report");
+    set(&mut t, "due_date", json!("2026-11-16"));
+    set(&mut t, "remind_at", json!("07:00"));
+    set(&mut t, "tags", json!([id(1)]));
+    set(
+        &mut t,
+        "recurrence",
+        rule("weekly", None, None, Some(1), None, None, "2026-11-16"),
+    );
+    tasks.push(t);
+    let mut t = task(2, "Pay rent");
+    set(&mut t, "due_date", json!("2026-11-30"));
+    set(
+        &mut t,
+        "recurrence",
+        rule(
+            "monthly_day",
+            None,
+            None,
+            None,
+            None,
+            Some(31),
+            "2026-11-30",
+        ),
+    );
+    tasks.push(t);
+    let mut t = task(3, "Monthly review");
+    set(&mut t, "due_date", json!("2026-12-01"));
+    set(
+        &mut t,
+        "recurrence",
+        rule("monthly_first", None, None, None, None, None, "2026-12-01"),
+    );
+    tasks.push(t);
+    let mut t = task(4, "Month end close");
+    set(&mut t, "due_date", json!("2026-11-30"));
+    set(
+        &mut t,
+        "recurrence",
+        rule("monthly_last", None, None, None, None, None, "2026-11-30"),
+    );
+    tasks.push(t);
+    let mut t = task(5, "Leap day party");
+    set(&mut t, "due_date", json!("2028-02-29"));
+    set(
+        &mut t,
+        "recurrence",
+        rule("yearly", None, None, None, Some(2), Some(29), "2028-02-29"),
+    );
+    tasks.push(t);
+    let mut t = task(6, "Water plants");
+    set(&mut t, "due_date", json!("2026-11-20"));
+    set(&mut t, "start_date", json!("2026-11-18"));
+    set(&mut t, "remind_at", json!("18:30"));
+    set(&mut t, "last_completed_at", json!("2026-11-06T12:00:00.5Z"));
+    set(&mut t, "tags", json!([id(2), id(3)]));
+    let mut r = rule(
+        "interval",
+        Some(2),
+        Some("week"),
+        None,
+        None,
+        None,
+        "2026-11-06",
+    );
+    set(&mut r, "prev_due_date", json!("2026-11-06"));
+    set(&mut r, "prev_start_date", json!("2026-11-04"));
+    set(&mut t, "recurrence", r);
+    tasks.push(t);
+    let mut t = task(7, "Call mum");
+    set(&mut t, "due_date", json!("2026-11-23"));
+    set(&mut t, "completed_at", json!("2026-11-13T09:15:00Z"));
+    set(&mut t, "last_completed_at", json!("2026-11-13T09:15:00Z"));
+    set(
+        &mut t,
+        "recurrence",
+        rule(
+            "after_done",
+            Some(3),
+            Some("day"),
+            None,
+            None,
+            None,
+            "2026-11-13",
+        ),
+    );
+    tasks.push(t);
+    let mut t = task(8, "Ended rule");
+    set(&mut t, "due_date", json!("2100-12-31"));
+    set(&mut t, "completed_at", json!("2026-10-01T10:00:00Z"));
+    let mut r = rule(
+        "interval",
+        Some(1),
+        Some("month"),
+        None,
+        None,
+        None,
+        "2100-11-30",
+    );
+    set(&mut r, "active", json!(false));
+    set(&mut r, "prev_due_date", json!("2100-11-30"));
+    set(&mut t, "recurrence", r);
+    tasks.push(t);
+    let mut t = task(9, "Old done");
+    set(&mut t, "description", json!("It was\ndone."));
+    set(&mut t, "completed_at", json!("2026-09-01T10:00:00Z"));
+    tasks.push(t);
+    let mut t = task(10, "Plain with everything");
+    set(&mut t, "description", json!("Some text"));
+    set(&mut t, "due_date", json!("2026-11-25"));
+    set(&mut t, "start_date", json!("2026-11-20"));
+    set(&mut t, "tags", json!([id(1), id(2), id(3)]));
+    tasks.push(t);
+    tasks.push(task(11, "No dates"));
+    let mut v1 = view(1, "Work and home");
+    set(&mut v1, "tags", json!([id(1), id(2)]));
+    let mut v2 = view(2, "Any urgent");
+    set(&mut v2, "match_mode", json!("any"));
+    set(&mut v2, "tags", json!([id(3)]));
+    let mut v3 = view(3, "Start range");
+    set(&mut v3, "start_from", json!("2026-11-01"));
+    set(&mut v3, "start_to", json!("2026-11-30"));
+    let mut v4 = view(4, "Due range");
+    set(&mut v4, "due_from", json!("2026-12-01"));
+    let mut v5 = view(5, "Next week");
+    set(&mut v5, "window_basis", json!("due"));
+    set(&mut v5, "window_days", json!(7));
+    let mut v6 = view(6, "Starting soon");
+    set(&mut v6, "match_mode", json!("any"));
+    set(&mut v6, "window_basis", json!("start"));
+    set(&mut v6, "window_days", json!(30));
+    set(&mut v6, "tags", json!([id(1)]));
+    let event = |n: u32, name: &str, tags: Value, pauses: Value| {
+        json!({
+            "id": id(400 + n), "name": name, "start_date": "2026-12-20",
+            "end_date": "2027-01-02", "tags": tags, "pauses": pauses,
+            "created_at": "2026-03-01T09:00:00Z"
+        })
+    };
+    let events = vec![
+        event(1, "Vacation", json!([id(4)]), json!([id(101), id(102)])),
+        event(2, "Conference", json!([id(1), id(3)]), json!([])),
+    ];
+    file(tags, tasks, vec![v1, v2, v3, v4, v5, v6], events)
+}
+
+/// The bytes of a JSON value.
+pub(super) fn bytes(value: &Value) -> Vec<u8> {
+    serde_json::to_vec(value).unwrap()
+}

@@ -1,0 +1,164 @@
+# Build, smoke test and publish the app image (PB001, design/release.md).
+#
+# - Push to main: tags `main` and `main-<7-char sha>` (release candidate).
+# - Push of tag vX.Y.Z: tags `vX.Y.Z` and `latest`; vX.Y.Z-<pre>: that tag only.
+# Published to ghcr.io/<owner>/bocka and docker.io/<DOCKERHUB_NAMESPACE>/bocka.
+#
+# Rules: every `uses:` is pinned to a full commit SHA; `${{ }}` only in `env:`,
+# `with:` and job settings, never inside a `run:` script (values reach scripts
+# as quoted environment variables); secrets only in the steps that need them.
+name: container-image
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    # One job: the image that is smoke tested is the image that is pushed.
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    concurrency:
+      group: container-image-${{ github.ref }}
+      cancel-in-progress: false
+    timeout-minutes: 60
+    env:
+      # Local tag of the built image. The Kubernetes manifest the smoke test
+      # plays refers to this tag, so it must stay localhost/bocka:dev.
+      LOCAL_IMAGE: localhost/bocka:dev
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compute image tags
+        id: tags
+        run: |
+          # Fails (and so stops the run) for a ref that is not a release.
+          tags="$(scripts/image-tags.sh "$GITHUB_REF" "$GITHUB_SHA")"
+          {
+            echo "list<<EOF_TAGS"
+            printf '%s\n' "$tags"
+            echo "EOF_TAGS"
+            echo "version=$(printf '%s\n' "$tags" | head -n 1)"
+          } >> "$GITHUB_OUTPUT"
+          printf 'Image tags:\n%s\n' "$tags"
+
+      - name: Check registry settings
+        env:
+          DOCKERHUB_NAMESPACE: ${{ vars.DOCKERHUB_NAMESPACE }}
+          HAS_DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME != '' }}
+          HAS_DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          # Fail before anything is built or pushed: no silent half-release.
+          missing=0
+          if [ -z "$DOCKERHUB_NAMESPACE" ]; then
+            echo "::error::variable DOCKERHUB_NAMESPACE is not set"; missing=1
+          elif ! [[ "$DOCKERHUB_NAMESPACE" =~ ^[a-z0-9]+([._-][a-z0-9]+)*$ ]]; then
+            echo "::error::variable DOCKERHUB_NAMESPACE is not a valid Docker Hub namespace"; missing=1
+          fi
+          if [ "$HAS_DOCKERHUB_USERNAME" != "true" ]; then
+            echo "::error::secret DOCKERHUB_USERNAME is not set in the release environment"; missing=1
+          fi
+          if [ "$HAS_DOCKERHUB_TOKEN" != "true" ]; then
+            echo "::error::secret DOCKERHUB_TOKEN is not set in the release environment"; missing=1
+          fi
+          [ "$missing" = 0 ] || exit 1
+          owner="$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')"
+          {
+            echo "GHCR_IMAGE=ghcr.io/$owner/bocka"
+            echo "DOCKERHUB_IMAGE=docker.io/$DOCKERHUB_NAMESPACE/bocka"
+          } >> "$GITHUB_ENV"
+
+      - name: Build image
+        env:
+          VERSION: ${{ steps.tags.outputs.version }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          # No secret exists yet and none is a build argument (PB001-A6).
+          podman build -f Containerfile \
+            --label "org.opencontainers.image.source=$SERVER_URL/$REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.created=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --label "org.opencontainers.image.title=bocka" \
+            -t "$LOCAL_IMAGE" .
+
+      - name: Smoke test the built image
+        run: scripts/smoke-deploy.sh --skip-build --image "$LOCAL_IMAGE" --expect-labels
+
+      - name: Log in to the registries
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          # podman writes the logins to Docker's config file, which
+          # actions/attest-build-provenance reads to push the attestation.
+          mkdir -p "$HOME/.docker"
+          export REGISTRY_AUTH_FILE="$HOME/.docker/config.json"
+          echo "REGISTRY_AUTH_FILE=$REGISTRY_AUTH_FILE" >> "$GITHUB_ENV"
+          printf '%s' "$GHCR_TOKEN" | podman login ghcr.io --username "$GHCR_USER" --password-stdin
+          printf '%s' "$DOCKERHUB_TOKEN" | podman login docker.io --username "$DOCKERHUB_USERNAME" --password-stdin
+
+      - name: Push the image
+        id: push
+        env:
+          TAGS: ${{ steps.tags.outputs.list }}
+        run: |
+          # push_all IMAGE OUTPUT: pushes every tag to IMAGE and writes the
+          # pushed digest to step output OUTPUT; all tags must share one digest,
+          # the one that gets the attestation.
+          push_all() {
+            local image="$1" output="$2" digest="" tag d
+            while IFS= read -r tag; do
+              [ -n "$tag" ] || continue
+              podman push --digestfile "$RUNNER_TEMP/digest" "$LOCAL_IMAGE" "$image:$tag"
+              d="$(cat "$RUNNER_TEMP/digest")"
+              if [ -z "$digest" ]; then
+                digest="$d"
+              elif [ "$d" != "$digest" ]; then
+                echo "::error::$image:$tag has digest $d, expected $digest"; exit 1
+              fi
+            done <<< "$TAGS"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::no digest for $image"; exit 1; }
+            echo "$output=$digest" >> "$GITHUB_OUTPUT"
+            echo "$image@$digest"
+          }
+          push_all "$GHCR_IMAGE" ghcr-digest
+          push_all "$DOCKERHUB_IMAGE" dockerhub-digest
+
+      - name: Attest provenance (GHCR)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ${{ env.GHCR_IMAGE }}
+          subject-digest: ${{ steps.push.outputs.ghcr-digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest provenance (Docker Hub)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        with:
+          subject-name: ${{ env.DOCKERHUB_IMAGE }}
+          subject-digest: ${{ steps.push.outputs.dockerhub-digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Log out of the registries
+        if: always()
+        run: |
+          export REGISTRY_AUTH_FILE="$HOME/.docker/config.json"
+          podman logout --all || true

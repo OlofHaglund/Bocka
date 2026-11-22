@@ -1,0 +1,47 @@
+//! Server functions for events (EV001): creating one from the dialog and listing
+//! the recurring tasks for its checklist. `create_event` does not redirect: it
+//! returns the new event, or an error that carries only an error code (see
+//! [`super::api`]); the dialog then goes to `/?view=event:<id>`.
+
+use leptos::prelude::*;
+
+use super::api::{EventLink, RecurringTask};
+
+/// Creates an event for the signed-in user. All parameters are text so that
+/// parsing and every error code stay under the server's control: `start_date` and
+/// `end_date` are the date field texts (both required); `tags` is 1 to 10 tag
+/// handles and `pauses` up to 50 recurring task handles, each separated by
+/// spaces. Runs the `Origin` guard first. Returns the new event.
+#[server]
+pub async fn create_event(
+    name: String,
+    start_date: String,
+    end_date: String,
+    tags: String,
+    pauses: String,
+) -> Result<EventLink, ServerFnError> {
+    use crate::tasks::{event_store, events::EventForm, http};
+    let caller = http::begin_api().await?;
+    let form = EventForm {
+        name: &name,
+        start: &start_date,
+        end: &end_date,
+        tags: &tags,
+        pauses: &pauses,
+    };
+    event_store::create_event(&caller.state.pool, &form, None)
+        .await
+        .map_err(http::reject)
+}
+
+/// Returns the active recurring tasks (title and rule description), newest first,
+/// for the event dialog's checklist. Read-only, so no `Origin` check; without a
+/// session this is status 401 and nothing is read.
+#[server]
+pub async fn list_recurring_tasks() -> Result<Vec<RecurringTask>, ServerFnError> {
+    use crate::tasks::{event_store, http};
+    let caller = http::read_caller().await?;
+    event_store::recurring_tasks(&caller.state.pool)
+        .await
+        .map_err(http::reject)
+}

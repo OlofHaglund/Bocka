@@ -4,8 +4,9 @@
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DB_CTR="todo-list-db"
-DB_VOLUME="todo-list-db"
+# Override with DB_CTR/DB_VOLUME to use another container (e.g. one made before the rename).
+DB_CTR="${DB_CTR:-bocka-db}"
+DB_VOLUME="${DB_VOLUME:-bocka-db}"
 DB_IMAGE="docker.io/library/postgres:17-alpine"
 
 # die MESSAGE: print an error to stderr and exit non-zero.
@@ -99,7 +100,7 @@ cmd_backup() {
   load_env
   umask 077
   mkdir -p "$PROJECT_ROOT/backups"
-  out="$PROJECT_ROOT/backups/todo-list-$(date +%Y%m%d-%H%M%S).sql"
+  out="$PROJECT_ROOT/backups/bocka-$(date +%Y%m%d-%H%M%S).sql"
   podman exec "$DB_CTR" pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" >"$out"
   echo "Backup written to $out"
 }

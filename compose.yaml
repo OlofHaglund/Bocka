@@ -1,0 +1,56 @@
+# Self-hosted pod with docker/podman compose (DP001, design/deployment.md).
+#   cp .env.example .env     # then set POSTGRES_PASSWORD (openssl rand -hex 24)
+#   podman compose up -d --build        (or: docker compose up -d --build)
+#
+# The app joins the database's network namespace (network_mode: service:db),
+# like two containers in one pod: Postgres listens on localhost only and no
+# database port is published. The app port is published on the db service,
+# because the app shares its network.
+#
+# `compose down -v` DELETES the database volume. Back up first (README).
+name: bocka-stack
+
+services:
+  db:
+    image: docker.io/library/postgres:17-alpine
+    restart: unless-stopped
+    command: ["postgres", "-c", "listen_addresses=localhost"]
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-todo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (letters and digits only; openssl rand -hex 24)}
+      POSTGRES_DB: ${POSTGRES_DB:-todo}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      # The app port (the app shares this network). Localhost only by default;
+      # binding to other interfaces needs an HTTPS reverse proxy (README).
+      - "${APP_BIND:-127.0.0.1}:${APP_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    security_opt:
+      - no-new-privileges:true
+
+  app:
+    build:
+      context: .
+      dockerfile: Containerfile
+    image: localhost/bocka:local
+    restart: unless-stopped
+    network_mode: service:db
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-todo}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@127.0.0.1:5432/${POSTGRES_DB:-todo}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+    user: "10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  pgdata:

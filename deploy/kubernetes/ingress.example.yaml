@@ -1,0 +1,26 @@
+# Example Ingress with TLS. Do not add it before first-run setup is done
+# (README: open /setup through `kubectl port-forward` first, GAP-61).
+# The Ingress must keep the Host header (AS-6). Set TRUST_PROXY=true on the
+# app only if every request reaches it through this Ingress (AS-2).
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: bocka
+  # annotations:
+  #   cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  # ingressClassName: nginx
+  tls:
+    - hosts: [todo.example.com]
+      secretName: bocka-tls
+  rules:
+    - host: todo.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: bocka
+                port:
+                  number: 3000

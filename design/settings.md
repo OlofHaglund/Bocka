@@ -1,0 +1,100 @@
+# Settings
+
+The settings page (APP001–APP004). It replaces the inactive settings icon
+(AS-47; closes GAP-68). Assumptions and gaps: AS-55, AS-56, GAP-80, GAP-81 in
+[known-gaps.md](../known-gaps.md).
+
+## Page
+
+- The gear icon at the bottom of the left pane becomes a link to
+  `/settings` (accessible name "Settings"), marked `aria-current="page"` there.
+- `/settings` shows the left pane and, in the right pane, four sections in
+  this order. It needs a session like `/` (`page_redirect`: logged out →
+  `/login`, not set up → `/setup`); it is `private, no-store`.
+- `/password` (AU007) redirects to `/settings`. The change-password form
+  moves into the settings page; its server function, rules and abuse cases
+  (AU007) are unchanged, but success and failure redirect to `/settings`
+  (`?notice=password_changed` / `?error=<code>`).
+
+| Section | Content |
+|---|---|
+| Backup (APP001) | Text "Download all tasks, tags, views and events as a JSON file." and a "Download backup" link. |
+| Restore (APP002) | A file field (`.json`), the current password, the warning "Restoring replaces all tasks, tags, views and events with the ones in the file. This cannot be undone.", and a "Restore" button. |
+| Change password (APP003) | The AU007 form (current, new, repeat). |
+| Notifications (APP005, APP006) | "Notifications on this device" with a switch (On/Off) and a status line. |
+| Appearance (APP007) | "Theme" with three choices: System (default), Light, Dark. |
+| Log out (APP004) | Text "Log out on this device." and a "Log out" button (the existing `logout` server function). |
+
+Banners at the top of the right pane, as on `/`: `?notice=` (password
+changed, backup restored with counts) and `?error=` codes.
+
+## Backup (APP001)
+
+- `GET /settings/backup.json` (an axum route, not a server function): session
+  required (401 without), `Content-Type: application/json`,
+  `Content-Disposition: attachment; filename="bocka-backup-YYYY-MM-DD.json"`
+  (date in the owner's zone; the name is built from the date only),
+  `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`.
+- The content is the format in [backup-format.md](backup-format.md), read in
+  one repeatable-read transaction so it is consistent.
+- It never contains the password hash, sessions, login attempts, push
+  subscriptions or VAPID keys.
+
+## Restore (APP002)
+
+- `POST /settings/restore` (an axum route with its own body limit of
+  **8 MiB**, `multipart/form-data` with the fields `file` and `password`).
+  The rest of the app keeps the 16 KB limit.
+- Order: Origin check, session, then the throttle and the current password
+  (a wrong password counts as a login failure, like AU007), then parsing and
+  validation of the whole file, then one transaction in the instance lock:
+  delete all tasks, tags, views and events (with their links, recurrence,
+  pauses), insert everything from the file. All or nothing.
+- Validation: the rules in [backup-format.md](backup-format.md). Any error
+  writes nothing and redirects to `/settings?error=<code>`.
+- Kept: the password, sessions, push subscriptions, VAPID keys, the stored
+  time zone. Reminders whose fire time has already passed are marked as sent
+  (`reminded_for = due_date`), so a restore never sends a burst of
+  notifications.
+- Success redirects to `/settings?notice=restored`, with a banner such as
+  "Backup restored: 120 tasks, 14 tags, 3 views, 1 event." (counts only).
+
+## Log out (APP004)
+
+The existing `logout` function (Origin check, deletes this session, clears
+the cookie) behind a button; it ends only this device's session (owner: "log
+out from my client"). Then `/login`.
+
+## Notifications on this device (APP005, APP006)
+
+Owner decision: the switch affects **this device only**; other devices keep
+their subscriptions. The in-app popup is not affected.
+
+- The state is read in the browser: On when this browser has a push
+  subscription that the server knows; Off otherwise. If the browser has
+  blocked notifications, the switch is disabled with the note "Notifications
+  are blocked in this browser's site settings."
+- **Off:** the page calls `remove_push_subscription(endpoint)` (Origin guard,
+  session; deletes the row with exactly that endpoint; an unknown endpoint is
+  not an error) and then unsubscribes in the browser. The server cannot be
+  asked to delete any other subscription by this function except by its
+  exact endpoint.
+- **On:** the page asks for permission (if not granted), subscribes and calls
+  `save_push_subscription` (TK006), as when a reminder is first set.
+- Setting a reminder later does **not** turn notifications back on for a
+  device that was switched off (the browser remembers "off" in
+  `localStorage`); only the switch does.
+
+## Theme (APP007)
+
+- Three choices; System follows the operating system
+  (`prefers-color-scheme`) and is the default (owner).
+- Stored per browser in a cookie `theme=system|light|dark` (`Path=/;
+  Max-Age=31536000; SameSite=Lax; Secure`, not HttpOnly; not a credential).
+  The server reads it (any other value means `system`) and renders
+  `data-theme` on `<html>`, so the first paint has the right colours. The
+  login and setup pages use it too.
+- Colours are CSS custom properties; the dark set keeps WCAG AA contrast
+  (4.5:1 for text) like the light one (login-screen.md "Visual style").
+- Choosing a value sets the cookie and switches `data-theme` at once, without
+  a reload. No server function: it is a browser preference.

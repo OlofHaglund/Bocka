@@ -1,0 +1,760 @@
+//! Pure tests of the recurrence rules (TK001-A11, A12, TK003; `design/recurrence.md`):
+//! `tasks::recurrence`. No database. The expected dates come from the specification
+//! and from a calendar, not from the code.
+
+use std::time::Instant;
+
+use crate::tasks::{
+    recurrence::{
+        Pause, RecurError, RecurFields, Rule, Unit, next_due, parse_recurrence, shifted_start,
+        weekday_of,
+    },
+    validation::{CalDate, DATE_MAX},
+};
+
+/// A calendar day.
+fn d(year: i32, month: u32, day: u32) -> CalDate {
+    CalDate { year, month, day }
+}
+
+/// `YYYY-MM-DD` of an optional date, for readable assertion failures.
+fn t(date: Option<CalDate>) -> String {
+    date.map_or_else(|| "ended".to_owned(), |d| d.to_string())
+}
+
+/// The next due date of `rule` with the anchor equal to `due`, no pauses.
+fn next(rule: Rule, due: CalDate, today: CalDate) -> String {
+    t(next_due(rule, due, due, today, &[]))
+}
+
+/// A past day, so that `today` never limits the result.
+const LONG_AGO: CalDate = CalDate {
+    year: 2000,
+    month: 1,
+    day: 1,
+};
+
+#[test]
+fn weekly_goes_to_the_next_weekday_strictly_after() {
+    // 2026-11-09 is a Monday.
+    assert_eq!(weekday_of(d(2026, 11, 9)), 1);
+    let monday = Rule::Weekly { weekday: 1 };
+    assert_eq!(next(monday, d(2026, 11, 9), LONG_AGO), "2026-11-16");
+    // Due on a Wednesday: the next Monday.
+    assert_eq!(next(monday, d(2026, 11, 11), LONG_AGO), "2026-11-16");
+    // Due on Sunday: the next day.
+    assert_eq!(next(monday, d(2026, 11, 15), LONG_AGO), "2026-11-16");
+    let sunday = Rule::Weekly { weekday: 7 };
+    assert_eq!(next(sunday, d(2026, 11, 9), LONG_AGO), "2026-11-15");
+    assert_eq!(next(sunday, d(2026, 11, 15), LONG_AGO), "2026-11-22");
+}
+
+#[test]
+fn monthly_day_clamps_to_the_end_of_short_months() {
+    let r = Rule::MonthlyDay { day: 31 };
+    assert_eq!(next(r, d(2027, 1, 31), LONG_AGO), "2027-02-28");
+    assert_eq!(next(r, d(2027, 2, 28), LONG_AGO), "2027-03-31");
+    assert_eq!(next(r, d(2027, 3, 31), LONG_AGO), "2027-04-30");
+    assert_eq!(next(r, d(2028, 1, 31), LONG_AGO), "2028-02-29");
+    assert_eq!(next(r, d(2028, 2, 29), LONG_AGO), "2028-03-31");
+    assert_eq!(next(r, d(2026, 12, 31), LONG_AGO), "2027-01-31");
+    let r = Rule::MonthlyDay { day: 30 };
+    assert_eq!(next(r, d(2027, 1, 30), LONG_AGO), "2027-02-28");
+    let r = Rule::MonthlyDay { day: 15 };
+    assert_eq!(next(r, d(2026, 11, 3), LONG_AGO), "2026-11-15");
+    assert_eq!(next(r, d(2026, 11, 15), LONG_AGO), "2026-12-15");
+    assert_eq!(next(r, d(2026, 12, 20), LONG_AGO), "2027-01-15");
+}
+
+#[test]
+fn monthly_first_and_last() {
+    let first = Rule::MonthlyFirst;
+    assert_eq!(next(first, d(2026, 11, 1), LONG_AGO), "2026-12-01");
+    assert_eq!(next(first, d(2026, 11, 20), LONG_AGO), "2026-12-01");
+    assert_eq!(next(first, d(2026, 12, 31), LONG_AGO), "2027-01-01");
+    let last = Rule::MonthlyLast;
+    assert_eq!(next(last, d(2026, 11, 5), LONG_AGO), "2026-11-30");
+    assert_eq!(next(last, d(2026, 11, 30), LONG_AGO), "2026-12-31");
+    assert_eq!(next(last, d(2027, 1, 31), LONG_AGO), "2027-02-28");
+    assert_eq!(next(last, d(2028, 1, 31), LONG_AGO), "2028-02-29");
+    assert_eq!(next(last, d(2028, 2, 29), LONG_AGO), "2028-03-31");
+}
+
+#[test]
+fn yearly_feb_29_means_feb_28_in_other_years() {
+    let r = Rule::Yearly { month: 2, day: 29 };
+    assert_eq!(next(r, d(2028, 2, 29), LONG_AGO), "2029-02-28");
+    assert_eq!(next(r, d(2029, 2, 28), LONG_AGO), "2030-02-28");
+    assert_eq!(next(r, d(2031, 2, 28), LONG_AGO), "2032-02-29");
+    assert_eq!(next(r, d(2027, 1, 10), LONG_AGO), "2027-02-28");
+    let r = Rule::Yearly { month: 11, day: 8 };
+    assert_eq!(next(r, d(2026, 11, 8), LONG_AGO), "2027-11-08");
+    assert_eq!(next(r, d(2026, 11, 7), LONG_AGO), "2026-11-08");
+    assert_eq!(next(r, d(2026, 12, 25), LONG_AGO), "2027-11-08");
+}
+
+#[test]
+fn interval_months_are_counted_from_the_anchor_without_drift() {
+    let r = Rule::Interval {
+        n: 1,
+        unit: Unit::Month,
+    };
+    let anchor = d(2027, 1, 31);
+    // Walk it: each step uses the previous result as `due`, the anchor stays.
+    let mut due = anchor;
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        due = next_due(r, anchor, due, LONG_AGO, &[]).unwrap();
+        seen.push(due.to_string());
+    }
+    assert_eq!(
+        seen,
+        ["2027-02-28", "2027-03-31", "2027-04-30", "2027-05-31"]
+    );
+    let two = Rule::Interval {
+        n: 2,
+        unit: Unit::Month,
+    };
+    let mut due = anchor;
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        due = next_due(two, anchor, due, LONG_AGO, &[]).unwrap();
+        seen.push(due.to_string());
+    }
+    assert_eq!(seen, ["2027-03-31", "2027-05-31", "2027-07-31"]);
+    let twelve = Rule::Interval {
+        n: 12,
+        unit: Unit::Month,
+    };
+    assert_eq!(
+        t(next_due(
+            twelve,
+            d(2028, 2, 29),
+            d(2028, 2, 29),
+            LONG_AGO,
+            &[]
+        )),
+        "2029-02-28"
+    );
+}
+
+#[test]
+fn interval_days_and_weeks() {
+    let days = Rule::Interval {
+        n: 3,
+        unit: Unit::Day,
+    };
+    assert_eq!(next(days, d(2026, 11, 8), LONG_AGO), "2026-11-11");
+    assert_eq!(next(days, d(2026, 12, 30), LONG_AGO), "2027-01-02");
+    let weeks = Rule::Interval {
+        n: 2,
+        unit: Unit::Week,
+    };
+    assert_eq!(next(weeks, d(2026, 11, 8), LONG_AGO), "2026-11-22");
+    let one = Rule::Interval {
+        n: 365,
+        unit: Unit::Day,
+    };
+    assert_eq!(next(one, d(2027, 1, 1), LONG_AGO), "2028-01-01");
+    assert_eq!(next(one, d(2028, 1, 1), LONG_AGO), "2028-12-31");
+}
+
+#[test]
+fn interval_stays_on_the_anchor_grid_when_the_due_date_was_edited() {
+    // Anchor 2026-11-01 every 7 days: the grid is 11-08, 11-15, ...
+    let r = Rule::Interval {
+        n: 7,
+        unit: Unit::Day,
+    };
+    let anchor = d(2026, 11, 1);
+    assert_eq!(
+        t(next_due(r, anchor, d(2026, 11, 10), LONG_AGO, &[])),
+        "2026-11-15"
+    );
+}
+
+#[test]
+fn after_done_counts_from_today_not_from_the_due_date() {
+    let r = Rule::AfterDone {
+        n: 3,
+        unit: Unit::Day,
+    };
+    let due = d(2026, 11, 1);
+    assert_eq!(t(next_due(r, due, due, d(2026, 11, 8), &[])), "2026-11-11");
+    // Completed early: still today + N.
+    let due = d(2026, 12, 1);
+    assert_eq!(t(next_due(r, due, due, d(2026, 11, 8), &[])), "2026-11-11");
+    let weeks = Rule::AfterDone {
+        n: 2,
+        unit: Unit::Week,
+    };
+    assert_eq!(
+        t(next_due(weeks, due, due, d(2026, 11, 8), &[])),
+        "2026-11-22"
+    );
+    let months = Rule::AfterDone {
+        n: 1,
+        unit: Unit::Month,
+    };
+    assert_eq!(
+        t(next_due(months, due, due, d(2026, 1, 31), &[])),
+        "2026-02-28"
+    );
+}
+
+#[test]
+fn missed_occurrences_are_skipped() {
+    // Weekly Monday, due three weeks ago, checked on Sunday 2026-11-08.
+    let r = Rule::Weekly { weekday: 1 };
+    let due = d(2026, 10, 19);
+    assert_eq!(t(next_due(r, due, due, d(2026, 11, 8), &[])), "2026-11-09");
+    // Checked on the Monday itself: the next one is the following Monday.
+    assert_eq!(t(next_due(r, due, due, d(2026, 11, 9), &[])), "2026-11-16");
+    // Daily, due long ago: tomorrow.
+    let daily = Rule::Interval {
+        n: 1,
+        unit: Unit::Day,
+    };
+    let anchor = d(2026, 1, 1);
+    assert_eq!(
+        t(next_due(daily, anchor, d(2026, 1, 5), d(2026, 11, 8), &[])),
+        "2026-11-09"
+    );
+    // Monthly day 5, overdue.
+    let m = Rule::MonthlyDay { day: 5 };
+    assert_eq!(
+        t(next_due(
+            m,
+            d(2026, 1, 5),
+            d(2026, 1, 5),
+            d(2026, 11, 8),
+            &[]
+        )),
+        "2026-12-05"
+    );
+}
+
+#[test]
+fn completing_early_still_moves_past_the_due_date() {
+    let r = Rule::Weekly { weekday: 1 };
+    let due = d(2026, 12, 7);
+    assert_eq!(t(next_due(r, due, due, d(2026, 11, 8), &[])), "2026-12-14");
+    let m = Rule::MonthlyLast;
+    let due = d(2026, 12, 31);
+    assert_eq!(t(next_due(m, due, due, d(2026, 11, 8), &[])), "2027-01-31");
+}
+
+#[test]
+fn pauses_push_the_date_after_the_pause() {
+    let r = Rule::Weekly { weekday: 1 };
+    let due = d(2026, 11, 2);
+    let today = d(2026, 11, 2);
+    // Next would be 11-09; paused 11-05 .. 11-20: the first Monday after 11-20.
+    let pause = Pause {
+        from: d(2026, 11, 5),
+        to: d(2026, 11, 20),
+    };
+    assert_eq!(t(next_due(r, due, due, today, &[pause])), "2026-11-23");
+    // A pause that ends on a Monday: that Monday is paused, the next is later.
+    let pause = Pause {
+        from: d(2026, 11, 9),
+        to: d(2026, 11, 16),
+    };
+    assert_eq!(t(next_due(r, due, due, today, &[pause])), "2026-11-23");
+    // A pause that does not cover the date changes nothing.
+    let pause = Pause {
+        from: d(2026, 11, 10),
+        to: d(2026, 11, 20),
+    };
+    assert_eq!(t(next_due(r, due, due, today, &[pause])), "2026-11-09");
+}
+
+#[test]
+fn several_pauses_are_followed_in_any_order() {
+    let r = Rule::Weekly { weekday: 1 };
+    let due = d(2026, 11, 2);
+    let a = Pause {
+        from: d(2026, 11, 8),
+        to: d(2026, 11, 12),
+    };
+    let b = Pause {
+        from: d(2026, 11, 16),
+        to: d(2026, 11, 18),
+    };
+    let c = Pause {
+        from: d(2026, 11, 20),
+        to: d(2026, 11, 29),
+    };
+    // 11-09 in a, 11-16 in b, 11-23 in c, 11-30 free.
+    for pauses in [[a, b, c], [c, b, a], [b, a, c]] {
+        assert_eq!(t(next_due(r, due, due, due, &pauses)), "2026-11-30");
+    }
+    // Overlapping pauses.
+    let x = Pause {
+        from: d(2026, 11, 8),
+        to: d(2026, 11, 20),
+    };
+    let y = Pause {
+        from: d(2026, 11, 18),
+        to: d(2026, 12, 3),
+    };
+    assert_eq!(t(next_due(r, due, due, due, &[x, y])), "2026-12-07");
+}
+
+#[test]
+fn after_done_with_a_pause_goes_to_the_day_after_the_end() {
+    let r = Rule::AfterDone {
+        n: 3,
+        unit: Unit::Day,
+    };
+    let today = d(2026, 11, 8);
+    let pause = Pause {
+        from: d(2026, 11, 10),
+        to: d(2026, 11, 20),
+    };
+    assert_eq!(t(next_due(r, today, today, today, &[pause])), "2026-11-21");
+    // Two chained pauses.
+    let second = Pause {
+        from: d(2026, 11, 21),
+        to: d(2026, 11, 25),
+    };
+    assert_eq!(
+        t(next_due(r, today, today, today, &[pause, second])),
+        "2026-11-26"
+    );
+}
+
+#[test]
+fn a_result_after_2100_ends_the_rule() {
+    let yearly = Rule::Yearly { month: 6, day: 1 };
+    assert_eq!(next(yearly, d(2100, 6, 1), LONG_AGO), "ended");
+    assert_eq!(next(yearly, d(2099, 6, 1), LONG_AGO), "2100-06-01");
+    let monthly = Rule::MonthlyLast;
+    assert_eq!(next(monthly, d(2100, 12, 31), LONG_AGO), "ended");
+    assert_eq!(next(monthly, d(2100, 11, 30), LONG_AGO), "2100-12-31");
+    // The last accepted day is allowed.
+    let weekly = Rule::Weekly { weekday: 5 };
+    assert_eq!(weekly_weekday(d(2100, 12, 31)), 5);
+    assert_eq!(next(weekly, d(2100, 12, 24), LONG_AGO), "2100-12-31");
+    assert_eq!(next(weekly, d(2100, 12, 31), LONG_AGO), "ended");
+    let after = Rule::AfterDone {
+        n: 1,
+        unit: Unit::Day,
+    };
+    assert_eq!(
+        t(next_due(
+            after,
+            d(2100, 12, 31),
+            d(2100, 12, 31),
+            d(2100, 12, 31),
+            &[]
+        )),
+        "ended"
+    );
+    // A pause that pushes the date beyond the range ends it too.
+    let pause = Pause {
+        from: d(2100, 1, 1),
+        to: d(2100, 12, 31),
+    };
+    let r = Rule::Weekly { weekday: 1 };
+    assert_eq!(
+        t(next_due(
+            r,
+            d(2100, 6, 1),
+            d(2100, 6, 1),
+            d(2100, 6, 1),
+            &[pause]
+        )),
+        "ended"
+    );
+    // Today past the range.
+    assert_eq!(
+        t(next_due(
+            r,
+            d(2100, 6, 1),
+            d(2100, 6, 1),
+            d(2101, 3, 1),
+            &[]
+        )),
+        "ended"
+    );
+}
+
+fn weekly_weekday(date: CalDate) -> u32 {
+    weekday_of(date)
+}
+
+#[test]
+fn a_2000_anchor_with_today_in_2100_is_fast() {
+    let anchor = d(2000, 1, 1);
+    let rules = [
+        Rule::Interval {
+            n: 1,
+            unit: Unit::Day,
+        },
+        Rule::Interval {
+            n: 1,
+            unit: Unit::Month,
+        },
+        Rule::Interval {
+            n: 365,
+            unit: Unit::Day,
+        },
+        Rule::Weekly { weekday: 3 },
+        Rule::MonthlyDay { day: 31 },
+        Rule::Yearly { month: 2, day: 29 },
+        Rule::AfterDone {
+            n: 1,
+            unit: Unit::Day,
+        },
+    ];
+    let started = Instant::now();
+    for rule in rules {
+        let got = next_due(rule, anchor, anchor, d(2100, 12, 30), &[]);
+        assert!(
+            got.is_none_or(|g| g > d(2100, 12, 30) && g <= DATE_MAX),
+            "{rule:?}"
+        );
+    }
+    let daily = Rule::Interval {
+        n: 1,
+        unit: Unit::Day,
+    };
+    assert_eq!(
+        t(next_due(daily, anchor, anchor, d(2100, 12, 30), &[])),
+        "2100-12-31"
+    );
+    assert_eq!(
+        t(next_due(daily, anchor, anchor, d(2100, 12, 31), &[])),
+        "ended"
+    );
+    assert!(
+        started.elapsed().as_millis() < 50,
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+/// All the rule shapes the exhaustive loops use.
+fn sample_rules() -> Vec<Rule> {
+    let mut rules = vec![Rule::MonthlyFirst, Rule::MonthlyLast];
+    rules.extend((1..=7).map(|weekday| Rule::Weekly { weekday }));
+    rules.extend([1, 15, 28, 29, 30, 31].map(|day| Rule::MonthlyDay { day }));
+    rules.extend(
+        [(1, 1), (2, 29), (2, 28), (12, 31), (4, 30)]
+            .map(|(month, day)| Rule::Yearly { month, day }),
+    );
+    for unit in [Unit::Day, Unit::Week, Unit::Month] {
+        for n in [1, 2, 7, 30, 31, 364, 365] {
+            rules.push(Rule::Interval { n, unit });
+            rules.push(Rule::AfterDone { n, unit });
+        }
+    }
+    rules
+}
+
+#[test]
+fn next_is_always_after_due_and_today_and_in_range_or_ended() {
+    let days = [
+        d(2000, 1, 1),
+        d(2000, 2, 29),
+        d(2024, 2, 29),
+        d(2026, 11, 8),
+        d(2027, 1, 31),
+        d(2028, 2, 29),
+        d(2050, 6, 15),
+        d(2099, 12, 31),
+        d(2100, 2, 28),
+        d(2100, 12, 30),
+        d(2100, 12, 31),
+        d(2101, 1, 1),
+    ];
+    let mut checked = 0;
+    for rule in sample_rules() {
+        for anchor in days {
+            for due in days {
+                for today in days {
+                    let pause = [Pause {
+                        from: d(2026, 12, 1),
+                        to: d(2027, 2, 1),
+                    }];
+                    for pauses in [&[][..], &pause[..]] {
+                        let got = next_due(rule, anchor, due, today, pauses);
+                        if let Some(n) = got {
+                            let is_after_done = matches!(rule, Rule::AfterDone { .. });
+                            assert!(n > today, "{rule:?} {anchor} {due} {today} -> {n}");
+                            if !is_after_done {
+                                assert!(n > due, "{rule:?} {anchor} {due} {today} -> {n}");
+                            }
+                            assert!(n <= DATE_MAX, "{rule:?} -> {n}");
+                            assert!(
+                                pauses.iter().all(|p| !(p.from <= n && n <= p.to)),
+                                "{rule:?} {due} {today} -> {n} inside a pause"
+                            );
+                            assert!(n.month >= 1 && n.month <= 12 && n.day >= 1 && n.day <= 31);
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 100_000);
+}
+
+#[test]
+fn walking_a_rule_forward_never_repeats_or_goes_back() {
+    for rule in sample_rules() {
+        let anchor = d(2026, 11, 8);
+        let mut due = anchor;
+        let mut today = anchor;
+        for step in 0..60 {
+            let Some(n) = next_due(rule, anchor, due, today, &[]) else {
+                break;
+            };
+            assert!(n > due, "{rule:?} step {step}: {due} -> {n}");
+            due = n;
+            // Check on the due date itself (the common case).
+            today = n;
+        }
+    }
+}
+
+#[test]
+fn shifted_start_keeps_the_distance() {
+    assert_eq!(
+        shifted_start(d(2026, 11, 10), Some(d(2026, 11, 7)), d(2026, 11, 17)),
+        Some(d(2026, 11, 14))
+    );
+    assert_eq!(
+        shifted_start(d(2026, 11, 10), Some(d(2026, 11, 10)), d(2026, 12, 1)),
+        Some(d(2026, 12, 1))
+    );
+    assert_eq!(shifted_start(d(2026, 11, 10), None, d(2026, 12, 1)), None);
+    // Across a month and a leap day.
+    assert_eq!(
+        shifted_start(d(2028, 3, 5), Some(d(2028, 2, 20)), d(2028, 4, 5)),
+        Some(d(2028, 3, 22))
+    );
+}
+
+#[test]
+fn describe_texts() {
+    let cases = [
+        (Rule::Weekly { weekday: 1 }, "Every Monday"),
+        (Rule::Weekly { weekday: 7 }, "Every Sunday"),
+        (Rule::MonthlyDay { day: 31 }, "Monthly on day 31"),
+        (Rule::MonthlyFirst, "Monthly, first day"),
+        (Rule::MonthlyLast, "Monthly, last day"),
+        (Rule::Yearly { month: 2, day: 29 }, "Yearly on 02-29"),
+        (
+            Rule::Interval {
+                n: 1,
+                unit: Unit::Week,
+            },
+            "Every week",
+        ),
+        (
+            Rule::Interval {
+                n: 3,
+                unit: Unit::Month,
+            },
+            "Every 3 months",
+        ),
+        (
+            Rule::AfterDone {
+                n: 3,
+                unit: Unit::Day,
+            },
+            "3 days after completion",
+        ),
+        (
+            Rule::AfterDone {
+                n: 1,
+                unit: Unit::Day,
+            },
+            "1 day after completion",
+        ),
+    ];
+    for (rule, text) in cases {
+        assert_eq!(rule.describe(), text);
+        // The description survives a round trip through the DTO.
+        assert_eq!(rule.to_spec().describe().as_deref(), Some(text));
+    }
+}
+
+/// Fields of a rule: (recur, n, unit, weekday, month, day).
+fn fields<'a>(f: [&'a str; 6]) -> RecurFields<'a> {
+    RecurFields {
+        recur: f[0],
+        n: f[1],
+        unit: f[2],
+        weekday: f[3],
+        month: f[4],
+        day: f[5],
+    }
+}
+
+fn parse(f: [&str; 6], due: Option<CalDate>) -> Result<Option<Rule>, RecurError> {
+    parse_recurrence(&fields(f), due)
+}
+
+const DUE: Option<CalDate> = Some(CalDate {
+    year: 2026,
+    month: 11,
+    day: 20,
+});
+
+#[test]
+fn parser_accepts_every_kind() {
+    assert_eq!(parse(["", "", "", "", "", ""], None), Ok(None));
+    assert_eq!(parse(["", "", "", "", "", ""], DUE), Ok(None));
+    assert_eq!(
+        parse(["weekly", "", "", "3", "", ""], DUE),
+        Ok(Some(Rule::Weekly { weekday: 3 }))
+    );
+    assert_eq!(
+        parse(["monthly_day", "", "", "", "", "31"], DUE),
+        Ok(Some(Rule::MonthlyDay { day: 31 }))
+    );
+    assert_eq!(
+        parse(["monthly_first", "", "", "", "", ""], DUE),
+        Ok(Some(Rule::MonthlyFirst))
+    );
+    assert_eq!(
+        parse(["monthly_last", "", "", "", "", ""], DUE),
+        Ok(Some(Rule::MonthlyLast))
+    );
+    assert_eq!(
+        parse(["yearly", "", "", "", "2", "29"], DUE),
+        Ok(Some(Rule::Yearly { month: 2, day: 29 }))
+    );
+    assert_eq!(
+        parse(["interval", "365", "month", "", "", ""], DUE),
+        Ok(Some(Rule::Interval {
+            n: 365,
+            unit: Unit::Month
+        }))
+    );
+    assert_eq!(
+        parse(["after_done", "1", "week", "", "", ""], DUE),
+        Ok(Some(Rule::AfterDone {
+            n: 1,
+            unit: Unit::Week
+        }))
+    );
+}
+
+#[test]
+fn parser_rejects_every_hostile_value() {
+    let bad: Vec<[&str; 6]> = vec![
+        ["interval", "0", "day", "", "", ""],
+        ["interval", "-1", "day", "", "", ""],
+        ["interval", "366", "day", "", "", ""],
+        ["interval", "99999999999", "day", "", "", ""],
+        ["interval", "99999999999999999999999999", "day", "", "", ""],
+        ["interval", "\u{663}", "day", "", "", ""],
+        ["interval", "\u{ff13}", "day", "", "", ""],
+        ["interval", "+3", "day", "", "", ""],
+        ["interval", "3.0", "day", "", "", ""],
+        ["interval", "1e2", "day", "", "", ""],
+        ["interval", "0x3", "day", "", "", ""],
+        ["interval", "3 3", "day", "", "", ""],
+        ["interval", "3\u{a0}", "day", "", "", ""],
+        ["interval", "3\0", "day", "", "", ""],
+        ["interval", "", "day", "", "", ""],
+        ["interval", "3", "", "", "", ""],
+        ["interval", "3", "days", "", "", ""],
+        ["interval", "3", "Day", "", "", ""],
+        ["interval", "3", "year", "", "", ""],
+        ["interval", "3", "\u{e5}r", "", "", ""],
+        ["after_done", "0", "day", "", "", ""],
+        ["after_done", "400", "week", "", "", ""],
+        ["after_done", "", "", "", "", ""],
+        ["weekly", "", "", "0", "", ""],
+        ["weekly", "", "", "8", "", ""],
+        ["weekly", "", "", "-1", "", ""],
+        ["weekly", "", "", "", "", ""],
+        ["weekly", "", "", "\u{665}", "", ""],
+        ["monthly_day", "", "", "", "", "0"],
+        ["monthly_day", "", "", "", "", "32"],
+        ["monthly_day", "", "", "", "", ""],
+        ["yearly", "", "", "", "2", "30"],
+        ["yearly", "", "", "", "4", "31"],
+        ["yearly", "", "", "", "13", "1"],
+        ["yearly", "", "", "", "0", "1"],
+        ["yearly", "", "", "", "", "1"],
+        ["yearly", "", "", "", "1", ""],
+        ["Weekly", "", "", "1", "", ""],
+        ["WEEKLY", "", "", "1", "", ""],
+        ["daily", "", "", "", "", ""],
+        ["weekly;drop", "", "", "1", "", ""],
+        ["weekly\0", "", "", "1", "", ""],
+        ["<script>", "", "", "", "", ""],
+        ["\u{3b1}", "", "", "", "", ""],
+        // Parameters of another kind.
+        ["weekly", "2", "", "1", "", ""],
+        ["weekly", "", "day", "1", "", ""],
+        ["weekly", "", "", "1", "1", ""],
+        ["weekly", "", "", "1", "", "1"],
+        ["monthly_day", "", "", "1", "", "5"],
+        ["monthly_day", "", "", "", "1", "5"],
+        ["monthly_day", "2", "", "", "", "5"],
+        ["monthly_first", "", "", "1", "", ""],
+        ["monthly_first", "", "", "", "", "1"],
+        ["monthly_first", "", "month", "", "", ""],
+        ["monthly_last", "1", "", "", "", ""],
+        ["yearly", "", "", "1", "2", "3"],
+        ["yearly", "1", "", "", "2", "3"],
+        ["interval", "3", "day", "1", "", ""],
+        ["interval", "3", "day", "", "1", ""],
+        ["interval", "3", "day", "", "", "1"],
+        ["after_done", "3", "day", "", "", "1"],
+        // Parameters without a kind.
+        ["", "3", "", "", "", ""],
+        ["", "", "day", "", "", ""],
+        ["", "", "", "1", "", ""],
+        ["", "", "", "", "1", ""],
+        ["", "", "", "", "", "1"],
+    ];
+    for f in bad {
+        assert_eq!(parse(f, DUE), Err(RecurError::Invalid), "{f:?}");
+        // Invalid input wins over a missing due date.
+        assert_eq!(parse(f, None), Err(RecurError::Invalid), "{f:?} no due");
+    }
+}
+
+#[test]
+fn a_rule_without_a_due_date_needs_one() {
+    for f in [
+        ["weekly", "", "", "1", "", ""],
+        ["monthly_first", "", "", "", "", ""],
+        ["monthly_last", "", "", "", "", ""],
+        ["monthly_day", "", "", "", "", "3"],
+        ["yearly", "", "", "", "3", "3"],
+        ["interval", "2", "day", "", "", ""],
+        ["after_done", "2", "day", "", "", ""],
+    ] {
+        assert_eq!(parse(f, None), Err(RecurError::NeedsDue), "{f:?}");
+    }
+}
+
+#[test]
+fn parser_never_panics_on_odd_text() {
+    let odd = [
+        "",
+        " ",
+        "\u{0}",
+        "\u{10ffff}",
+        "9".repeat(10_000).leak(),
+        "weekly".repeat(1000).leak(),
+        "\u{202e}1",
+        "\u{200b}",
+    ];
+    for a in odd {
+        for b in odd {
+            let _ = parse_recurrence(&fields([a, b, a, b, a, b]), DUE);
+            let _ = parse_recurrence(&fields(["interval", a, b, "", "", ""]), None);
+        }
+    }
+}

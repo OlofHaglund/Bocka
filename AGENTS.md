@@ -1,53 +1,112 @@
-# TODO-list
+# AGENTS.md
 
-## TODO
-
-Refer to todo.md for list of features to be implemented.
+Instructions for AI coding agents (and humans) working on this repository.
+This file is self-contained: everything needed to work on the project is here
+or in the files it links to.
 
 ## Project Summary
 
-TODO-list web application (working name, will be renamed later). Leptos 0.8 (Rust, SSR + hydration) on axum, PostgreSQL through sqlx. Postgres runs as a podman container in development and testing, and outside Kubernetes in production. Currently an empty shell; features are described as use cases in the design document.
+Bocka, a self-hosted to-do list web application. Leptos 0.8 (Rust, SSR + hydration) on axum, PostgreSQL through sqlx. Postgres runs as a podman container in development and testing, and in production inside the app's pod (second container, own volume/PVC; compose or Kubernetes, DP001). Self-hosted with a single owner and one password (no accounts, no email). Implemented: first-run setup (AU006), login (AU002) and long-lived sessions (AU003), change password (AU007), command-line password reset (AU008), create task with optional due and start dates (TK001), list tasks (TK002), check tasks (TK003), the Today/Tomorrow/All views with a left pane (VL001), editing tasks in a detail dialog with auto-save (TK004), descriptions (TK005), tags with autocomplete (TA001), tag views from links (TA002) and custom views (VL002), recurring tasks (TK001 update), events (EV001) reminders with browser push and an in-app popup (TK006), and the settings page with JSON backup, restore, change password and log out (APP001–APP004), turning notifications off and on per device (APP005, APP006), dark mode (APP007), and deleting tasks with undo (TK007) and custom views and events (VL003). A GitHub Actions workflow builds a distroless image and publishes it to GHCR and Docker Hub (PB001). Features are described as user stories in `user-stories/`.
 
 ## Layout
 
 - `Cargo.toml`: dependencies, `ssr`/`hydrate` features and cargo-leptos settings.
-- `src/main.rs`: server entry point (config, database, axum routes).
+- `.cargo/config.toml`: test settings: 6 threads (more overload Postgres in the database tests) and a larger stack (GAP-59).
+- `src/main.rs`: server entry point (config, database, axum routes) and the `reset-password` subcommand (AU008).
 - `src/lib.rs`: module list and the browser (`hydrate`) entry point.
-- `src/app.rs`: Leptos UI: HTML shell, router and pages.
-- `src/config.rs`: environment configuration (secrets redacted in debug output).
+- `src/app.rs`: Leptos UI: HTML shell (`<html data-theme>` from the `theme` cookie), router and pages.
+- `src/theme.rs`: the `Theme` enum (`system`, `light`, `dark`), the cookie parser (anything else is `system`) and `current()` (APP007; both targets).
+- `src/config.rs`: environment configuration (secrets redacted in debug output; builds `DATABASE_URL` from `POSTGRES_*` when it is unset, PB001).
 - `src/db.rs`: Postgres pool and migrations.
+- `src/pages.rs`: setup (choose password) and login pages; re-exports `HomePage` and `SettingsPage`. `src/pages/home.rs`: the home page (no header; right pane with notice and error banners, create form with tag autocomplete and prefill, lists, `tz` cookie script). `src/pages/left_pane.rs` (views, events, tags, Create new View and Create new Event buttons, the settings icon as a link to `/settings`), `src/pages/settings.rs` (the settings page: Backup link, Restore form, Change password form, Notifications switch, Appearance (theme), Log out button, banners), `src/pages/notifications.rs` (the "Notifications on this device" switch), `src/pages/context_menu.rs` (the shared accessible context menu with "Delete", used by the pane and the task rows), `src/pages/deleting.rs` (the undo banner and the confirmation dialog for a view or event), `src/pages/task_rows.rs` (rows: checkbox, title button, tag links, dates), `src/pages/dialog.rs` (the shared modal `<dialog>`), `src/pages/task_dialog.rs` (the detail view and its save queue), `src/pages/view_dialog.rs` (create view), `src/pages/event_dialog.rs` (create event with the pause checklist), `src/pages/tag_suggest.rs` (autocomplete list, `#word` title field, "+" tag picker), `src/pages/tag_chips.rs`, `src/pages/browser.rs` (browser-only JavaScript helpers, no-ops on the server), `src/pages/date_picker.rs`: the calendar field (with the Repeat section for the due date) and date text helpers.
+- `src/backup/`: backup and restore (APP001, APP002; `design/backup-format.md`, `design/settings.md`), server-only. `v1.rs` (typed records of format version 1; a future version gets its own module and a converter), `format.rs` (envelope check, error type with code and position, reader dispatch per version), `instant.rs` (RFC 3339 parsing), `export.rs` (explicit column lists in one repeatable-read transaction; no secrets), `check.rs` (pure validation that feeds every record to the app's own rule functions: title, description, dates, recurrence parser, reminder time, tag names, view and event rules, limits), `import.rs` (delete all and insert in one transaction under the instance lock; marks passed reminders as sent), `http.rs` (the axum routes `GET /settings/backup.json` and `POST /settings/restore` with its own 8 MiB body limit, merged before the session layer).
+- `src/auth/`: the owner's password and sessions. `api.rs` (server functions: setup, login, change_password, logout), `messages.rs` (error codes to texts), server-only: `service.rs` (setup/login/change-password/logout use cases), `cli.rs` (the `reset-password` use case), `instance.rs` (the singleton `instance` row with the password hash), `validation.rs`, `password.rs` (argon2 + semaphore), `session.rs` (tokens, cookies, session table), `throttle.rs` (login-failure limits), `request.rs` (client IP, Origin check), `http.rs` (server function glue), `middleware.rs` (session layer, page redirects by setup and login state; `/password` leads to `/settings`), `tests.rs` and `tests/` (database and HTTP tests per story; `tests/harness.rs` is the shared HTTP test harness, also used by the task tests).
+- `src/tasks/`: tasks, tags, views and events. `api.rs` (the DTOs `TaskView`, `TaskList`, `TaskDetail`, `TagView`, `ViewLink`, `EventLink`, `RecurringTask`, `Prefill`; server functions `create_task` (with `remind_at`), `set_task_completed`, `list_tasks`, `get_task_detail`, `update_task_title`, `update_task_description`, `update_task_dates` (with `remind_at`)), `tag_api.rs` (`add_task_tag`, `remove_task_tag`, `search_tags`), `view_api.rs` (`create_view`), `delete_api.rs` (`delete_task`, `undo_delete_task`, `delete_view`, `delete_event`), `event_api.rs` (`create_event`, `list_recurring_tasks`), `messages.rs` (error codes to texts), `views.rs` (the `View` enum: Today, Tomorrow, All, Tag, Custom, Event), `tags.rs` (pure tag syntax: title split, tag names, token under the caret), `validation.rs` (title, description, date, reminder-time and handle rules) and `recurrence.rs` (recurrence rules: strict field parser, next-date arithmetic, description text, DTO `RecurSpec`; see `design/recurrence.md`); all three also compiled for the browser, server-only: `custom_views.rs` (view name, mode, ranges, window and tag rules), `service.rs` (create with tags and limits in a locked transaction, check/uncheck including moving a recurring task on and its undo; `pause_windows` reads the periods from `event_pauses`), `edit.rs` (detail read, title, description and dates updates), `delete.rs` (delete a task with its undo snapshot in `deleted_tasks`, undo, purge of expired snapshots), `tag_store.rs` (resolve/create tags, links, orphan cleanup, search), `view_store.rs` (create and delete view; the limits and the name space shared with events), `events.rs` (event name, period, tag and pause rules), `event_store.rs` (create and delete event with its tags and pauses, moving paused tasks out of the period, the recurring-task checklist), `recur_store.rs` (recurrence rows: load, save, delete, rules of many tasks), `list.rs` (the fixed SQL per view, pane data, prefill), `timezone.rs` (`tz` cookie checked against `pg_timezone_names`), `error.rs`, `http.rs` (Origin guard and session start, redirects for form actions, status and code for dialog functions).
+- `src/reminders/`: reminders (TK006, `design/reminders.md`). `api.rs` (DTO `DueReminder`; server functions `save_push_subscription`, `remove_push_subscription`, `push_public_key`, `due_reminders`; also compiled for the browser), server-only: `endpoint.rs` (push endpoint allow-list and subscription key checks), `keys.rs` (VAPID key pair in `instance`, generated once, redacted `Debug`), `store.rs` (subscriptions, stored owner zone, the popup list), `sender.rs` (the `PushSender` trait, the real `WebPushSender` on `web-push-native` + `reqwest`, and the `RecordingPush` fake), `scheduler.rs` (`run_once(pool, sender, now)` and the 30-second background loop, which also purges expired undo snapshots). `public/sw.js` is the service worker; `src/pages/reminders.rs` is the popup and the subscribe flow.
 - `src/health.rs`: `/healthz` endpoint for Kubernetes probes.
-- `migrations/`: sqlx SQL migrations, applied on server start.
+- `src/security_headers.rs`: response headers for every response (CSP with a per-request nonce on pages, `frame-ancestors 'none'`, `nosniff`, `X-Frame-Options`, COOP, `Permissions-Policy`; see `design/conventions.md` "Security headers").
+- `migrations/`: sqlx SQL migrations, applied on server start (instance, sessions, auth_attempts, tasks, tags and task_tags, views and view_tags, task_recurrence with tasks.last_completed_at, events with event_tags and event_pauses, reminders: tasks.remind_at and reminded_for, instance time zone and VAPID keys, push_subscriptions, deleted_tasks for undo (appended, not rewritten); rewritten for the single-owner schema, so an older dev database must be reset).
 - `scripts/db.sh`: podman wrapper for the dev/test Postgres (`up`, `down`, `status`, `logs`, `psql`, `backup`).
-- `style/main.css`, `public/`: stylesheet and static assets.
+- `scripts/image-tags.sh`: image tags for a git ref (PB001; `main` and `main-<sha>`, `vX.Y.Z` and `latest`, or failure).
+- `scripts/check-workflow.sh`: static checks of the release workflow (PB001), including `actionlint`.
+- `.github/workflows/container-image.yml`: build, smoke test and publish the image (PB001, `design/release.md`). `.github/dependabot.yml`: update PRs for the pinned actions.
+- `scripts/smoke-deploy.sh`: DP001 smoke test: builds the image and checks the Kubernetes manifest (`podman kube play`) and `compose.yaml` (skipped without a compose tool). Options `--skip-build` (needs a current image), `--only image|kube|compose`.
+- `style/main.css`, `public/`: stylesheet and static assets (`public/sw.js`, the push service worker served at `/sw.js`).
 - `.env.example`: configuration template (copy to `.env`, git-ignored).
+- `Containerfile`, `.containerignore`/`.dockerignore`: the app image (multi-stage, distroless runtime without a shell, non-root UID 10001, no secrets). `compose.yaml`: app + Postgres as one pod-like stack. `deploy/kubernetes/`: `bocka.yaml` (PVC, Deployment, Service), `secret.example.yaml`, `ingress.example.yaml`. See `design/deployment.md` and the README "Self-hosting" section.
 - `README.md`: setup, run commands, dependencies, and required configuration.
-- `todo.md`: features to be implemented.
+- `todo.md` (optional, git-ignored): the maintainer's local planning list.
+- `user-stories/`: user stories with abuse cases and mitigations.
+- `known-gaps.md`: all assumptions and known gaps (single source of truth).
+- `SECURITY.md`: how to report vulnerabilities, scope.
+- `.cargo/audit.toml`: `cargo audit` ignores, each with its reason (GAP-85).
+- `design/`: UI designs (`Home-Screen.md`, `login-screen.md`, `TK001-create-task.md`, `TK002-task.md`, `Left-Pane.md`) and shared specifications (`task-model.md`, `conventions.md`, `views.md`, `tags.md`, `events.md`, `recurrence.md`, `reminders.md`, `settings.md`, `backup-format.md`, `deleting.md`, `deployment.md`, `release.md`).
 
-## Roles to Use
+## Ways of Working
 
-Default to the Project Team Lead role
+Work is split into three roles. One agent may take several roles, except that
+**the same agent never writes both the implementation and its tests**.
 
-- **Project Team Lead:** [[Project Team Lead]] `~/Documents/PKMS/00 - Rota/Roles/Project Team Lead.md`
-- **Developer role:** [[Developer]] `~/Documents/PKMS/00 - Rota/Roles/Developer.md`
-- **Abuse Case Analyst:** [[Abuse-Case-Analyst]] `~/Documents/PKMS/00 - Rota/Roles/Abuse-Case-Analyst.md`
+### Lead (default)
+- Turn a request into a user story (what the owner asked for only) and shared
+  design notes in `design/`. Ask the owner when a decision changes the design;
+  record every decision you make yourself in `known-gaps.md` as an assumption
+  ("Not decided by the owner").
+- Hand implementation and tests to separate agents, review their reports,
+  record their decisions, and run the full verification at the end.
+- Keep this file, `README.md` and `known-gaps.md` up to date.
+
+### Developer
+- Implement exactly what the user story and `design/` say; small, focused,
+  readable changes that follow the existing patterns and file layout.
+- Document every module, function and type (Rust doc comments).
+- Do not write new tests (a separate agent does); update existing tests only
+  where the spec changes their expectation, and say which and why.
+- Report: files changed and why, decisions beyond the spec, verification run.
+
+### Abuse case analyst (mandatory for every story)
+- Every user story has abuse cases: actor, target asset, goal, abuse path,
+  impact and likelihood (Low/Medium/High), ordered by risk.
+- Every abuse case has at least one preventive and one detective control, in
+  the story's Mitigations table, and its checks in "Validation checks (tests)".
+- Accepted risks and open issues go to `known-gaps.md`.
+
+### Tester
+- Write tests for every validation check and abuse case of the story; never
+  change production code. A test that finds a bug stays, marked
+  `#[ignore = "BUG: <what is wrong>"]`, and is reported; every fixed bug keeps
+  its test as a regression test.
 
 ## Working Guidelines
 
-- Keep changes small and reversible.
-- Match existing coding conventions and file layout.
-- `README.md`: setup, run commands, dependencies, and required configuration.
-- `AGENTS.md`: how Rota should work in this project, cross-links to Rota, and workflow or maintenance rules.
+- New user stories always have abuse cases, and there are tests for both.
+- Keep `known-gaps.md` updated: record every assumption and known gap there (not in the user story files), update the status when a user story, abuse case or mitigation changes, and remove a gap once it is fixed (never reuse an ID).
+- Every new state-changing server function calls the Origin check (`auth::request::check_origin`, via `auth::http::guard()`) and requires a session (see `design/conventions.md`).
+- User stories state only what the owner asked for. Anything likely to be shared between user stories or areas goes in `design/`, not in a user story.
+- **Migrations are append-only.** Never edit or delete a migration that has been released (sqlx stores checksums, and existing databases would refuse to start); add a new one instead.
+- **The backup format is stable** (`design/backup-format.md`): only add optional fields within a version; anything else is a new version with a converter.
+- Keep changes small and reversible. Match existing coding conventions and file layout.
+- Never put secrets, personal data or user-written text in logs, URLs or test fixtures.
+- Don't stop or restart a developer's running server; run your own on another port against a throwaway database.
+- `README.md`: setup, run commands, dependencies, and required configuration. `AGENTS.md` (this file): layout, workflow and maintenance rules.
 
 ## Verification
 
-- `cargo test --features ssr`
+Run each once and read the summary (save long output to a file):
+
+- `cargo test --features ssr` (needs the dev Postgres: `scripts/db.sh up`)
 - `cargo clippy --features ssr --all-targets` and `cargo clippy --lib --features hydrate --target wasm32-unknown-unknown`
 - `cargo fmt --check`
+- `cargo leptos build` (the real build: debug builds erase component types, so code that passes clippy can still fail here)
+- After dependency changes: `cargo audit`
+- After packaging or server-start changes: `scripts/smoke-deploy.sh`
+- After workflow or tag changes: `scripts/check-workflow.sh`
+
+Intermittent test failures are investigated case by case and recorded in `known-gaps.md`, not hidden by reruns.
 
 ## Expected Outputs
 
-- Clear implementation plan when changes are non-trivial.
-- Changes summarized with files touched and why.
-- Tests run or suggested.
-- README and relevant documentation is documented.
+- A clear plan before non-trivial changes.
+- A summary of changes: files touched and why.
+- Tests run (with results) or suggested.
+- README and the relevant documentation updated.

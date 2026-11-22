@@ -1,0 +1,7 @@
+[env]
+# Each database test creates its own Postgres database. At the default thread
+# count Postgres can't keep up and tests fail with PoolTimedOut.
+RUST_TEST_THREADS = "6"
+# The server-side render of the home page needs more than the default 2 MiB
+# of a test thread in a debug build (stack overflow otherwise).
+RUST_MIN_STACK = "16777216"

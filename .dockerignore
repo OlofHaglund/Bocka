@@ -1,0 +1,15 @@
+# Keep secrets, build output and VCS data out of the image build context.
+.env
+.env.*
+!.env.example
+target/
+.git/
+backups/
+todo.md
+deploy/
+user-stories/
+design/
+compose.yaml
+Containerfile
+.containerignore
+.dockerignore
