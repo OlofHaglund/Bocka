@@ -195,7 +195,8 @@ Local test with podman (no cluster): create the Secret as a file and play
 both, publishing the port:
 
 ```bash
-podman kube play --publish 127.0.0.1:3000:3000 secret.yaml deploy/kubernetes/bocka.yaml
+podman kube play secret.yaml      # one file per call: podman 4.x accepts only one
+podman kube play --publish 127.0.0.1:3000:3000 deploy/kubernetes/bocka.yaml
 podman kube down deploy/kubernetes/bocka.yaml   # add --force to remove volumes
 ```
 

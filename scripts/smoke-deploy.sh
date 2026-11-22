@@ -356,8 +356,15 @@ kube_checks() {
   if grep -qx "          image: $IMAGE" "$KUBE_MANIFEST"; then pass DP001-KUBE "manifest plays the image under test ($IMAGE)"
   else fail DP001-KUBE "manifest $KUBE_MANIFEST does not name $IMAGE"; return; fi
   KUBE_STARTED=1
-  if podman kube play --publish "127.0.0.1:$KUBE_PORT:3000" "$WORK/secret.yaml" "$KUBE_MANIFEST" >"$WORK/play.log" 2>&1; then
-    pass DP001-KUBE "podman kube play of the manifest with a test Secret"
+  # One file per `kube play`: podman 4.9 (ubuntu-24.04) accepts only one, 5+ several.
+  # The cleanup trap removes the Secret by name, also when the second play fails.
+  if podman kube play "$WORK/secret.yaml" >"$WORK/play-secret.log" 2>&1 && podman secret exists "$KUBE_SECRET"; then
+    pass DP001-KUBE "podman kube play of the test Secret ($KUBE_SECRET)"
+  else
+    fail DP001-KUBE "kube play of the test Secret failed: $(tail -5 "$WORK/play-secret.log" | tr '\n' ' ')"; return
+  fi
+  if podman kube play --publish "127.0.0.1:$KUBE_PORT:3000" "$KUBE_MANIFEST" >"$WORK/play.log" 2>&1; then
+    pass DP001-KUBE "podman kube play of the manifest with the test Secret"
   else
     fail DP001-KUBE "kube play failed: $(tail -5 "$WORK/play.log" | tr '\n' ' ')"; return
   fi

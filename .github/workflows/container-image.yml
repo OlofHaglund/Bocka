@@ -96,6 +96,19 @@ jobs:
             --label "org.opencontainers.image.title=bocka" \
             -t "$LOCAL_IMAGE" .
 
+      - name: Start the podman API socket
+        run: |
+          # `podman compose` on the runner hands off to the Docker Compose
+          # plugin, which talks to the podman API socket; nothing starts it on
+          # the runner. The service lives until the job ends.
+          runtime_dir="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+          sock="$runtime_dir/podman/podman.sock"
+          mkdir -p "$runtime_dir/podman"
+          nohup podman system service --time=0 "unix://$sock" >/dev/null 2>&1 &
+          for _ in $(seq 1 30); do [ -S "$sock" ] && break; sleep 1; done
+          [ -S "$sock" ] || { echo "::error::podman API socket did not start"; exit 1; }
+          echo "DOCKER_HOST=unix://$sock" >> "$GITHUB_ENV"
+
       - name: Smoke test the built image
         run: scripts/smoke-deploy.sh --skip-build --image "$LOCAL_IMAGE" --expect-labels
 
