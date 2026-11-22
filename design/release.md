@@ -28,7 +28,7 @@ is described in [deployment.md](deployment.md) "Image".
 ## Image names
 
 - GHCR: `ghcr.io/<repository owner, lowercased>/bocka`, logged in with the run's `GITHUB_TOKEN`. A new GHCR package is private; the owner makes it public once (package settings).
-- Docker Hub: `docker.io/<DOCKERHUB_NAMESPACE>/bocka`. `DOCKERHUB_NAMESPACE` is a repository (or environment) variable; `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` are secrets of the `release` environment. The token is a Docker Hub access token with Read & Write on that one repository.
+- Docker Hub: `docker.io/<DOCKERHUB_NAMESPACE>/bocka`. `DOCKERHUB_NAMESPACE` is a repository (or environment) variable; `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` are secrets of the `release` environment. The token is a Docker Hub personal access token with the Read & Write scope. A personal token covers all repositories of the account; only an organisation access token can be limited to one repository (GAP-93).
 - If the Docker Hub variable or secrets are missing, the publish job fails before pushing anything (no silent half-release).
 
 ## Job layout

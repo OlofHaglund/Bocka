@@ -330,8 +330,9 @@ branches are not built.
 One-time setup in the GitHub repository settings:
 
 1. **Environment** `release` (Settings → Environments) with the secrets
-   `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub access token with
-   Read & Write on the one `bocka` repository, never the account password).
+   `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (a Docker Hub personal access
+   token with the Read & Write scope, never the account password; a personal
+   token covers every repository of the account, GAP-93).
    Limit its deployment branches and tags to `main` and `v*`; add reviewers if
    you want to approve every publish.
 2. **Variable** `DOCKERHUB_NAMESPACE` (your Docker Hub user or organisation).
