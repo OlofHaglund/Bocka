@@ -1,5 +1,6 @@
 ---
 title: Run with Podman
+parent: Installation
 nav_order: container
 ---
 

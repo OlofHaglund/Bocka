@@ -1,5 +1,6 @@
 ---
 title: Run with Docker
+parent: Installation
 nav_order: container
 ---
 

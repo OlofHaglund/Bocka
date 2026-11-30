@@ -1,6 +1,7 @@
 ---
 title: Build from source
 nav_order: source
+parent: Installation
 ---
 
 These instructions assume you run Fedora.
