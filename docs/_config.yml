@@ -1,0 +1,9 @@
+title: Bocka
+description: An opinionated to-do list for everyday life
+baseurl: /Bocka
+plugins:
+  - jekyll-remote-theme
+remote_theme: just-the-docs/just-the-docs@v0.12.0
+aux_links:
+  Bocka on GitHub:
+    - https://github.com/OlofHaglund/Bocka
