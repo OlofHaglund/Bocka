@@ -1,6 +1,6 @@
 title: Bocka
 description: An opinionated to-do list for everyday life
-baseurl: /Bocka
+baseurl: /
 plugins:
   - jekyll-remote-theme
 remote_theme: just-the-docs/just-the-docs@v0.12.0
