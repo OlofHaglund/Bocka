@@ -110,8 +110,8 @@ LEPTOS_SITE_ADDR=127.0.0.1:3000 \
 ```
 
 ## Documentation
-- Link to documentation website :todo create documentation website.
- - Summary of what to find on the documentation website.
+
+Documention for installation and usage can be found here: [bocka.olofhaglund.name](https://bocka.olofhaglund.name/)
 
 ## Development
 
