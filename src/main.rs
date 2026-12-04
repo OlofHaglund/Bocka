@@ -87,6 +87,12 @@ async fn serve() {
                 move || shell(leptos_options.clone())
             },
         )
+        // The scripts and WebAssembly: unlike the fallback, this service answers 304
+        // when the browser's copy is current (`security_headers::layer`).
+        .route_service(
+            &leptos_axum::site_pkg_dir_service_route_path(&leptos_options),
+            leptos_axum::site_pkg_dir_service(&leptos_options),
+        )
         .fallback(leptos_axum::file_and_error_handler(shell))
         .with_state(leptos_options)
         .layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES))

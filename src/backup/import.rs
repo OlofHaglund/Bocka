@@ -183,7 +183,7 @@ pub(crate) async fn insert_rule(
     .bind(&spec.kind)
     .bind(int(spec.n))
     .bind(&spec.unit)
-    .bind(int(spec.weekday))
+    .bind(&spec.weekday)
     .bind(int(spec.month))
     .bind(int(spec.day))
     .bind(rule.anchor.to_string())

@@ -483,3 +483,54 @@ async fn download_gives_no_cors_grant_and_only_get(pool: PgPool) {
     assert!(post.status == 405 || post.status == 404, "{}", post.status);
     assert!(!post.body.contains("\"tasks\""));
 }
+
+/// APP001/APP002: a rule on several weekdays is exported with the list `weekdays` and
+/// its first day as `weekday`, a rule on one day without the list; both survive a
+/// restore.
+#[sqlx::test]
+async fn several_weekdays_round_trip(pool: PgPool) {
+    use crate::tasks::{
+        recurrence::RecurFields,
+        service::{NewTask, create},
+    };
+    let (router, token) = owner(&pool).await;
+    for (title, weekday) in [("one", "3"), ("several", "357"), ("daily", "1234567")] {
+        let new = NewTask {
+            title,
+            due: "2026-12-03",
+            recur: RecurFields {
+                recur: "weekly",
+                weekday,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        create(&pool, &new, None).await.unwrap();
+    }
+    let first = exported(&router, &token).await;
+    let rule_of = |title: &str| {
+        let tasks = first["tasks"].as_array().unwrap();
+        let task = tasks.iter().find(|t| t["title"] == title).unwrap();
+        task["recurrence"].as_object().unwrap().clone()
+    };
+    assert_eq!(rule_of("one")["weekday"], 3);
+    assert!(!rule_of("one").contains_key("weekdays"));
+    assert_eq!(rule_of("several")["weekday"], 3);
+    assert_eq!(rule_of("several")["weekdays"], json!([3, 5, 7]));
+    assert_eq!(rule_of("daily")["weekday"], 1);
+    assert_eq!(rule_of("daily")["weekdays"], json!([1, 2, 3, 4, 5, 6, 7]));
+
+    let reply = restore(&router, Restore::new(&token, bytes(&first))).await;
+    assert!(
+        reply.location().starts_with("/settings?notice=restored"),
+        "{}",
+        reply.location()
+    );
+    assert_eq!(exported(&router, &token).await, first);
+    let stored: Vec<String> =
+        sqlx::query_scalar("SELECT weekday FROM task_recurrence ORDER BY weekday")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, ["1234567", "3", "357"]);
+}

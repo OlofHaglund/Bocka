@@ -72,7 +72,10 @@ versions of the app.
 }
 ```
 
-`recurrence` is `null` for a task without a rule. `app_version` is
+`recurrence` is `null` for a task without a rule. A weekly rule on several
+weekdays also has `"weekdays": [1, 3, 5]` (ascending, 1 Monday to 7 Sunday), and
+`weekday` is its first day, so an app that doesn't know the list restores that
+day. A missing or empty list means `weekday` only. `app_version` is
 informational only. The top-level `time_zone` is informational (restore
 keeps the instance's zone).
 

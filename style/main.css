@@ -388,6 +388,11 @@ dialog.modal::backdrop { background: var(--backdrop); }
 .repeat-section select, .repeat-section input { margin: 0; width: auto; min-height: 2rem; }
 .repeat-section .repeat-number { width: 5rem; }
 .repeat-params { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; }
+/* Weekday toggles (filled when on), and below them the buttons that fill the row. */
+.weekday-row { display: flex; flex-basis: 100%; gap: 2px; }
+.repeat-toggle { min-width: 2rem; min-height: 2rem; margin: 0; padding: 0 0.5rem; font-weight: normal; color: var(--text); background: transparent; border: 1px solid var(--border); }
+.repeat-toggle:hover { color: var(--text); background: var(--bg); }
+.repeat-toggle[aria-pressed="true"] { color: var(--on-primary); background: var(--primary); border-color: var(--primary); }
 .repeat-hint { flex-basis: 100%; margin: 0; }
 .task-repeat { display: inline-flex; align-items: center; gap: 0.25rem; color: var(--muted); }
 

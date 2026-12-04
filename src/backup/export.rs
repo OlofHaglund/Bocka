@@ -12,6 +12,7 @@ use super::{
     instant::with_zone,
     v1,
 };
+use crate::tasks::recurrence::Weekdays;
 
 /// A made backup and what the response needs to name it.
 pub struct Exported {
@@ -114,7 +115,7 @@ type RuleRow = (
     String,
     Option<i32>,
     Option<String>,
-    Option<i32>,
+    Option<String>,
     Option<i32>,
     Option<i32>,
     String,
@@ -172,11 +173,21 @@ async fn read_tasks(
         .map(
             |(id, kind, n, unit, weekday, month, day, anchor, active, prev_due, prev_start)| {
                 let number = |v: Option<i32>| v.map(i64::from);
+                // The first weekday, and the whole list only when there are more.
+                let mut weekdays: Vec<i64> = weekday
+                    .and_then(|text| Weekdays::parse(&text))
+                    .map(|set| set.days().map(i64::from).collect())
+                    .unwrap_or_default();
+                let weekday = weekdays.first().copied();
+                if weekdays.len() == 1 {
+                    weekdays.clear();
+                }
                 let rule = v1::Recurrence {
                     kind: Some(kind),
                     n: number(n),
                     unit,
-                    weekday: number(weekday),
+                    weekday,
+                    weekdays,
                     month: number(month),
                     day: number(day),
                     anchor: Some(anchor),

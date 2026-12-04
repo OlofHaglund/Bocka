@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use crate::tasks::{
     recurrence::{
-        Pause, RecurError, RecurFields, Rule, Unit, next_due, parse_recurrence, shifted_start,
-        weekday_of,
+        Pause, RecurError, RecurFields, Rule, Unit, Weekdays, next_due, parse_recurrence,
+        shifted_start, weekday_of,
     },
     validation::{CalDate, DATE_MAX},
 };
@@ -27,6 +27,13 @@ fn next(rule: Rule, due: CalDate, today: CalDate) -> String {
     t(next_due(rule, due, due, today, &[]))
 }
 
+/// The weekly rule on the weekdays `days` (text form, 1 is Monday).
+fn weekly(days: &str) -> Rule {
+    Rule::Weekly {
+        weekdays: Weekdays::parse(days).unwrap(),
+    }
+}
+
 /// A past day, so that `today` never limits the result.
 const LONG_AGO: CalDate = CalDate {
     year: 2000,
@@ -38,13 +45,13 @@ const LONG_AGO: CalDate = CalDate {
 fn weekly_goes_to_the_next_weekday_strictly_after() {
     // 2026-11-09 is a Monday.
     assert_eq!(weekday_of(d(2026, 11, 9)), 1);
-    let monday = Rule::Weekly { weekday: 1 };
+    let monday = weekly("1");
     assert_eq!(next(monday, d(2026, 11, 9), LONG_AGO), "2026-11-16");
     // Due on a Wednesday: the next Monday.
     assert_eq!(next(monday, d(2026, 11, 11), LONG_AGO), "2026-11-16");
     // Due on Sunday: the next day.
     assert_eq!(next(monday, d(2026, 11, 15), LONG_AGO), "2026-11-16");
-    let sunday = Rule::Weekly { weekday: 7 };
+    let sunday = weekly("7");
     assert_eq!(next(sunday, d(2026, 11, 9), LONG_AGO), "2026-11-15");
     assert_eq!(next(sunday, d(2026, 11, 15), LONG_AGO), "2026-11-22");
 }
@@ -205,7 +212,7 @@ fn after_done_counts_from_today_not_from_the_due_date() {
 #[test]
 fn missed_occurrences_are_skipped() {
     // Weekly Monday, due three weeks ago, checked on Sunday 2026-11-08.
-    let r = Rule::Weekly { weekday: 1 };
+    let r = weekly("1");
     let due = d(2026, 10, 19);
     assert_eq!(t(next_due(r, due, due, d(2026, 11, 8), &[])), "2026-11-09");
     // Checked on the Monday itself: the next one is the following Monday.
@@ -236,7 +243,7 @@ fn missed_occurrences_are_skipped() {
 
 #[test]
 fn completing_early_still_moves_past_the_due_date() {
-    let r = Rule::Weekly { weekday: 1 };
+    let r = weekly("1");
     let due = d(2026, 12, 7);
     assert_eq!(t(next_due(r, due, due, d(2026, 11, 8), &[])), "2026-12-14");
     let m = Rule::MonthlyLast;
@@ -246,7 +253,7 @@ fn completing_early_still_moves_past_the_due_date() {
 
 #[test]
 fn pauses_push_the_date_after_the_pause() {
-    let r = Rule::Weekly { weekday: 1 };
+    let r = weekly("1");
     let due = d(2026, 11, 2);
     let today = d(2026, 11, 2);
     // Next would be 11-09; paused 11-05 .. 11-20: the first Monday after 11-20.
@@ -271,7 +278,7 @@ fn pauses_push_the_date_after_the_pause() {
 
 #[test]
 fn several_pauses_are_followed_in_any_order() {
-    let r = Rule::Weekly { weekday: 1 };
+    let r = weekly("1");
     let due = d(2026, 11, 2);
     let a = Pause {
         from: d(2026, 11, 8),
@@ -333,10 +340,10 @@ fn a_result_after_2100_ends_the_rule() {
     assert_eq!(next(monthly, d(2100, 12, 31), LONG_AGO), "ended");
     assert_eq!(next(monthly, d(2100, 11, 30), LONG_AGO), "2100-12-31");
     // The last accepted day is allowed.
-    let weekly = Rule::Weekly { weekday: 5 };
+    let friday = weekly("5");
     assert_eq!(weekly_weekday(d(2100, 12, 31)), 5);
-    assert_eq!(next(weekly, d(2100, 12, 24), LONG_AGO), "2100-12-31");
-    assert_eq!(next(weekly, d(2100, 12, 31), LONG_AGO), "ended");
+    assert_eq!(next(friday, d(2100, 12, 24), LONG_AGO), "2100-12-31");
+    assert_eq!(next(friday, d(2100, 12, 31), LONG_AGO), "ended");
     let after = Rule::AfterDone {
         n: 1,
         unit: Unit::Day,
@@ -356,7 +363,7 @@ fn a_result_after_2100_ends_the_rule() {
         from: d(2100, 1, 1),
         to: d(2100, 12, 31),
     };
-    let r = Rule::Weekly { weekday: 1 };
+    let r = weekly("1");
     assert_eq!(
         t(next_due(
             r,
@@ -400,7 +407,7 @@ fn a_2000_anchor_with_today_in_2100_is_fast() {
             n: 365,
             unit: Unit::Day,
         },
-        Rule::Weekly { weekday: 3 },
+        weekly("3"),
         Rule::MonthlyDay { day: 31 },
         Rule::Yearly { month: 2, day: 29 },
         Rule::AfterDone {
@@ -438,7 +445,8 @@ fn a_2000_anchor_with_today_in_2100_is_fast() {
 /// All the rule shapes the exhaustive loops use.
 fn sample_rules() -> Vec<Rule> {
     let mut rules = vec![Rule::MonthlyFirst, Rule::MonthlyLast];
-    rules.extend((1..=7).map(|weekday| Rule::Weekly { weekday }));
+    rules.extend(["1", "2", "3", "4", "5", "6", "7"].map(weekly));
+    rules.extend(["17", "135", "67", "12345", "1234567"].map(weekly));
     rules.extend([1, 15, 28, 29, 30, 31].map(|day| Rule::MonthlyDay { day }));
     rules.extend(
         [(1, 1), (2, 29), (2, 28), (12, 31), (4, 30)]
@@ -541,9 +549,16 @@ fn shifted_start_keeps_the_distance() {
 #[test]
 fn describe_texts() {
     let cases = [
-        (Rule::Weekly { weekday: 1 }, "Every Monday"),
-        (Rule::Weekly { weekday: 7 }, "Every Sunday"),
-        (Rule::MonthlyDay { day: 31 }, "Monthly on day 31"),
+        (weekly("1"), "Every Monday"),
+        (weekly("7"), "Every Sunday"),
+        (weekly("15"), "Every Monday and Friday"),
+        (weekly("135"), "Every Monday, Wednesday and Friday"),
+        (weekly("67"), "Every Saturday and Sunday"),
+        (weekly("12345"), "Every workday"),
+        (weekly("1234567"), "Every day"),
+        (Rule::MonthlyDay { day: 1 }, "Monthly, first day"),
+        (Rule::MonthlyDay { day: 30 }, "Monthly on day 30"),
+        (Rule::MonthlyDay { day: 31 }, "Monthly, last day"),
         (Rule::MonthlyFirst, "Monthly, first day"),
         (Rule::MonthlyLast, "Monthly, last day"),
         (Rule::Yearly { month: 2, day: 29 }, "Yearly on 02-29"),
@@ -611,7 +626,11 @@ fn parser_accepts_every_kind() {
     assert_eq!(parse(["", "", "", "", "", ""], DUE), Ok(None));
     assert_eq!(
         parse(["weekly", "", "", "3", "", ""], DUE),
-        Ok(Some(Rule::Weekly { weekday: 3 }))
+        Ok(Some(weekly("3")))
+    );
+    assert_eq!(
+        parse(["weekly", "", "", "135", "", ""], DUE),
+        Ok(Some(weekly("135")))
     );
     assert_eq!(
         parse(["monthly_day", "", "", "", "", "31"], DUE),
@@ -676,6 +695,17 @@ fn parser_rejects_every_hostile_value() {
         ["weekly", "", "", "-1", "", ""],
         ["weekly", "", "", "", "", ""],
         ["weekly", "", "", "\u{665}", "", ""],
+        ["weekly", "", "", "31", "", ""],
+        ["weekly", "", "", "11", "", ""],
+        ["weekly", "", "", "1355", "", ""],
+        ["weekly", "", "", "01", "", ""],
+        ["weekly", "", "", "12345678", "", ""],
+        ["weekly", "", "", "1,3", "", ""],
+        ["weekly", "", "", "1 3", "", ""],
+        ["weekly", "", "", "1\u{663}", "", ""],
+        ["weekly", "", "", "1\x003", "", ""],
+        ["monthly_first", "", "", "135", "", ""],
+        ["", "", "", "135", "", ""],
         ["monthly_day", "", "", "", "", "0"],
         ["monthly_day", "", "", "", "", "32"],
         ["monthly_day", "", "", "", "", ""],
@@ -756,5 +786,109 @@ fn parser_never_panics_on_odd_text() {
             let _ = parse_recurrence(&fields([a, b, a, b, a, b]), DUE);
             let _ = parse_recurrence(&fields(["interval", a, b, "", "", ""]), None);
         }
+    }
+}
+
+/// TK001: the text form of weekdays is ascending digits; every set survives a round
+/// trip, and anything else is refused.
+#[test]
+fn weekdays_text_form() {
+    let mut valid = 0;
+    for bits in 1u32..128 {
+        let days: Vec<u32> = (1..=7).filter(|d| bits & (1 << (d - 1)) != 0).collect();
+        let text: String = days.iter().map(u32::to_string).collect();
+        let set = Weekdays::parse(&text).expect(&text);
+        assert_eq!(set.to_string(), text);
+        assert_eq!(set.days().collect::<Vec<_>>(), days);
+        assert_eq!(Weekdays::from_days(days.iter().copied()), Some(set));
+        for day in 0..=40 {
+            assert_eq!(set.contains(day), days.contains(&day), "{text} {day}");
+        }
+        valid += 1;
+    }
+    assert_eq!(valid, 127);
+    assert_eq!(Weekdays::ALL.to_string(), "1234567");
+    assert_eq!(Weekdays::WORKDAYS.to_string(), "12345");
+    for bad in [
+        "", "0", "8", "9", "31", "11", "1,3", "1 3", " 1", "-1", "a", "\u{661}", "\u{ff11}",
+    ] {
+        assert_eq!(Weekdays::parse(bad), None, "{bad:?}");
+    }
+    assert_eq!(Weekdays::parse(&"1".repeat(1_000_000)), None);
+    for bad in [
+        vec![],
+        vec![0],
+        vec![8],
+        vec![13, 5],
+        vec![3, 1],
+        vec![2, 2],
+        vec![u32::MAX],
+    ] {
+        assert_eq!(Weekdays::from_days(bad.clone()), None, "{bad:?}");
+    }
+}
+
+/// TK001: a toggle adds or removes one day; the last day cannot be removed.
+#[test]
+fn weekdays_toggle() {
+    let set = |text| Weekdays::parse(text);
+    assert_eq!(set("1").unwrap().toggled(3), set("13"));
+    assert_eq!(set("35").unwrap().toggled(1), set("135"));
+    assert_eq!(set("135").unwrap().toggled(3), set("15"));
+    assert_eq!(set("123456").unwrap().toggled(7), Some(Weekdays::ALL));
+    for day in 1..=7 {
+        let one = Weekdays::from_days([day]).unwrap();
+        assert_eq!(one.toggled(day), None, "{day}");
+    }
+}
+
+/// TK001: a rule on several weekdays goes to the nearest of them after the due date.
+#[test]
+fn several_weekdays_go_to_the_nearest_one() {
+    // 2026-11-09 is a Monday.
+    let r = weekly("135");
+    assert_eq!(next(r, d(2026, 11, 9), LONG_AGO), "2026-11-11");
+    assert_eq!(next(r, d(2026, 11, 10), LONG_AGO), "2026-11-11");
+    assert_eq!(next(r, d(2026, 11, 11), LONG_AGO), "2026-11-13");
+    assert_eq!(next(r, d(2026, 11, 13), LONG_AGO), "2026-11-16");
+    // Sunday to Monday, and back to Sunday.
+    let wrap = weekly("17");
+    assert_eq!(next(wrap, d(2026, 11, 15), LONG_AGO), "2026-11-16");
+    assert_eq!(next(wrap, d(2026, 11, 16), LONG_AGO), "2026-11-22");
+    // Workdays skip the weekend, every day does not.
+    let workdays = weekly("12345");
+    assert_eq!(next(workdays, d(2026, 11, 12), LONG_AGO), "2026-11-13");
+    assert_eq!(next(workdays, d(2026, 11, 13), LONG_AGO), "2026-11-16");
+    assert_eq!(next(workdays, d(2026, 11, 14), LONG_AGO), "2026-11-16");
+    let mut day = d(2026, 12, 25);
+    for want in ["2026-12-26", "2026-12-27", "2026-12-28", "2026-12-29"] {
+        let got = next_due(weekly("1234567"), day, day, LONG_AGO, &[]);
+        assert_eq!(t(got), want);
+        day = got.unwrap();
+    }
+}
+
+/// TK003, EV001: missed occurrences and pauses with several weekdays.
+#[test]
+fn several_weekdays_skip_missed_and_paused_days() {
+    let r = weekly("135");
+    let due = d(2026, 10, 19);
+    // Checked three weeks late, on a Sunday, a Monday and a Tuesday.
+    assert_eq!(next(r, due, d(2026, 11, 8)), "2026-11-09");
+    assert_eq!(next(r, due, d(2026, 11, 9)), "2026-11-11");
+    assert_eq!(next(r, due, d(2026, 11, 10)), "2026-11-11");
+    let due = d(2026, 11, 9);
+    for (from, to, want) in [
+        (10, 10, "2026-11-11"),
+        (11, 11, "2026-11-13"),
+        (11, 12, "2026-11-13"),
+        (10, 14, "2026-11-16"),
+        (11, 16, "2026-11-18"),
+    ] {
+        let pause = Pause {
+            from: d(2026, 11, from),
+            to: d(2026, 11, to),
+        };
+        assert_eq!(t(next_due(r, due, due, due, &[pause])), want, "{from}-{to}");
     }
 }

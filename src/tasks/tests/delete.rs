@@ -945,3 +945,29 @@ async fn concurrent_view_deletes_are_safe(pool: PgPool) {
     codes.sort();
     assert_eq!(codes, ["ok", "view_gone"]);
 }
+
+/// TK007: undo of a deleted task keeps all weekdays of its rule.
+#[sqlx::test]
+async fn undo_keeps_several_weekdays(pool: PgPool) {
+    let new = NewTask {
+        title: "gym",
+        due: "2026-11-09",
+        recur: RecurFields {
+            weekday: "135",
+            ..WEEKLY_MON
+        },
+        ..Default::default()
+    };
+    let id = create_task(&pool, &new, Some(NOW)).await.unwrap();
+    let handle = handle_of(&pool, id).await;
+    let before = record(&pool, &handle).await;
+    assert!(before.contains("\"weekdays\":[1,3,5]"), "{before}");
+    let token = delete_task(&pool, &handle).await.unwrap();
+    undo_delete_task(&pool, &token, None).await.unwrap();
+    assert_eq!(record(&pool, &handle).await, before);
+    let stored: String = sqlx::query_scalar("SELECT weekday FROM task_recurrence")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, "135");
+}

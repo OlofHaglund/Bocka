@@ -65,7 +65,10 @@ pub fn set_page_csp() {
     }
 }
 
-/// Middleware adding the fixed headers and, when absent, the nonce-less policy.
+/// Middleware adding the fixed headers and, when absent, the nonce-less policy and
+/// `Cache-Control: no-cache`. Without the latter browsers may keep the old script and
+/// WebAssembly files for hours after an upgrade; they don't fit the new page, which
+/// then only half works. The browser still caches them, but asks first (304).
 pub async fn layer(req: Request, next: Next) -> Response {
     let mut response = next.run(req).await;
     let headers = response.headers_mut();
@@ -77,5 +80,8 @@ pub async fn layer(req: Request, next: Next) -> Response {
     {
         headers.insert(header::CONTENT_SECURITY_POLICY, value);
     }
+    headers
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-cache"));
     response
 }

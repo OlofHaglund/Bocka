@@ -802,6 +802,26 @@ async fn password_changed_notice_is_in_the_task_page(pool: PgPool) {
 
 // ------------------------------------------------------------ the repeat section
 
+/// TK001: the browser must not restore an old choice in the Repeat and reminder hour
+/// lists after a reload, so both have `autocomplete="off"`.
+#[sqlx::test]
+async fn repeat_and_reminder_lists_are_not_restored_by_the_browser(pool: PgPool) {
+    let token = login(&pool).await;
+    super::serialize_page_renders().await;
+    let reply = send(&super::app(&pool), Call::get("/").session(&token)).await;
+    let html = markup(&reply.body);
+    // The opening tag of the list that holds the option `label`.
+    let list_with = |label: &str| {
+        let option = html.find(label).unwrap_or_else(|| panic!("no {label}"));
+        let tag = &html[html[..option].rfind("<select").expect("list")..];
+        tag[..tag.find('>').unwrap()].to_owned()
+    };
+    for label in ["Does not repeat", "No reminder"] {
+        let tag = list_with(label);
+        assert!(tag.contains("autocomplete=\"off\""), "{label}: {tag}");
+    }
+}
+
 /// Recurrence UI regression: the Repeat section of the create form's due date is
 /// in the server-rendered page without any calendar open (it used to live inside
 /// the calendar, which closes when a day is picked). It is not inside a
@@ -832,7 +852,7 @@ async fn create_form_always_shows_the_repeat_section_under_the_due_date(pool: Pg
     for label in [
         "Does not repeat",
         "Weekly",
-        "Monthly on a day",
+        "Monthly",
         "Yearly",
         "after completion",
     ] {

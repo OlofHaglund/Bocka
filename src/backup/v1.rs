@@ -98,8 +98,11 @@ pub struct Recurrence {
     pub n: Option<i64>,
     /// Interval unit (`day`, `week`, `month`).
     pub unit: Option<String>,
-    /// Weekday 1 (Monday) to 7.
+    /// Weekday 1 (Monday) to 7; the first one of a rule on several weekdays.
     pub weekday: Option<i64>,
+    /// All weekdays of a rule on several, ascending; left out otherwise.
+    #[serde(deserialize_with = "list", skip_serializing_if = "Vec::is_empty")]
+    pub weekdays: Vec<i64>,
     /// Month 1 to 12.
     pub month: Option<i64>,
     /// Day of the month.

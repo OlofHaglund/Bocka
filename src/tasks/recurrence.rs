@@ -44,13 +44,88 @@ impl Unit {
     }
 }
 
+/// A non-empty set of weekdays. Its text form (requests, database) is the digits of
+/// the days in ascending order, 1 Monday to 7 Sunday: `135` is Monday, Wednesday
+/// and Friday.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Weekdays(
+    /// Bit `d - 1` is set when weekday `d` is in the set; never 0.
+    u8,
+);
+
+impl Weekdays {
+    /// Monday to Sunday.
+    pub const ALL: Self = Self(0b111_1111);
+    /// Monday to Friday.
+    pub const WORKDAYS: Self = Self(0b001_1111);
+
+    /// The set of `days`, which must be strictly ascending, from 1 to 7 and at
+    /// least one.
+    pub fn from_days(days: impl IntoIterator<Item = u32>) -> Option<Self> {
+        let mut bits = 0u8;
+        let mut last = 0;
+        for day in days {
+            if day <= last || day > 7 {
+                return None;
+            }
+            bits |= 1 << (day - 1);
+            last = day;
+        }
+        (bits != 0).then_some(Self(bits))
+    }
+
+    /// The set written as `text` (ASCII digits, see [`Weekdays`]).
+    pub fn parse(text: &str) -> Option<Self> {
+        // An unknown character counts as day 0, which `from_days` refuses.
+        Self::from_days(text.chars().map(|c| c.to_digit(10).unwrap_or(0)))
+    }
+
+    /// True when weekday `day` (1 to 7) is in the set.
+    pub fn contains(self, day: u32) -> bool {
+        (1..=7).contains(&day) && self.0 & (1 << (day - 1)) != 0
+    }
+
+    /// The days in ascending order.
+    pub fn days(self) -> impl Iterator<Item = u32> {
+        (1..=7).filter(move |day| self.contains(*day))
+    }
+
+    /// The set with `day` added or removed; `None` when no day would be left.
+    pub fn toggled(self, day: u32) -> Option<Self> {
+        Self::from_days((1..=7).filter(|d| self.contains(*d) != (*d == day)))
+    }
+
+    /// "Every day", "Every workday", "Every Monday", "Every Monday and Friday".
+    fn describe(self) -> String {
+        match self {
+            Self::ALL => return "Every day".to_owned(),
+            Self::WORKDAYS => return "Every workday".to_owned(),
+            _ => {}
+        }
+        let names: Vec<&str> = self.days().map(weekday_name).collect();
+        match names.split_last() {
+            Some((last, rest)) if !rest.is_empty() => {
+                format!("Every {} and {last}", rest.join(", "))
+            }
+            _ => format!("Every {}", names.concat()),
+        }
+    }
+}
+
+impl std::fmt::Display for Weekdays {
+    /// Writes the text form.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.days().try_for_each(|day| write!(f, "{day}"))
+    }
+}
+
 /// One recurrence rule, with parameters already in range.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rule {
-    /// Every week on `weekday` (1 Monday to 7 Sunday).
+    /// Every week on each of `weekdays`; all seven is a daily rule.
     Weekly {
-        /// ISO weekday number, 1 to 7.
-        weekday: u32,
+        /// The weekdays, at least one.
+        weekdays: Weekdays,
     },
     /// The same day every month; past the month's end it means the last day.
     MonthlyDay {
@@ -113,7 +188,7 @@ pub struct RecurFields<'a> {
     pub n: &'a str,
     /// `day`, `week` or `month` for `interval` and `after_done`.
     pub unit: &'a str,
-    /// Weekday 1 (Monday) to 7 (Sunday) for `weekly`.
+    /// The [`Weekdays`] for `weekly`.
     pub weekday: &'a str,
     /// Month 1 to 12 for `yearly`.
     pub month: &'a str,
@@ -130,7 +205,7 @@ pub struct RecurText {
     pub n: String,
     /// `day`, `week` or `month`.
     pub unit: String,
-    /// Weekday 1 to 7.
+    /// The [`Weekdays`].
     pub weekday: String,
     /// Month 1 to 12.
     pub month: String,
@@ -181,7 +256,7 @@ impl RecurText {
             recur: spec.kind,
             n: text(spec.n),
             unit: spec.unit.unwrap_or_default(),
-            weekday: text(spec.weekday),
+            weekday: spec.weekday.unwrap_or_default(),
             month: text(spec.month),
             day: text(spec.day),
         }
@@ -196,7 +271,7 @@ impl RecurText {
         let weekday = date.map_or(1, weekday_of);
         let (month, day) = date.map_or((1, 1), |d| (d.month, d.day));
         let rule = match kind {
-            "weekly" => Some(Rule::Weekly { weekday }),
+            "weekly" => Weekdays::from_days([weekday]).map(|weekdays| Rule::Weekly { weekdays }),
             "monthly_day" => Some(Rule::MonthlyDay { day }),
             "monthly_first" => Some(Rule::MonthlyFirst),
             "monthly_last" => Some(Rule::MonthlyLast),
@@ -225,8 +300,8 @@ pub struct RecurSpec {
     pub n: Option<u32>,
     /// `day`, `week` or `month`.
     pub unit: Option<String>,
-    /// Weekday 1 to 7.
-    pub weekday: Option<u32>,
+    /// The [`Weekdays`].
+    pub weekday: Option<String>,
     /// Month 1 to 12.
     pub month: Option<u32>,
     /// Day of the month.
@@ -257,22 +332,22 @@ fn parse_number(raw: &str) -> Result<Option<u32>, RecurError> {
 /// Parses the request fields of a rule, without the due date rule.
 ///
 /// Strict: `recur` is a kind name or empty (ASCII whitespace is trimmed); the
-/// numbers are ASCII digits only and in range; `unit` is `day`, `week` or
-/// `month`; parameters that the kind does not use must be empty. All fields
+/// numbers are ASCII digits only and in range; `weekday` is the text form of
+/// [`Weekdays`]; `unit` is `day`, `week` or `month`; parameters that the kind does not use must be empty. All fields
 /// empty means no rule (`Ok(None)`). Anything else is [`RecurError::Invalid`].
 pub fn parse_fields(fields: &RecurFields<'_>) -> Result<Option<Rule>, RecurError> {
     let trim = |s: &str| s.trim_matches(|c: char| c.is_ascii_whitespace()).to_owned();
     let kind = trim(fields.recur);
     let unit = trim(fields.unit);
+    let weekday = trim(fields.weekday);
     let numbers = (
         parse_number(fields.n)?,
-        parse_number(fields.weekday)?,
         parse_number(fields.month)?,
         parse_number(fields.day)?,
     );
-    let (n, weekday, month, day) = numbers;
+    let (n, month, day) = numbers;
     if kind.is_empty() {
-        let none = n.is_none() && weekday.is_none() && month.is_none() && day.is_none();
+        let none = n.is_none() && weekday.is_empty() && month.is_none() && day.is_none();
         return if none && unit.is_empty() {
             Ok(None)
         } else {
@@ -280,7 +355,8 @@ pub fn parse_fields(fields: &RecurFields<'_>) -> Result<Option<Rule>, RecurError
         };
     }
     let unit = (!unit.is_empty()).then_some(unit);
-    Rule::build(&kind, n, unit.as_deref(), weekday, month, day)
+    let weekday = (!weekday.is_empty()).then_some(weekday);
+    Rule::build(&kind, n, unit.as_deref(), weekday.as_deref(), month, day)
         .map(Some)
         .ok_or(RecurError::Invalid)
 }
@@ -306,14 +382,14 @@ impl Rule {
         kind: &str,
         n: Option<u32>,
         unit: Option<&str>,
-        weekday: Option<u32>,
+        weekday: Option<&str>,
         month: Option<u32>,
         day: Option<u32>,
     ) -> Option<Self> {
         let in_range = |v: u32, lo: u32, hi: u32| (lo..=hi).contains(&v);
         match (kind, n, unit, weekday, month, day) {
-            ("weekly", None, None, Some(weekday), None, None) if in_range(weekday, 1, 7) => {
-                Some(Self::Weekly { weekday })
+            ("weekly", None, None, Some(weekday), None, None) => {
+                Weekdays::parse(weekday).map(|weekdays| Self::Weekly { weekdays })
             }
             ("monthly_day", None, None, None, None, Some(day)) if in_range(day, 1, 31) => {
                 Some(Self::MonthlyDay { day })
@@ -347,7 +423,7 @@ impl Rule {
             &spec.kind,
             spec.n,
             spec.unit.as_deref(),
-            spec.weekday,
+            spec.weekday.as_deref(),
             spec.month,
             spec.day,
         )
@@ -364,7 +440,7 @@ impl Rule {
             day: None,
         };
         match self {
-            Self::Weekly { weekday } => spec.weekday = Some(weekday),
+            Self::Weekly { weekdays } => spec.weekday = Some(weekdays.to_string()),
             Self::MonthlyDay { day } => spec.day = Some(day),
             Self::MonthlyFirst | Self::MonthlyLast => {}
             Self::Yearly { month, day } => {
@@ -400,10 +476,10 @@ impl Rule {
             n => format!("{n} {}s", unit.name()),
         };
         match self {
-            Self::Weekly { weekday } => format!("Every {}", weekday_name(weekday)),
+            Self::Weekly { weekdays } => weekdays.describe(),
+            Self::MonthlyFirst | Self::MonthlyDay { day: 1 } => "Monthly, first day".to_owned(),
+            Self::MonthlyLast | Self::MonthlyDay { day: 31 } => "Monthly, last day".to_owned(),
             Self::MonthlyDay { day } => format!("Monthly on day {day}"),
-            Self::MonthlyFirst => "Monthly, first day".to_owned(),
-            Self::MonthlyLast => "Monthly, last day".to_owned(),
             Self::Yearly { month, day } => format!("Yearly on {month:02}-{day:02}"),
             Self::Interval { n: 1, unit } => format!("Every {}", unit.name()),
             Self::Interval { n, unit } => format!("Every {}", units(n, unit)),
@@ -509,10 +585,10 @@ fn clamped(year: i32, month: u32, day: u32) -> CalDate {
 /// `None` also when the date would not fit.
 fn occurrence_after(rule: Rule, anchor: CalDate, after: CalDate) -> Option<CalDate> {
     match rule {
-        Rule::Weekly { weekday } => {
-            let from = add_days(after, 1)?;
-            let ahead = (i64::from(weekday) - i64::from(weekday_of(from))).rem_euclid(7);
-            add_days(from, ahead)
+        Rule::Weekly { weekdays } => {
+            let today = weekday_of(after);
+            let ahead = (1..=7).find(|n| weekdays.contains((today - 1 + n) % 7 + 1))?;
+            add_days(after, i64::from(ahead))
         }
         Rule::MonthlyDay { day } => month_occurrence(after, |y, m| clamped(y, m, day)),
         Rule::MonthlyFirst => month_occurrence(after, |y, m| clamped(y, m, 1)),

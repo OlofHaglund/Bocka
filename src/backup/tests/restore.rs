@@ -1264,3 +1264,102 @@ async fn passed_reminders_use_the_stored_zone(pool: PgPool) {
         "00:00 in the zone has passed"
     );
 }
+
+/// The small file with a weekly rule whose `weekday` and `weekdays` are these values;
+/// `None` leaves `weekdays` out, like a file of an older app.
+fn weekly_file(weekday: Value, weekdays: Option<Value>) -> Vec<u8> {
+    mutated(|v| {
+        let task = &mut v["tasks"][0];
+        task["due_date"] = "2026-11-16".into();
+        let mut r = rule("weekly", None, None, None, None, None, "2026-11-16");
+        r["weekday"] = weekday;
+        if let Some(list) = weekdays {
+            set(&mut r, "weekdays", list);
+        }
+        task["recurrence"] = r;
+    })
+}
+
+/// APP002: a file without `weekdays` (or with an empty list) restores its `weekday`.
+#[sqlx::test]
+async fn a_missing_weekdays_list_means_the_one_weekday(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    for (list, want) in [
+        (None, "4"),
+        (Some(Value::Null), "4"),
+        (Some(json!([])), "4"),
+        (Some(json!([4])), "4"),
+        (Some(json!([4, 6])), "46"),
+    ] {
+        let what = format!("{list:?}");
+        let file = weekly_file(4.into(), list);
+        let reply = restore(&router, Restore::new(&token, file)).await;
+        assert!(
+            reply.location().starts_with("/settings?notice=restored"),
+            "{what}: {}",
+            reply.location()
+        );
+        let stored: String = sqlx::query_scalar("SELECT weekday FROM task_recurrence")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, want, "{what}");
+    }
+}
+
+/// APP002-A3: a bad `weekdays` list is refused and nothing changes. Numbers must not
+/// run together into a valid text (13 and 5, or 135, are not Monday, Wednesday and
+/// Friday).
+#[sqlx::test]
+async fn bad_weekdays_lists_are_refused(pool: PgPool) {
+    let (router, token, before) = loaded(&pool).await;
+    for (weekday, list, want) in [
+        (json!(135), None, "recur_invalid"),
+        (json!(0), None, "recur_invalid"),
+        (json!(-1), None, "recur_invalid"),
+        (json!(4294967297i64), None, "recur_invalid"),
+        (json!(13), Some(json!([13, 5])), "recur_invalid"),
+        (json!(1), Some(json!([1, 35])), "recur_invalid"),
+        (json!(5), Some(json!([5, 3, 1])), "recur_invalid"),
+        (json!(1), Some(json!([1, 1])), "recur_invalid"),
+        (json!(1), Some(json!([1, 8])), "recur_invalid"),
+        (json!(1), Some(json!([1, -3])), "recur_invalid"),
+        (json!(1), Some(json!(vec![1; 10_000])), "recur_invalid"),
+        // The first day is not `weekday`.
+        (json!(3), Some(json!([1, 3])), "backup_values"),
+        (Value::Null, Some(json!([1, 3])), "backup_values"),
+        // Wrong types.
+        (json!(1), Some(json!("135")), "backup_values"),
+        (json!(1), Some(json!([1, "3"])), "backup_values"),
+    ] {
+        let what = format!("{weekday} {list:?}");
+        let what = what.get(..60).unwrap_or(&what);
+        let file = weekly_file(weekday, list);
+        refused(&router, &token, &before, file, want, what).await;
+    }
+    // Weekdays on a rule of another kind.
+    let file = mutated(|v| {
+        let task = &mut v["tasks"][0];
+        task["due_date"] = "2026-11-16".into();
+        let mut r = rule(
+            "monthly_first",
+            None,
+            None,
+            Some(1),
+            None,
+            None,
+            "2026-11-16",
+        );
+        set(&mut r, "weekdays", json!([1, 3]));
+        task["recurrence"] = r;
+    });
+    refused(
+        &router,
+        &token,
+        &before,
+        file,
+        "recur_invalid",
+        "other kind",
+    )
+    .await;
+}

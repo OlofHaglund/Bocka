@@ -8,11 +8,20 @@ As the owner I want on all views be able to create new tasks. In the tasks I sho
 Where I specify the due date and date I want to be able to specify reoccursion.
 I should be able to specify by:
 - Due specific days. (Weekly, Monthly, Yearly)
-	- Weekly - Specific week day.
-	- Monthly - Specific date or first / last day of month. This so the user doesn't need to handle 30 / 31 days months.
+	- Weekly - Specific week days.
+		- A button Daily that selects all days.
+		- A button Workdays that selects Monday to Friday.
+	- Monthly - Specific date, with buttons for the first / last day of month. This so the user doesn't need to handle 30 / 31 days months.
 	- Yearly - Specific date.
 - Every X days, weeks, months after original due date.
 - Due X days, weeks, months after former completion.
+
+### Use Cases
+
+#### Due on specific days.
+When weekly is selecte the user might want to have one or multiple weekdays that it repeats.
+
+
 
 ### Decisions (the developer follows these)
 Shared rules are in [task-model.md](../design/task-model.md) (title, dates, limits, storage), [views.md](../design/views.md) (views, prefilled due date, redirect back to the view) and [conventions.md](../design/conventions.md) (single owner, session, Origin check, errors, logging, SQL). Only what is specific to creating a task is listed here.
@@ -102,7 +111,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Anyone with a session, or a CSRF attacker (A4).
 - **Target asset:** Server stability and the task list.
 - **Goal:** Make the next-date calculation loop, overflow or panic, or store a rule the code cannot evaluate, so every page load fails.
-- **Abuse path:** 1) Post `recur=interval&recur_n=0`, `recur_n=-1`, `recur_n=99999999999`, `recur_n=٣`, `recur_weekday=8`, `recur_day=32`, `recur=yearly&recur_month=2&recur_day=30`, an unknown kind, parameters of another kind, or a rule without a due date. 2) If accepted, a zero interval never advances, a huge one overflows, and a rule the code cannot read breaks the list.
+- **Abuse path:** 1) Post `recur=interval&recur_n=0`, `recur_n=-1`, `recur_n=99999999999`, `recur_n=٣`, `recur_weekday=8`, a weekday list that is unsorted, repeated or huge (`31`, `11`, `1,3`), `recur_day=32`, `recur=yearly&recur_month=2&recur_day=30`, an unknown kind, parameters of another kind, or a rule without a due date. 2) If accepted, a zero interval never advances, a huge one overflows, and a rule the code cannot read breaks the list.
 - **Impact:** M. **Likelihood:** L.
 
 ### TK001-A12 Runaway or far-future recurrence
@@ -158,6 +167,8 @@ Database tests (like `src/auth/tests.rs`, in `src/tasks/tests.rs`):
 - The create form in the SSR HTML of `/?view=today` has the due date prefilled with today (the `tz` zone), in `tomorrow` with tomorrow, in `all` with no value; a post with the prefilled value is accepted by the normal rules.
 
 - Recurrence: every kind is stored with a valid due date and anchor; the hostile values of A11 each give `recur_invalid` or `recur_needs_due` and write nothing; a rule with parameters of another kind is refused; a daily rule anchored in 2000 checked with "today" in 2100 returns quickly and ends the rule instead of a date after 2100-12-31.
+- Weekdays: `135` is stored and moves to the nearest of its days; `1234567` is every day and `12345` skips the weekend; `0`, `8`, `31`, `11`, `1,3`, `1 3`, non-ASCII digits and a 1 MB string give `recur_invalid` and write nothing; a rule on several weekdays survives backup and restore, and delete and undo; a backup with a bad `weekdays` list is refused.
+- The Repeat and Remind me lists are not restored by the browser (`autocomplete="off"`).
 - Unit tests of the next-date function: weekly, monthly day 31 in February/April, first/last of month, yearly 29 February in non-leap years, interval months from 31 January (no drift), after completion, skipping missed occurrences, completing early (before the due date).
 
 ### Assumptions / known gaps

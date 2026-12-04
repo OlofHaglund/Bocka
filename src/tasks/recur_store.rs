@@ -30,7 +30,7 @@ type RuleRow = (
     String,
     Option<i32>,
     Option<String>,
-    Option<i32>,
+    Option<String>,
     Option<i32>,
     Option<i32>,
     String,
@@ -51,7 +51,7 @@ fn rule_of(row: RuleRow) -> Option<Stored> {
         &kind,
         number(n)?,
         unit.as_deref(),
-        number(weekday)?,
+        weekday.as_deref(),
         number(month)?,
         number(day)?,
     );
@@ -103,7 +103,7 @@ pub async fn save(
     .bind(&spec.kind)
     .bind(int(spec.n))
     .bind(&spec.unit)
-    .bind(int(spec.weekday))
+    .bind(&spec.weekday)
     .bind(int(spec.month))
     .bind(int(spec.day))
     .bind(anchor.to_string())
@@ -137,7 +137,7 @@ pub async fn specs_of_tasks(
         String,
         Option<i32>,
         Option<String>,
-        Option<i32>,
+        Option<String>,
         Option<i32>,
         Option<i32>,
         String,

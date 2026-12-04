@@ -69,7 +69,7 @@ type RuleRow = (
     String,
     Option<i32>,
     Option<String>,
-    Option<i32>,
+    Option<String>,
     Option<i32>,
     Option<i32>,
     String,
@@ -145,7 +145,7 @@ async fn every_kind_is_stored_with_its_anchor(pool: PgPool) {
         assert_eq!(row.6, due, "{kind}");
         assert!(row.7);
         let want = match kind {
-            "weekly" => (None, None, Some(1), None, None),
+            "weekly" => (None, None, s("1"), None, None),
             "monthly_day" => (None, None, None, None, Some(31)),
             "yearly" => (None, None, None, Some(2), Some(29)),
             "interval" => (Some(7), s("day"), None, None, None),
@@ -551,4 +551,172 @@ async fn parallel_identical_checks_move_the_task_once(pool: PgPool) {
     assert!(results.iter().all(|r| r.is_ok()), "{results:?}");
     let st = state(&pool, &h).await;
     assert_eq!((st.0, st.2, st.4), (s("2026-11-17"), None, s("2026-11-10")));
+}
+
+/// The stored weekdays of the only rule.
+async fn stored_weekdays(pool: &PgPool) -> Option<String> {
+    sqlx::query_scalar("SELECT weekday FROM task_recurrence")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+/// TK001/TK003: a rule on several weekdays is stored as its digits and moves to the
+/// nearest of its days; `12345` skips the weekend and `1234567` is every day.
+#[sqlx::test]
+async fn several_weekdays_are_stored_and_followed(pool: PgPool) {
+    // 2026-11-09 is a Monday.
+    let h = make(&pool, "2026-11-09", "", ["weekly", "", "", "135", "", ""])
+        .await
+        .unwrap();
+    assert_eq!(stored_weekdays(&pool).await, s("135"));
+    for (shown, want) in [
+        ("2026-11-09", "2026-11-11"),
+        ("2026-11-11", "2026-11-13"),
+        ("2026-11-13", "2026-11-16"),
+    ] {
+        check(&pool, &h, shown, NOW).await;
+        assert_eq!(state(&pool, &h).await.0, s(want));
+    }
+    for (days, want) in [("12345", "2026-11-16"), ("1234567", "2026-11-14")] {
+        let fields = rf(["weekly", "", "", days, "", ""]);
+        let d = update_dates(&pool, &h, "2026-11-13", "", &fields, "")
+            .await
+            .unwrap();
+        assert_eq!(d.recurrence.unwrap().weekday.as_deref(), Some(days));
+        assert_eq!(stored_weekdays(&pool).await, s(days));
+        check(&pool, &h, "2026-11-13", NOW).await;
+        assert_eq!(state(&pool, &h).await.0, s(want), "{days}");
+    }
+}
+
+/// TK001-A11: hostile weekday lists are refused on create and on update and write
+/// nothing.
+#[sqlx::test]
+async fn hostile_weekdays_write_nothing(pool: PgPool) {
+    let huge: &'static str = "1".repeat(1_000_000).leak();
+    let hostile = [
+        "",
+        "0",
+        "8",
+        "31",
+        "11",
+        "1,3",
+        "1 3",
+        "-1",
+        "01",
+        "12345678",
+        "\u{661}",
+        "1\u{663}",
+        "1\x003",
+        "1' OR '1'='1",
+        huge,
+    ];
+    for days in hostile {
+        let fields = ["weekly", "", "", days, "", ""];
+        assert_eq!(
+            code(make(&pool, "2026-12-01", "", fields).await),
+            "recur_invalid",
+            "{days:.20}"
+        );
+    }
+    assert_eq!((count(&pool).await, rule_rows(&pool).await), (0, 0));
+
+    let h = make(&pool, "2026-11-11", "", ["weekly", "", "", "135", "", ""])
+        .await
+        .unwrap();
+    let before = state(&pool, &h).await;
+    for days in hostile {
+        let fields = rf(["weekly", "", "", days, "", ""]);
+        assert_eq!(
+            code(update_dates(&pool, &h, "2026-12-01", "", &fields, "").await),
+            "recur_invalid",
+            "{days:.20}"
+        );
+    }
+    assert_eq!(state(&pool, &h).await, before);
+    assert_eq!(stored_weekdays(&pool).await, s("135"));
+}
+
+/// TK001-A11: the database refuses weekdays that the code cannot read.
+#[sqlx::test]
+async fn the_database_checks_weekdays(pool: PgPool) {
+    make(&pool, "2026-11-09", "", WEEKLY_MON).await.unwrap();
+    let write = async |days: Option<&str>| {
+        sqlx::query("UPDATE task_recurrence SET weekday = $1")
+            .bind(days)
+            .execute(&pool)
+            .await
+    };
+    for good in ["7", "17", "135", "1234567"] {
+        write(Some(good)).await.unwrap();
+    }
+    for bad in [
+        None,
+        Some(""),
+        Some("0"),
+        Some("8"),
+        Some("31"),
+        Some("11"),
+        Some("1,3"),
+        Some("1 3"),
+        Some(" 1"),
+        Some("1\n"),
+        Some("1\n2"),
+    ] {
+        let error = write(bad).await.expect_err(&format!("{bad:?} stored"));
+        let error = error.into_database_error().expect("database error");
+        assert_eq!(
+            error.constraint(),
+            Some("task_recurrence_kind_parameters"),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(stored_weekdays(&pool).await, s("1234567"));
+    // Another kind has no weekdays.
+    let other = sqlx::query("UPDATE task_recurrence SET kind = 'monthly_first'")
+        .execute(&pool)
+        .await;
+    assert!(other.is_err());
+}
+
+/// TK001: the weekdays migration keeps existing rules: a single weekday 3 becomes
+/// `3`, and a rule without a weekday stays without one.
+#[sqlx::test(migrations = false)]
+async fn the_weekdays_migration_keeps_existing_rules(pool: PgPool) {
+    let migrator = sqlx::migrate!("./migrations");
+    migrator.run_to(20261101000900, &pool).await.unwrap();
+    for (title, kind, weekday) in [
+        ("w", "weekly", Some(3)),
+        ("m", "monthly_first", None::<i32>),
+    ] {
+        sqlx::query(
+            "WITH t AS (INSERT INTO tasks (title, due_date) VALUES ($1, '2026-11-11') RETURNING id)
+             INSERT INTO task_recurrence (task_id, kind, weekday, anchor)
+             SELECT id, $2, $3, '2026-11-11' FROM t",
+        )
+        .bind(title)
+        .bind(kind)
+        .bind(weekday)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    migrator.run(&pool).await.unwrap();
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT kind, weekday FROM task_recurrence ORDER BY task_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        rows,
+        [("weekly".into(), s("3")), ("monthly_first".into(), None)]
+    );
+    // The app reads the migrated rule: the next Wednesday.
+    let h: String = sqlx::query_scalar("SELECT public_id::text FROM tasks WHERE title = 'w'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    check(&pool, &h, "2026-11-11", NOW).await;
+    assert_eq!(state(&pool, &h).await.0, s("2026-11-18"));
 }

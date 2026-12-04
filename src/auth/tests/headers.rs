@@ -5,8 +5,8 @@
 //! `security_headers::layer` or the `/healthz` router that `main.rs` adds, so
 //! [`full_app`] mirrors those two lines of `main.rs` here (test code only).
 
-use axum::{Router, http::StatusCode, middleware::from_fn};
-use leptos::server_fn::ServerFn;
+use axum::{Router, http::StatusCode, middleware::from_fn, routing::get};
+use leptos::{config::LeptosOptions, server_fn::ServerFn};
 use sqlx::PgPool;
 
 use super::harness::*;
@@ -440,4 +440,64 @@ fn ui_sources_have_no_inline_style() {
         "inline style in sources:\n{}",
         hits.join("\n")
     );
+}
+
+/// Regression: without `Cache-Control` browsers kept the old WebAssembly after an
+/// upgrade. A response without the header gets `no-cache`, an existing one is kept.
+#[tokio::test]
+async fn cache_control_defaults_to_no_cache() {
+    let router = Router::new()
+        .route("/plain", get(|| async { "x" }))
+        .route(
+            "/private",
+            get(|| async { ([("cache-control", "private, no-store")], "x") }),
+        )
+        .layer(from_fn(layer));
+    for (path, want) in [("/plain", "no-cache"), ("/private", "private, no-store")] {
+        let reply = send(&router, Call::get(path)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{path}");
+        assert_eq!(one(&reply, "cache-control"), want, "{path}");
+    }
+}
+
+/// The scripts and WebAssembly, routed as in `main.rs`, are revalidated: 304 while the
+/// browser's copy is current, the new file once it is older.
+#[tokio::test]
+async fn site_package_answers_304_to_a_current_copy() {
+    // A directory of its own: `target/site` may be missing or being rebuilt.
+    let root = std::env::temp_dir().join(format!("bocka-site-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("pkg")).unwrap();
+    std::fs::write(root.join("pkg/bocka.js"), "script").unwrap();
+    let options = LeptosOptions::builder()
+        .output_name("bocka")
+        .site_root(root.to_str().unwrap())
+        .build();
+    let router = Router::new()
+        .route_service(
+            &leptos_axum::site_pkg_dir_service_route_path(&options),
+            leptos_axum::site_pkg_dir_service(&options),
+        )
+        .layer(from_fn(layer));
+    let since = |date: &str| {
+        let mut call = Call::get("/pkg/bocka.js");
+        call.extra.push(("if-modified-since", date.to_owned()));
+        call
+    };
+    let first = send(&router, Call::get("/pkg/bocka.js")).await;
+    let modified = first.headers.get("last-modified").cloned();
+    let modified = modified.as_ref().map_or("", |v| v.to_str().unwrap());
+    let current = send(&router, since(modified)).await;
+    let outdated = send(&router, since("Sat, 01 Jan 2000 00:00:00 GMT")).await;
+    std::fs::remove_dir_all(&root).unwrap();
+
+    assert_ne!(modified, "", "no Last-Modified");
+    for (label, reply, status, body) in [
+        ("first", &first, StatusCode::OK, "script"),
+        ("current", &current, StatusCode::NOT_MODIFIED, ""),
+        ("outdated", &outdated, StatusCode::OK, "script"),
+    ] {
+        assert_eq!(reply.status, status, "{label}");
+        assert_eq!(reply.body, body, "{label}");
+        assert_eq!(one(reply, "cache-control"), "no-cache", "{label}");
+    }
 }

@@ -10,7 +10,7 @@ use leptos::prelude::*;
 use super::reminders::enable_push;
 
 use crate::tasks::{
-    recurrence::{RecurText, next_due, parse_fields, weekday_name},
+    recurrence::{RecurText, Weekdays, next_due, parse_fields, weekday_name},
     validation::parse_date,
 };
 
@@ -101,16 +101,19 @@ fn month_of(value: &str, today: &str) -> (i32, u32) {
 
 /// The kinds of repeat in the order of the Repeat list: the kind name and its
 /// label ("Does not repeat" is the empty kind).
-const REPEAT_KINDS: [(&str, &str); 8] = [
+const REPEAT_KINDS: [(&str, &str); 6] = [
     ("", "Does not repeat"),
     ("weekly", "Weekly"),
-    ("monthly_day", "Monthly on a day"),
-    ("monthly_first", "Monthly on the first day"),
-    ("monthly_last", "Monthly on the last day"),
+    ("monthly_day", "Monthly"),
     ("yearly", "Yearly"),
     ("interval", "Every N days, weeks or months"),
     ("after_done", "N days, weeks or months after completion"),
 ];
+
+/// The day of a monthly rule on the first day of the month.
+const FIRST_DAY: &str = "1";
+/// The day of a monthly rule on the last day: shorter months use their last day.
+const LAST_DAY: &str = "31";
 
 /// The state of a Repeat section: the six request fields of a rule (see
 /// `design/recurrence.md`), one signal each. Only the fields the chosen kind uses
@@ -124,7 +127,7 @@ pub struct RepeatState {
     n: RwSignal<String>,
     /// `day`, `week` or `month`.
     unit: RwSignal<String>,
-    /// Weekday 1 to 7.
+    /// The [`Weekdays`] as text.
     weekday: RwSignal<String>,
     /// Month 1 to 12.
     month: RwSignal<String>,
@@ -176,28 +179,102 @@ impl RepeatState {
         }
     }
 
-    /// Replaces all fields.
+    /// Replaces all fields. The stored kinds `monthly_first` and `monthly_last` are
+    /// shown as the same rule on a day: "Monthly" on day 1 or 31.
     pub fn set(&self, text: &RecurText) {
-        self.kind.set(text.recur.clone());
+        let (kind, day) = match text.recur.as_str() {
+            "monthly_first" => ("monthly_day", FIRST_DAY),
+            "monthly_last" => ("monthly_day", LAST_DAY),
+            kind => (kind, text.day.as_str()),
+        };
+        self.kind.set(kind.to_owned());
         self.n.set(text.n.clone());
         self.unit.set(text.unit.clone());
         self.weekday.set(text.weekday.clone());
         self.month.set(text.month.clone());
-        self.day.set(text.day.clone());
+        self.day.set(day.to_owned());
     }
 }
 
-/// A list of options with `selected` marking the one equal to `current`.
+/// A list of options with `selected` marking the one equal to `current`. It is set
+/// as a property: browsers ignore the attribute once the user has made a choice, so
+/// a reset form would keep showing the old one.
 fn options(choices: Vec<(String, String)>, current: RwSignal<String>) -> impl IntoView {
     choices
         .into_iter()
         .map(|(value, label)| {
             let mine = value.clone();
             view! {
-                <option value=value selected=move || current.get() == mine>{label}</option>
+                <option value=value prop:selected=move || current.get() == mine>{label}</option>
             }
         })
         .collect_view()
+}
+
+/// The weekdays of a weekly rule as a row of toggle buttons, Monday first
+/// (`design/TK001-create-task.md`). The last chosen day stays on.
+#[component]
+fn WeekdayRow(weekday: RwSignal<String>, on_change: Callback<()>) -> impl IntoView {
+    let chosen = move || Weekdays::parse(&weekday.get());
+    let buttons = (1..=7u32)
+        .map(|day| {
+            let name = weekday_name(day);
+            view! {
+                <button type="button" class="repeat-toggle" aria-label=name title=name
+                    aria-pressed=move || chosen().is_some_and(|c| c.contains(day)).to_string()
+                    on:click=move |_| {
+                        let next = Weekdays::parse(&weekday.get_untracked())
+                            .and_then(|c| c.toggled(day));
+                        if let Some(next) = next {
+                            weekday.set(next.to_string());
+                            on_change.run(());
+                        }
+                    }>
+                    {&name[..1]}
+                </button>
+            }
+        })
+        .collect_view();
+    view! { <span class="weekday-row" role="group" aria-label="Weekdays">{buttons}</span> }
+}
+
+/// The parameters of a weekly rule: the weekday row and two buttons that fill it,
+/// "Daily" (all days) and "Workdays" (Monday to Friday).
+#[component]
+fn WeeklyParams(weekday: RwSignal<String>, on_change: Callback<()>) -> impl IntoView {
+    let fill = move |label: &'static str, days: Weekdays| {
+        view! {
+            <button type="button" class="repeat-toggle" on:click=move |_| {
+                weekday.set(days.to_string());
+                on_change.run(());
+            }>{label}</button>
+        }
+    };
+    view! {
+        <WeekdayRow weekday=weekday on_change=on_change/>
+        {fill("Daily", Weekdays::ALL)}
+        {fill("Workdays", Weekdays::WORKDAYS)}
+    }
+}
+
+/// The two buttons of a monthly rule that fill its day, "First day" and "Last day";
+/// the one that applies is shown as on.
+#[component]
+fn MonthDayButtons(day: RwSignal<String>, on_change: Callback<()>) -> impl IntoView {
+    let fill = move |label: &'static str, value: &'static str| {
+        view! {
+            <button type="button" class="repeat-toggle"
+                aria-pressed=move || (day.get() == value).to_string()
+                on:click=move |_| {
+                    day.set(value.to_owned());
+                    on_change.run(());
+                }>{label}</button>
+        }
+    };
+    view! {
+        {fill("First day", FIRST_DAY)}
+        {fill("Last day", LAST_DAY)}
+    }
 }
 
 /// The Repeat section under a due date field (always visible): the kind list and
@@ -215,7 +292,8 @@ fn RepeatSection(
     let kind_id = format!("{id}_kind");
     let on_kind = move |ev| {
         let kind = event_target_value(&ev);
-        state.set(&RecurText::defaults(&kind, &due.get_untracked()));
+        let defaults = RecurText::defaults(&kind, &due.get_untracked());
+        state.set(&defaults);
         on_change.run(());
     };
     let set_field = move |field: RwSignal<String>| {
@@ -227,9 +305,6 @@ fn RepeatSection(
     let kind_choices: Vec<(String, String)> = REPEAT_KINDS
         .iter()
         .map(|(value, label)| ((*value).to_owned(), (*label).to_owned()))
-        .collect();
-    let weekday_choices: Vec<(String, String)> = (1..=7u32)
-        .map(|d| (d.to_string(), weekday_name(d).to_owned()))
         .collect();
     let month_choices: Vec<(String, String)> = (1..=12usize)
         .map(|m| (m.to_string(), MONTHS[m - 1].to_owned()))
@@ -248,13 +323,14 @@ fn RepeatSection(
     let params = move || {
         let kind = state.kind.get();
         match kind.as_str() {
-            "weekly" => view! {
-                <select aria-label="Weekday" on:change=set_field(state.weekday)>
-                    {options(weekday_choices.clone(), state.weekday)}
-                </select>
+            "weekly" => {
+                view! { <WeeklyParams weekday=state.weekday on_change=on_change/> }.into_any()
+            }
+            "monthly_day" => view! {
+                {number(state.day, "Day of the month", "31")}
+                <MonthDayButtons day=state.day on_change=on_change/>
             }
             .into_any(),
-            "monthly_day" => number(state.day, "Day of the month", "31").into_any(),
             "yearly" => view! {
                 <select aria-label="Month" on:change=set_field(state.month)>
                     {options(month_choices.clone(), state.month)}
@@ -291,7 +367,8 @@ fn RepeatSection(
         // in the two-column grids of the create form and the detail dialog.
         <label for=kind_id.clone() class="repeat-label">"Repeat"</label>
         <div class="repeat-section">
-            <select id=kind_id on:change=on_kind>
+            // No autocomplete: a reload must not bring back an old choice.
+            <select id=kind_id autocomplete="off" on:change=on_kind>
                 {options(kind_choices, state.kind)}
             </select>
             <span class="repeat-params">{params}</span>
@@ -348,7 +425,7 @@ fn RemindSection(
         .map(|h| {
             let value = format!("{h:02}");
             let mine = value.clone();
-            view! { <option value=value selected=move || part(0..2) == mine>{mine.clone()}</option> }
+            view! { <option value=value prop:selected=move || part(0..2) == mine>{mine.clone()}</option> }
         })
         .collect_view();
     // Built on each render: views are not `Clone` in every build configuration
@@ -358,7 +435,7 @@ fn RemindSection(
             .map(|m| {
                 let value = format!("{:02}", m * 5);
                 let mine = value.clone();
-                view! { <option value=value selected=move || part(3..5) == mine>{mine.clone()}</option> }
+                view! { <option value=value prop:selected=move || part(3..5) == mine>{mine.clone()}</option> }
             })
             .collect_view()
     };
@@ -375,10 +452,10 @@ fn RemindSection(
     view! {
         <label for=hour_id.clone() class="repeat-label">"Remind me"</label>
         <div class="repeat-section remind-section">
-            <select id=hour_id aria-label="Reminder hour"
+            <select id=hour_id aria-label="Reminder hour" autocomplete="off"
                 disabled=move || due.get().is_empty() && remind.get().is_empty()
                 on:change=on_hour>
-                <option value="" selected=move || remind.get().is_empty()>"No reminder"</option>
+                <option value="" prop:selected=move || remind.get().is_empty()>"No reminder"</option>
                 {hours}
             </select>
             {move || (!remind.get().is_empty()).then(|| view! {

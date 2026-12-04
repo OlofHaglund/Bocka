@@ -12,7 +12,7 @@ use crate::tasks::{
     custom_views::{NewView, ViewError, ViewForm, parse_window, validate_view},
     error::TaskError,
     events::{EventForm, NewEvent, validate_event},
-    recurrence::{RecurFields, RecurText, Rule, parse_recurrence},
+    recurrence::{RecurFields, RecurText, Rule, Weekdays, parse_recurrence},
     service::{MAX_ACTIVE_TASKS, MAX_TOTAL_TASKS},
     tag_store::MAX_TAGS,
     tags::{TAGS_PER_TASK, TagError, name_key, validate_tag_name},
@@ -330,12 +330,23 @@ fn check_recurrence(
         return Err(values());
     }
     let text = |n: Option<i64>| n.map(|n| n.to_string()).unwrap_or_default();
-    let (n, weekday, month, day) = (
-        text(rule.n),
-        text(rule.weekday),
-        text(rule.month),
-        text(rule.day),
-    );
+    let (n, month, day) = (text(rule.n), text(rule.month), text(rule.day));
+    // `weekdays` (optional) is the whole list, and `weekday` its first day.
+    let weekdays = if rule.weekdays.is_empty() {
+        rule.weekday.as_slice()
+    } else {
+        &rule.weekdays
+    };
+    if weekdays.first().copied() != rule.weekday {
+        return Err(values());
+    }
+    let weekday = if weekdays.is_empty() {
+        String::new()
+    } else {
+        let days = weekdays.iter().map(|d| u32::try_from(*d).unwrap_or(0));
+        // "0" is no weekday: the parser below refuses the rule.
+        Weekdays::from_days(days).map_or_else(|| "0".to_owned(), |set| set.to_string())
+    };
     let fields = RecurFields {
         recur: kind,
         n: &n,

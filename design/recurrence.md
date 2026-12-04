@@ -2,7 +2,7 @@
 
 How a task repeats (TK001). Applies to creating (TK001), editing (TK004),
 checking (TK003), listing (TK002, VL001) and pausing by events (EV001).
-Assumptions and gaps: AS-48, AS-50, GAP-69, GAP-70 in [known-gaps.md](../known-gaps.md).
+Assumptions and gaps: AS-48, AS-50, AS-63, GAP-69 in [known-gaps.md](../known-gaps.md).
 
 ## Rules
 
@@ -11,7 +11,7 @@ occurrence); without one it is `recur_needs_due`.
 
 | Kind | Parameters | Occurrences |
 |---|---|---|
-| `weekly` | weekday (Monday to Sunday) | every week on that weekday |
+| `weekly` | one or more weekdays (Monday to Sunday) | every week on each of those weekdays; all seven is a daily rule, Monday to Friday a workday rule |
 | `monthly_day` | day 1–31 | that day every month; a day past the month's end means its last day (31 → 30 April, 28/29 February) |
 | `monthly_first` | — | the 1st of every month |
 | `monthly_last` | — | the last day of every month |
@@ -58,11 +58,20 @@ that completed row restores the previous due and start dates and clears
 
 - Create form (TK001) and detail view (TK004): directly under the due date
   field (always visible, not inside the calendar, which closes when a day is
-  picked) is a **Repeat** section: "Does not repeat" (default), "Weekly on
-  <weekday>", "Monthly on day <n>", "Monthly on the first day", "Monthly on
-  the last day", "Yearly on <date>", "Every <N> <days/weeks/months>", "<N>
+  picked) is a **Repeat** section: "Does not repeat" (default), "Weekly",
+  "Monthly", "Yearly on <date>", "Every <N> <days/weeks/months>", "<N>
   <days/weeks/months> after completion". The parameters default from the
   chosen due date.
+- "Weekly" shows a row of toggle buttons, M T W T F S S; at least one day stays
+  on. Under it the buttons "Daily" and "Workdays" fill the row with all seven
+  days or with Monday to Friday.
+- "Monthly" shows the day of the month and the buttons "First day" and "Last day",
+  which set it to 1 or 31 (31 means the last day of every month). The kinds
+  `monthly_first` and `monthly_last` stay valid (existing tasks, backups) and are
+  shown as "Monthly" on day 1 or 31.
+- After a task is created the Repeat and Remind me lists go back to "Does not
+  repeat" and "No reminder", also after a reload: what they show is always what
+  is sent.
 - The rule is sent with the dates: `create_task` and `update_task_dates` take
   the fields `recur` (kind or empty), `recur_n`, `recur_unit`, `recur_weekday`,
   `recur_month`, `recur_day`. Empty `recur` removes the rule. Changing the
@@ -74,14 +83,16 @@ that completed row restores the previous due and start dates and clears
 
 Strict, like dates (task-model.md): `recur` is one of the kind names or empty;
 numbers are ASCII digits only, in their ranges; `recur_unit` is `day`, `week`
-or `month`; parameters that the kind doesn't use must be empty; anything else
+or `month`; `recur_weekday` is the digits of the weekdays in ascending order
+without separators (1 Monday to 7 Sunday: `135` is Monday, Wednesday and Friday),
+at least one and none twice; parameters that the kind doesn't use must be empty; anything else
 is `recur_invalid`. Nothing is written on an error. Database `CHECK`s repeat
 the ranges and the per-kind parameter rules.
 
 ## Storage
 
 `task_recurrence(task_id bigint primary key references tasks(id) on delete
-cascade, kind text not null, n int, unit text, weekday int, month int, day
+cascade, kind text not null, n int, unit text, weekday text, month int, day
 int, anchor date not null, prev_due_date date, prev_start_date date)` with
 `CHECK`s per kind, and `tasks.last_completed_at timestamptz` (null for
 non-recurring tasks). Occurrence arithmetic is pure Rust (`chrono`) in a
@@ -91,6 +102,6 @@ show the next date; the server never trusts a date computed by the browser.
 ## Display
 
 A row of a recurring task shows a repeat icon next to its due date, inside an
-element whose text is a short description ("Every Monday", "Monthly, last
-day", "3 days after completion"); the description is built from the stored
+element whose text is a short description ("Every Monday and Friday", "Every
+workday", "Every day", "Monthly, last day", "3 days after completion"); the description is built from the stored
 rule (no user text).
