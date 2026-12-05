@@ -1,4 +1,4 @@
-//! The export (APP001): reads the tags, tasks, views and events with an explicit
+//! The export (APP001): reads the tags, tasks, views, events and templates with an explicit
 //! list of columns and builds the version 1 file. No secret table (password hash,
 //! sessions, login attempts, push subscriptions, VAPID keys) and no internal
 //! database id is read: records are named by their public UUIDs.
@@ -51,6 +51,8 @@ pub async fn export(pool: &PgPool, zone: &str) -> Result<Exported, sqlx::Error> 
         tasks: read_tasks(&mut tx, None).await?,
         views: read_views(&mut tx).await?,
         events: read_events(&mut tx).await?,
+        task_templates: read_task_templates(&mut tx).await?,
+        event_templates: read_event_templates(&mut tx).await?,
     };
     tx.commit().await?;
     let tasks = backup.tasks.len();
@@ -308,6 +310,141 @@ async fn read_events(conn: &mut PgConnection) -> Result<Vec<v1::Event>, sqlx::Er
             end_date: Some(end),
             tags: tags.remove(&id).unwrap_or_default(),
             pauses: pauses.remove(&id).unwrap_or_default(),
+            created_at: Some(with_zone(&created)),
+        })
+        .collect())
+}
+
+/// One task template row: internal id, then the columns in file order and the
+/// rule columns (kind, n, unit, weekday, month, day).
+type TaskTemplateRow = (
+    String,
+    String,
+    Option<String>,
+    Option<i32>,
+    Option<i32>,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<i32>,
+    Option<String>,
+    Option<String>,
+    Option<i32>,
+    Option<i32>,
+);
+
+/// All task templates with their rules, oldest first (TK008).
+async fn read_task_templates(
+    conn: &mut PgConnection,
+) -> Result<Vec<v1::TaskTemplate>, sqlx::Error> {
+    let rows: Vec<TaskTemplateRow> = sqlx::query_as(concat!(
+        "SELECT t.public_id::text, t.text, t.description, t.due_offset, t.start_offset,
+                to_char(t.remind_at, 'HH24:MI'), ",
+        "to_json(t.created_at AT TIME ZONE 'UTC') #>> '{}'",
+        ", r.kind, r.n, r.unit, r.weekday, r.month, r.day
+           FROM task_templates t LEFT JOIN task_template_recurrence r ON r.template_id = t.id
+          ORDER BY t.created_at, t.public_id"
+    ))
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                id,
+                text,
+                description,
+                due,
+                start,
+                remind,
+                created,
+                kind,
+                n,
+                unit,
+                weekday,
+                month,
+                day,
+            )| {
+                let number = |v: Option<i32>| v.map(i64::from);
+                let recurrence = kind.map(|kind| v1::TemplateRecurrence {
+                    kind: Some(kind),
+                    n: number(n),
+                    unit,
+                    weekdays: weekday
+                        .and_then(|text| Weekdays::parse(&text))
+                        .map(|set| set.days().map(i64::from).collect())
+                        .unwrap_or_default(),
+                    month: number(month),
+                    day: number(day),
+                });
+                v1::TaskTemplate {
+                    id: Some(id),
+                    text: Some(text),
+                    description,
+                    due_offset: number(due),
+                    start_offset: number(start),
+                    remind_at: remind,
+                    recurrence,
+                    created_at: Some(with_zone(&created)),
+                }
+            },
+        )
+        .collect())
+}
+
+/// All event templates with their tags, the pauses of active recurring tasks and
+/// the task lines, oldest first (EV002).
+async fn read_event_templates(
+    conn: &mut PgConnection,
+) -> Result<Vec<v1::EventTemplate>, sqlx::Error> {
+    let rows: Vec<(i64, String, String, i32, String)> = sqlx::query_as(concat!(
+        "SELECT id, public_id::text, name, length_days, ",
+        "to_json(created_at AT TIME ZONE 'UTC') #>> '{}'",
+        " FROM event_templates ORDER BY created_at, public_id"
+    ))
+    .fetch_all(&mut *conn)
+    .await?;
+    let tag_links: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT tt.template_id, g.public_id::text
+           FROM event_template_tags tt JOIN tags g ON g.id = tt.tag_id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    // Only pauses that still apply (an active recurring task), so the file passes
+    // the restore check; a stale pause has no effect when the template is used.
+    let pause_links: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT p.template_id, t.public_id::text
+           FROM event_template_pauses p
+           JOIN tasks t ON t.id = p.task_id
+           JOIN task_recurrence r ON r.task_id = t.id
+          WHERE r.active AND t.completed_at IS NULL",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let line_rows: Vec<(i64, String, Option<i32>)> = sqlx::query_as(
+        "SELECT template_id, text, days_before FROM event_template_tasks
+          ORDER BY template_id, position",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut tags = group(tag_links);
+    let mut pauses = group(pause_links);
+    let mut lines: HashMap<i64, Vec<v1::TemplateTask>> = HashMap::new();
+    for (owner, text, days) in line_rows {
+        lines.entry(owner).or_default().push(v1::TemplateTask {
+            text: Some(text),
+            days_before: days.map(i64::from),
+        });
+    }
+    Ok(rows
+        .into_iter()
+        .map(|(id, public_id, name, length, created)| v1::EventTemplate {
+            id: Some(public_id),
+            name: Some(name),
+            length_days: Some(i64::from(length)),
+            tags: tags.remove(&id).unwrap_or_default(),
+            pauses: pauses.remove(&id).unwrap_or_default(),
+            tasks: lines.remove(&id).unwrap_or_default(),
             created_at: Some(with_zone(&created)),
         })
         .collect())

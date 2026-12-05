@@ -1,15 +1,17 @@
 //! Tasks, tags, views and events (user stories TK001 create task, TK002 list tasks, TK003
 //! check tasks, TK004 edit tasks, TK005 description, TA001 add tags, TA002 click
-//! tags, VL001 views, VL002 create view, EV001 create event, TK007 delete tasks, VL003 delete view).
+//! tags, VL001 views, VL002 create view, EV001 create event, TK007 delete tasks, VL003 delete view,
+//! TK008 task templates, EV002 event templates).
 //!
-//! [`api`], [`tag_api`], [`view_api`], [`event_api`] and [`delete_api`] hold the server functions the home page
+//! [`api`], [`tag_api`], [`view_api`], [`event_api`], [`delete_api`] and [`template_api`] hold the server functions the pages
 //! calls and compile for both the server and the browser; [`messages`] maps error
 //! codes to texts, [`views`] is the `View` enum and [`tags`] and [`validation`]
 //! are the pure input rules (also used by the browser), as is [`recurrence`] (rules
 //! of recurring tasks and their next-date arithmetic). The rest is server-only:
 //! custom-view rules, the database use cases (create and check in [`service`],
 //! listing in [`list`], editing in [`edit`], deleting and undo in [`delete`], recurrence rows in [`recur_store`], tags in [`tag_store`], custom views
-//! in [`view_store`], events in [`event_store`] with their rules in [`events`]) and HTTP glue.
+//! in [`view_store`], events in [`event_store`] with their rules in [`events`], templates in
+//! [`template_store`] with their rules in [`templates`]) and HTTP glue.
 
 pub mod api;
 pub mod delete_api;
@@ -18,6 +20,7 @@ pub mod messages;
 pub mod recurrence;
 pub mod tag_api;
 pub mod tags;
+pub mod template_api;
 pub mod validation;
 pub mod view_api;
 pub mod views;
@@ -44,6 +47,10 @@ pub mod recur_store;
 pub mod service;
 #[cfg(feature = "ssr")]
 pub mod tag_store;
+#[cfg(feature = "ssr")]
+pub mod template_store;
+#[cfg(feature = "ssr")]
+pub mod templates;
 #[cfg(feature = "ssr")]
 pub mod timezone;
 #[cfg(feature = "ssr")]

@@ -93,7 +93,7 @@ After=bocka-postgres.service
 [Container]
 ContainerName=bocka-app
 Pod=bocka.pod
-Image=docker.io/j0ffe/bocka:main
+Image=docker.io/j0ffe/bocka:latest
 EnvironmentFile=%h/.config/bocka/bocka.env
 User=10001
 ReadOnly=true
@@ -140,8 +140,6 @@ podman auto-update
 ```
 
 Add `--dry-run` to only check whether there are new images.
-
-The `main` tag is the development build, updated on every change to the main branch.
 
 Verify that Bocka is running on http://localhost:3000
 ```bash

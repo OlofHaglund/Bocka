@@ -14,11 +14,12 @@ use leptos_router::hooks::use_query_map;
 
 use super::{
     UsernameField, browser, clear_on_error,
-    context_menu::{ContextMenu, MenuState},
+    context_menu::{ContextMenu, MenuState, MenuTarget},
     deleting::{ConfirmDeleteView, Deleting},
     event_dialog::EventDialog,
-    left_pane::LeftPane,
+    left_pane::{LeftPane, MenuButton, PANE_ID},
     notifications::NotificationsSection,
+    template_menu::{TemplateSavedBanner, TemplateSaving},
     view_dialog::ViewDialog,
 };
 use crate::{
@@ -205,26 +206,32 @@ fn LogoutSection() -> impl IntoView {
     }
 }
 
-/// `/settings`: the left pane next to the six sections.
+/// `/settings`: the left pane next to the six sections. On mobile the pane is
+/// behind the hamburger, as on the home page (`design/Home-Screen.md` "Mobile").
 #[component]
 pub fn SettingsPage() -> impl IntoView {
     let refresh = RwSignal::new(0u32);
     let pane = Resource::new(move || refresh.get(), |_| list_tasks("today".to_owned()));
     let menu = MenuState::new();
     let deleting = Deleting::new(refresh);
+    let saving = TemplateSaving::new();
     let view_dialog_open = RwSignal::new(false);
     let event_dialog_open = RwSignal::new(false);
-    let today = Signal::derive(move || {
-        pane.get()
-            .and_then(Result::ok)
-            .map(|list| list.today)
-            .unwrap_or_default()
+    let menu_open = RwSignal::new(false);
+    let js = browser::hydrated();
+    // Today's date for the dialogs, copied from the pane's list in an effect, so
+    // the dialogs (outside the Transition) never read the resource.
+    let today = RwSignal::new(String::new());
+    Effect::new(move |_| {
+        if let Some(Ok(list)) = pane.get() {
+            today.set(list.today);
+        }
     });
     view! {
-        <div class="home-layout">
-            <Transition fallback=|| view! { <nav class="left-pane" aria-label="Views"></nav> }>
+        <div class="home-layout" data-js=move || js.get().then_some("")>
+            <Transition fallback=|| view! { <nav id=PANE_ID class="left-pane" aria-label="Views"></nav> }>
                 {move || pane.get().and_then(Result::ok).map(|list| view! {
-                    <LeftPane current=None views=list.views events=list.events
+                    <LeftPane current=None menu_open=menu_open views=list.views events=list.events
                         tags=list.tags today=list.today
                         on_create_view=Callback::new(move |()| view_dialog_open.set(true))
                         on_create_event=Callback::new(move |()| event_dialog_open.set(true))
@@ -232,6 +239,7 @@ pub fn SettingsPage() -> impl IntoView {
                 })}
             </Transition>
             <div class="task-page settings-page">
+                <div class="pane-bar"><MenuButton menu_open=menu_open/></div>
                 <Notice/>
                 <ErrorNotice/>
                 <h1>"Settings"</h1>
@@ -245,7 +253,13 @@ pub fn SettingsPage() -> impl IntoView {
         </div>
         <ViewDialog open=view_dialog_open today=today/>
         <EventDialog open=event_dialog_open today=today/>
-        <ContextMenu state=menu on_delete=Callback::new(move |target| deleting.request(target))/>
+        <ContextMenu state=menu on_delete=Callback::new(move |target| deleting.request(target))
+            on_template=Callback::new(move |target| {
+                if let MenuTarget::Event { id, .. } = target {
+                    saving.save_event(id);
+                }
+            })/>
         <ConfirmDeleteView deleting=deleting current=Signal::derive(String::new)/>
+        <TemplateSavedBanner state=saving/>
     }
 }

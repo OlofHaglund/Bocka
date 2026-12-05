@@ -25,6 +25,7 @@ mod recurrence_unit;
 mod tag_view;
 mod tags;
 mod tags_unit;
+mod templates;
 mod validation;
 mod views;
 mod views_unit;

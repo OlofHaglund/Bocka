@@ -1,4 +1,4 @@
-//! The restore (APP002): replaces all tasks, tags, views and events with the
+//! The restore (APP002): replaces all tasks, tags, views, events and templates with the
 //! content of a checked backup, in one transaction under the instance lock. Any
 //! database error rolls everything back, so the old data stays intact.
 //!
@@ -12,7 +12,12 @@ use std::collections::HashMap;
 use sqlx::{PgConnection, PgPool};
 
 use super::check::{Checked, CheckedRule, CheckedTask};
-use crate::tasks::{custom_views::NewView, error::TaskError, service::lock_instance};
+use crate::tasks::{
+    custom_views::NewView,
+    error::TaskError,
+    service::lock_instance,
+    template_store::{insert_event_template_links, insert_template_rule},
+};
 
 /// How many records of each kind a restore replaced or inserted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -50,6 +55,7 @@ pub async fn restore(pool: &PgPool, checked: &Checked) -> Result<(Counts, Counts
     let task_ids = insert_tasks(&mut tx, checked, &tag_ids).await?;
     insert_views(&mut tx, checked, &tag_ids).await?;
     insert_events(&mut tx, checked, &tag_ids, &task_ids).await?;
+    insert_templates(&mut tx, checked, &tag_ids, &task_ids).await?;
     mark_passed_reminders(&mut tx).await?;
     tx.commit().await?;
     Ok((before, Counts::of(checked)))
@@ -71,11 +77,13 @@ async fn current_counts(conn: &mut PgConnection) -> Result<Counts, TaskError> {
     })
 }
 
-/// Deletes events, views, tasks, tags and the undo snapshots of deleted tasks. The links, recurrence rows and pauses go
+/// Deletes templates, events, views, tasks, tags and the undo snapshots of deleted tasks. The links, recurrence rows and pauses go
 /// with their owners (`ON DELETE CASCADE`); tags are deleted last because tasks,
-/// views and events refer to them.
+/// views, events and event templates refer to them.
 async fn delete_all(conn: &mut PgConnection) -> Result<(), TaskError> {
     for sql in [
+        "DELETE FROM task_templates",
+        "DELETE FROM event_templates",
         "DELETE FROM events",
         "DELETE FROM views",
         "DELETE FROM tasks",
@@ -281,6 +289,61 @@ async fn insert_events(
         .bind(&tasks)
         .execute(&mut *conn)
         .await?;
+    }
+    Ok(())
+}
+
+/// Inserts the task templates with their rules and the event templates with their
+/// tags, pauses and task lines (TK008, EV002), keeping their ids.
+async fn insert_templates(
+    conn: &mut PgConnection,
+    checked: &Checked,
+    tag_ids: &HashMap<String, i64>,
+    task_ids: &HashMap<String, i64>,
+) -> Result<(), TaskError> {
+    for item in &checked.task_templates {
+        let template = &item.template;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO task_templates (public_id, text, description, due_offset, start_offset,
+                                         remind_at, created_at, updated_at)
+             VALUES ($1::text::uuid, $2, $3, $4, $5, $6::text::time,
+                     COALESCE($7::text::timestamptz, clock_timestamp()),
+                     COALESCE($7::text::timestamptz, clock_timestamp()))
+             RETURNING id",
+        )
+        .bind(&item.id)
+        .bind(&template.text)
+        .bind(&template.description)
+        .bind(template.due)
+        .bind(template.start)
+        .bind(template.remind.map(|r| r.to_string()))
+        .bind(&item.created_at)
+        .fetch_one(&mut *conn)
+        .await?;
+        if let Some(rule) = template.rule {
+            insert_template_rule(conn, id, rule).await?;
+        }
+    }
+    for item in &checked.event_templates {
+        let template = &item.template;
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO event_templates (public_id, name, name_key, length_days, created_at,
+                                          updated_at)
+             VALUES ($1::text::uuid, $2, $3, $4,
+                     COALESCE($5::text::timestamptz, clock_timestamp()),
+                     COALESCE($5::text::timestamptz, clock_timestamp()))
+             RETURNING id",
+        )
+        .bind(&item.id)
+        .bind(&template.name)
+        .bind(&template.name_key)
+        .bind(template.length)
+        .bind(&item.created_at)
+        .fetch_one(&mut *conn)
+        .await?;
+        let tags: Vec<i64> = template.tags.iter().map(|t| tag_ids[t]).collect();
+        let pauses: Vec<i64> = template.pauses.iter().map(|t| task_ids[t]).collect();
+        insert_event_template_links(conn, id, &tags, &pauses, &template.tasks).await?;
     }
     Ok(())
 }

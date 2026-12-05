@@ -16,10 +16,10 @@ use super::{
     custom_views::parse_tag_handles,
     error::TaskError,
     recur_store,
-    recurrence::{Pause, RecurFields, next_due, parse_recurrence, shifted_start},
+    recurrence::{Pause, RecurFields, Rule, next_due, parse_recurrence, shifted_start},
     tag_store,
     tags::parse_title,
-    validation::{CalDate, parse_date, parse_handle, validate_dates, validate_remind},
+    validation::{CalDate, RemindAt, parse_date, parse_handle, validate_dates, validate_remind},
 };
 
 /// Most active (unchecked) tasks the instance can have.
@@ -60,6 +60,40 @@ pub struct NewTask<'a> {
 /// [`TaskError::Date`], [`TaskError::Recur`], [`TaskError::TotalReached`], [`TaskError::LimitReached`],
 /// [`TaskError::RateLimited`], [`TaskError::Internal`]. Only input lengths are logged.
 pub async fn create(pool: &PgPool, new: &NewTask<'_>, now: Option<i64>) -> Result<i64, TaskError> {
+    let valid = validate_new(new)?;
+    let mut tx = pool.begin().await?;
+    lock_instance(&mut tx).await?;
+    let id = insert_valid(&mut tx, &valid, true, now).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// A task that passed [`validate_new`]: what [`insert_valid`] stores.
+#[derive(Debug, Clone)]
+pub(super) struct ValidTask {
+    /// The title without its tags.
+    pub title: String,
+    /// The tag names found in the title.
+    pub tag_names: Vec<String>,
+    /// The tag handles sent with the form.
+    pub handles: Vec<String>,
+    /// The due date.
+    pub due: Option<CalDate>,
+    /// The start date.
+    pub start: Option<CalDate>,
+    /// The repeat rule (only with a due date).
+    pub rule: Option<Rule>,
+    /// The reminder time (only with a due date).
+    pub remind: Option<RemindAt>,
+    /// The normalised description; `None` for none. The create form has no
+    /// description; a task template (TK008) may have one.
+    pub description: Option<String>,
+}
+
+/// The validation of [`create`], without the database: title and its tags, dates,
+/// repeat rule, reminder and tag handles, in that order. Rejections are logged with
+/// their code and input lengths only.
+pub(super) fn validate_new(new: &NewTask<'_>) -> Result<ValidTask, TaskError> {
     let (raw_title, raw_due, raw_start) = (new.title, new.due, new.start);
     let parsed = parse_title(raw_title)
         .map_err(TaskError::from)
@@ -70,7 +104,6 @@ pub async fn create(pool: &PgPool, new: &NewTask<'_>, now: Option<i64>) -> Resul
                 raw_title.chars().count()
             );
         })?;
-    let title = parsed.title;
     let (due, start) = validate_dates(raw_due, raw_start).inspect_err(|e| {
         leptos::logging::warn!(
             "task rejected: code={} lengths={}/{}",
@@ -86,8 +119,30 @@ pub async fn create(pool: &PgPool, new: &NewTask<'_>, now: Option<i64>) -> Resul
         leptos::logging::warn!("task rejected: code={}", TaskError::Remind(*e).code());
     })?;
     let handles = parse_tag_handles(new.tags)?;
-    let mut tx = pool.begin().await?;
-    lock_instance(&mut tx).await?;
+    Ok(ValidTask {
+        title: parsed.title,
+        tag_names: parsed.tags,
+        handles,
+        due,
+        start,
+        rule,
+        remind,
+        description: None,
+    })
+}
+
+/// Stores a validated task inside the caller's transaction, which already holds
+/// the instance lock: total limit, active limit, the rate limit when `check_rate`
+/// (the tasks an event template creates skip it, EV002), insert (`created_at` is
+/// `now`), the rule anchored at the due date, the tag links (`tag_gone`,
+/// `tag_count`, `tag_limit`, `tag_rate`). Returns the internal id. On error the
+/// caller rolls back, so nothing is written.
+pub(super) async fn insert_valid(
+    tx: &mut Transaction<'_, Postgres>,
+    valid: &ValidTask,
+    check_rate: bool,
+    now: Option<i64>,
+) -> Result<i64, TaskError> {
     let (total, active, recent): (i64, i64, i64) = sqlx::query_as(
         "SELECT count(*), count(*) FILTER (WHERE completed_at IS NULL),
                 count(*) FILTER (WHERE created_at >
@@ -97,7 +152,7 @@ pub async fn create(pool: &PgPool, new: &NewTask<'_>, now: Option<i64>) -> Resul
     )
     .bind(RATE_WINDOW_SECS as f64)
     .bind(now)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut **tx)
     .await?;
     if total >= MAX_TOTAL_TASKS {
         leptos::logging::warn!("task total limit reached");
@@ -107,20 +162,20 @@ pub async fn create(pool: &PgPool, new: &NewTask<'_>, now: Option<i64>) -> Resul
         leptos::logging::warn!("task limit reached");
         return Err(TaskError::LimitReached);
     }
-    if recent >= MAX_CREATES_PER_WINDOW {
+    if check_rate && recent >= MAX_CREATES_PER_WINDOW {
         leptos::logging::warn!("task rate limit hit");
         return Err(TaskError::RateLimited);
     }
-    let [due_y, due_m, due_d] = date_parts(due);
-    let [start_y, start_m, start_d] = date_parts(start);
+    let [due_y, due_m, due_d] = date_parts(valid.due);
+    let [start_y, start_m, start_d] = date_parts(valid.start);
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO tasks (title, created_at, due_date, start_date, remind_at)
+        "INSERT INTO tasks (title, created_at, due_date, start_date, remind_at, description)
          VALUES ($1, COALESCE(to_timestamp($2::bigint::float8), clock_timestamp()),
                  make_date($3::int, $4::int, $5::int), make_date($6::int, $7::int, $8::int),
-                 $9::text::time)
+                 $9::text::time, $10)
          RETURNING id",
     )
-    .bind(&title)
+    .bind(&valid.title)
     .bind(now)
     .bind(due_y)
     .bind(due_m)
@@ -128,19 +183,19 @@ pub async fn create(pool: &PgPool, new: &NewTask<'_>, now: Option<i64>) -> Resul
     .bind(start_y)
     .bind(start_m)
     .bind(start_d)
-    .bind(remind.map(|r| r.to_string()))
-    .fetch_one(&mut *tx)
+    .bind(valid.remind.map(|r| r.to_string()))
+    .bind(&valid.description)
+    .fetch_one(&mut **tx)
     .await?;
-    if let (Some(rule), Some(due)) = (rule, due) {
-        recur_store::save(&mut tx, id, rule, due).await?;
+    if let (Some(rule), Some(due)) = (valid.rule, valid.due) {
+        recur_store::save(tx, id, rule, due).await?;
     }
-    tag_store::add_to_task(&mut tx, id, &handles, &parsed.tags, now).await?;
-    tx.commit().await?;
+    tag_store::add_to_task(tx, id, &valid.handles, &valid.tag_names, now).await?;
     leptos::logging::log!(
         "task created: title_length={} tags={} recurring={}",
-        title.chars().count(),
-        parsed.tags.len() + handles.len(),
-        rule.is_some()
+        valid.title.chars().count(),
+        valid.tag_names.len() + valid.handles.len(),
+        valid.rule.is_some()
     );
     Ok(id)
 }

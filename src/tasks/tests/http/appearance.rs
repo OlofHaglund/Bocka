@@ -213,12 +213,12 @@ async fn settings_has_six_sections_the_switch_and_the_theme_radios(pool: PgPool)
 }
 
 /// The stylesheet.
-fn css() -> String {
+pub(super) fn css() -> String {
     std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/style/main.css")).unwrap()
 }
 
 /// The CSS without comments.
-fn strip_comments(css: &str) -> String {
+pub(super) fn strip_comments(css: &str) -> String {
     let mut out = String::new();
     let mut rest = css;
     while let Some(start) = rest.find("/*") {
@@ -378,7 +378,7 @@ fn no_named_colours_outside_the_token_blocks() {
 }
 
 /// The `--name: value` pairs of the block whose selector contains `selector`.
-fn tokens_of(css: &str, selector: &str) -> Vec<(String, String)> {
+pub(super) fn tokens_of(css: &str, selector: &str) -> Vec<(String, String)> {
     let css = strip_comments(css);
     let start = css
         .find(selector)
@@ -448,7 +448,7 @@ fn luminance(hex: &str) -> f64 {
     0.2126 * lin(v >> 16) + 0.7152 * lin((v >> 8) & 255) + 0.0722 * lin(v & 255)
 }
 
-fn contrast(a: &str, b: &str) -> f64 {
+pub(super) fn contrast(a: &str, b: &str) -> f64 {
     let (x, y) = (luminance(a), luminance(b));
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }

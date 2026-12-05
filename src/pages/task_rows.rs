@@ -44,7 +44,10 @@ pub fn TaskRows(
 /// due date the row shows (`due_date`), which a recurring task needs to be
 /// checked only once. A recurring task shows a repeat icon with a short
 /// description built from its rule. `event_start` is set in an event view and
-/// adds the marker for tasks that are not due before the start.
+/// adds the marker for tasks that are not due before the start. An active row
+/// (`checked` false) due before `today` (the owner's zone, from the list) is
+/// overdue: its date gets the class `overdue` (red) and a visually hidden
+/// " (overdue)" (`design/views.md`, TK002-A7).
 #[component]
 fn TaskRow(
     task: TaskView,
@@ -78,6 +81,10 @@ fn TaskRow(
     let starts_later = start_date
         .filter(|start| start.as_str() > today.as_str())
         .map(|start| short_date(&start, &today));
+    // Both are canonical `YYYY-MM-DD`, so text order is date order.
+    let overdue = !checked
+        && !today.is_empty()
+        && due_date.as_deref().is_some_and(|due| due < today.as_str());
     let due_date = due_date.map(|due| short_date(&due, &today));
     // A recurring task checked today is in the active list and in the completed
     // area at once; the ids must differ.
@@ -131,7 +138,15 @@ fn TaskRow(
                         <span class="task-repeat-text">{text}</span>
                     </span>
                 })}
-                {due_date.map(|d| view! { <span class="task-due">{d}</span> })}
+                {due_date.map(|d| if overdue {
+                    view! {
+                        <span class="task-due overdue">
+                            {d}<span class="visually-hidden">" (overdue)"</span>
+                        </span>
+                    }.into_any()
+                } else {
+                    view! { <span class="task-due">{d}</span> }.into_any()
+                })}
                 {remind_at.map(|time| view! {
                     <span class="task-remind">
                         <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"

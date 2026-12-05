@@ -1,5 +1,5 @@
-//! Server functions for events (EV001): creating one from the dialog and listing
-//! the recurring tasks for its checklist. `create_event` does not redirect: it
+//! Server functions for events (EV001): creating one from the dialog (optionally
+//! from an event template, EV002) and listing the recurring tasks for its checklist. `create_event` does not redirect: it
 //! returns the new event, or an error that carries only an error code (see
 //! [`super::api`]); the dialog then goes to `/?view=event:<id>`.
 
@@ -11,7 +11,10 @@ use super::api::{EventLink, RecurringTask};
 /// parsing and every error code stay under the server's control: `start_date` and
 /// `end_date` are the date field texts (both required); `tags` is 1 to 10 tag
 /// handles and `pauses` up to 50 recurring task handles, each separated by
-/// spaces. Runs the `Origin` guard first. Returns the new event.
+/// spaces. `template` is the handle of an event template (EV002; missing or empty:
+/// none): one task per task line is created with the event's tags, all or nothing;
+/// an unknown or malformed handle is `template_gone`. Runs the `Origin` guard
+/// first. Returns the new event.
 #[server]
 pub async fn create_event(
     name: String,
@@ -19,6 +22,7 @@ pub async fn create_event(
     end_date: String,
     tags: String,
     pauses: String,
+    template: Option<String>,
 ) -> Result<EventLink, ServerFnError> {
     use crate::tasks::{event_store, events::EventForm, http};
     let caller = http::begin_api().await?;
@@ -29,7 +33,7 @@ pub async fn create_event(
         tags: &tags,
         pauses: &pauses,
     };
-    event_store::create_event(&caller.state.pool, &form, None)
+    event_store::create_event_from(&caller.state.pool, &form, template.as_deref(), None)
         .await
         .map_err(http::reject)
 }

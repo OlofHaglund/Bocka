@@ -1,7 +1,7 @@
 # List Tasks
 
 ## User Story
-As the owner I want to see my tasks on the home page (`/`), newest first, below the create form (TK001).
+As the owner I want to see my tasks on the home page (`/`), newest first, below the create form (TK001). For tasks that are overdue, the date should be in red color.
 
 ### Decisions (the developer follows these)
 Shared rules are in [task-model.md](../design/task-model.md) (title, dates, limits, storage), [views.md](../design/views.md) (which tasks each view shows, the completed area, the URL), and [conventions.md](../design/conventions.md) (single owner, errors, showing text, handles, time zone, caching). The row layout is in [TK002-task.md](../design/TK002-task.md). Only what is specific to listing tasks is listed here.
@@ -61,6 +61,13 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Abuse path:** 1) Trigger errors and read the response for SQL text or row data. 2) Read the server log for titles. 3) Use sequential ids to infer how many tasks exist.
 - **Impact:** L. **Likelihood:** L.
 
+### TK002-A7 Misleading overdue marker
+- **Actor:** The app (design bug), or a script on a sibling subdomain that sets the `tz` cookie (AS-3).
+- **Target asset:** The owner's trust in which tasks are late; accessibility.
+- **Goal:** (Accidental or forced) tasks shown as overdue when they are not, or the reverse; the marker unreadable or only conveyed by colour.
+- **Abuse path:** 1) Set a far-off `tz` zone so "today" moves a day. 2) Or a completed task, a task due today or a start date gets the red style. 3) A screen reader user gets no hint at all.
+- **Impact:** L. **Likelihood:** L.
+
 ## Mitigations
 
 | Abuse case | Preventive | Detective |
@@ -70,6 +77,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A3 | `list_tasks` returns an error when there is no `Authenticated`; session validation (AU003) applies; a lookup failure counts as logged out. | Log the count of unauthenticated calls per IP; no 500 for malformed cookies. |
 | A4 | SQL `LIMIT 500` on each of the two queries; index on `(created_at DESC, id DESC)`; caps of 500 active and 2000 total per instance (TK001), so the completed query scans at most 2000 rows; body is only an ordered text list (no per-row queries). The page is behind login, and the session cost is one lookup (GAP-21). | Log slow list queries (over 200 ms); metric on task count and `/` latency. |
 | A5 | `Cache-Control: private, no-store` on `/` and on the server function responses; logout clears the cookie and deletes the session; no task data in URLs (the `view` value is one of three words). | Test the header on the authenticated response; check it is also present after login/logout redirects. |
+| A7 | "Overdue" is computed on the server with the same `today` as the views (the `tz` cookie checked against `pg_timezone_names`, VL001-A3); only active rows with a due date before today get the class; a visually hidden " (overdue)" text goes with the colour; the colour is the `--error` token in both themes. | Rendering tests for each case below. |
 | A6 | Generic error text for all failures (`server`); the SQL error stays in the log; titles and handles are not logged (TK001); no database ids in the HTML. | Review log output for titles; test that error responses contain no SQL text. |
 
 ### Validation checks (tests)
@@ -91,6 +99,7 @@ Rendering tests (SSR HTML):
 - Each row shows the due date as `YYYY-MM-DD` when set, and no time (the story has dates only); tags are shown as links when the task has any (TA002).
 - The authenticated `/` response has `Cache-Control: private, no-store`.
 - `GET /` (no `view`) shows Today; `GET /?view=zzz` and `?view[]=x` show Today and the page does not contain `zzz`; `GET /` shows the pane (with the inactive settings icon at its bottom), the form and the list, and no header, "Change password" link or "Log out" button; a 200-character title without spaces is in the page and the CSS wrapping rule is present.
+- Overdue (views.md): with today = D in the `tz` zone, an active task due D-1 has its date in the overdue style with the hidden text " (overdue)"; tasks due D or D+1, tasks without a due date, a task that only has a past start date, and a task completed today that was due D-1 are not marked. Two `tz` zones on either side of midnight give different results for a task due on the day in between.
 - An error from a failed create (`/?error=title_empty` etc.) shows the message and still shows the list; an unknown `error` code shows the generic text.
 
 ### Assumptions / known gaps

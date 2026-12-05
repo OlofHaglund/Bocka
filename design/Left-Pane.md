@@ -1,3 +1,4 @@
+# Design
 The pane should look like the following:
 
 Pinned Views
@@ -10,3 +11,4 @@ Tags
 <One View for each Tag>
 
 | Create new View |
+

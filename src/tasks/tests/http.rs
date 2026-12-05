@@ -5,8 +5,9 @@
 //!
 //! This file is the harness; the tests are in [`create`], [`check`], [`edit`]
 //! (detail view, title, description, dates), [`list`] (the `list_tasks` function and
-//! headers), [`pages`] (server-rendered HTML), [`tags`] (tags and tag views) and
-//! [`views`] (custom views).
+//! headers), [`pages`] (server-rendered HTML), [`overdue`] (the overdue marker),
+//! [`mobile`] (hamburger, "+" button, date popover markup and their
+//! stylesheet), [`tags`] (tags and tag views) and [`views`] (custom views).
 
 mod appearance;
 mod check;
@@ -15,9 +16,12 @@ mod delete;
 mod edit;
 mod events;
 mod list;
+mod mobile;
+mod overdue;
 mod pages;
 mod recurrence;
 mod tags;
+mod templates;
 mod views;
 
 pub(super) use crate::auth::tests::harness::*;

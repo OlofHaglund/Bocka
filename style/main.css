@@ -181,8 +181,9 @@ button.secondary:hover { color: var(--on-primary); background: var(--primary-hov
   min-height: calc(100vh - 2rem);
 }
 .left-pane button { width: 100%; margin-top: 1.5rem; }
-/* Settings icon at the bottom of the pane (design/Home-Screen.md). */
-.pane-footer { margin-top: auto; padding-top: 1.5rem; }
+/* Templates and settings icons at the bottom of the pane (design/Home-Screen.md,
+   design/templates.md). */
+.pane-footer { display: flex; gap: 0.5rem; margin-top: auto; padding-top: 1.5rem; }
 .left-pane .settings-icon {
   display: inline-block;
   padding: 0.5rem;
@@ -195,9 +196,82 @@ button.secondary:hover { color: var(--on-primary); background: var(--primary-hov
 button.secondary:disabled { color: var(--muted); border-color: var(--border); }
 button.secondary:disabled:hover { color: var(--muted); background: transparent; }
 
-@media (max-width: 40rem) {
-  .home-layout { grid-template-columns: 1fr; }
-  .left-pane { min-height: 0; }
+/* Mobile (design/Home-Screen.md and design/TK001-create-task.md "Mobile", AS-64):
+   a viewport of at most 700px (43.75rem). The pane hides behind the hamburger and
+   the create form behind the round "+" button, but only once the page is hydrated
+   (`data-js` on the layout). Without JavaScript the hamburger is a link to
+   #left-pane, the pane follows the list and the create form stays visible. */
+.pane-bar, .create-toggle, .left-pane .menu-close { display: none; }
+@media (max-width: 700px) {
+  .home-layout { grid-template-columns: minmax(0, 1fr); }
+  .left-pane { order: 2; min-height: 0; }
+  .pane-bar { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+  .pane-bar .menu-button, .pane-bar .menu-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+    width: 2.75rem;
+    min-height: 2.75rem;
+    margin: 0;
+    padding: 0;
+    font-size: 1.25rem;
+    line-height: 1;
+    color: var(--text);
+    text-decoration: none;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+  }
+  .home-layout:not([data-js]) .menu-button { display: none; }
+  .home-layout[data-js] .menu-link { display: none; }
+  .home-layout[data-js] .left-pane:not(.open) { display: none; }
+  .left-pane.open {
+    position: fixed;
+    inset: 0;
+    z-index: 700;
+    box-sizing: border-box;
+    min-height: 0;
+    padding: 3.5rem 1rem 1rem;
+    overflow-y: auto;
+    background: var(--bg);
+  }
+  .left-pane.open .menu-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    position: absolute;
+    top: 0.5rem;
+    right: 0.5rem;
+    width: 2.75rem;
+    margin: 0;
+    padding: 0;
+    font-size: 1.5rem;
+    line-height: 1;
+  }
+  body:has(.left-pane.open) { overflow: hidden; }
+  .home-layout[data-js] .create-area:not(.open) { display: none; }
+  .home-layout[data-js] .task-page { padding-bottom: 5rem; }
+  .home-layout[data-js] .create-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: fixed;
+    right: 1rem;
+    bottom: 1rem;
+    z-index: 810;
+    width: 3.5rem;
+    height: 3.5rem;
+    min-height: 3.5rem;
+    margin: 0;
+    padding: 0;
+    font-size: 1.75rem;
+    line-height: 1;
+    border-radius: 50%;
+    box-shadow: 0 4px 12px var(--shadow);
+  }
+  /* Above the undo toast while it is shown; not over the open menu. */
+  body:has(.undo-banner) .create-toggle { bottom: 5rem; }
+  body:has(.left-pane.open) .create-toggle { display: none; }
 }
 
 .task-page { min-width: 0; }
@@ -283,6 +357,8 @@ button.task-title {
 }
 button.task-title:hover { color: var(--text); background: var(--bg); }
 .task-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; font-size: 0.875rem; }
+/* An overdue active task (design/views.md, TK002): its due date in the error colour. */
+.task-due.overdue { color: var(--error); }
 .task-tag { text-decoration: none; }
 .task-tag:hover { text-decoration: underline; }
 .completed-area { margin-top: 1.5rem; }
@@ -494,6 +570,47 @@ dialog.modal::backdrop { background: var(--backdrop); }
 .confirm-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .confirm-actions button { margin: 0; }
 .confirm-text { overflow-wrap: anywhere; }
-.detail-actions { display: flex; justify-content: flex-end; margin-top: 0.5rem; }
+.detail-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 0.5rem; }
+.detail-actions button { margin: 0; }
 button.danger { margin: 0; color: var(--error); background: transparent; border: 1px solid var(--error); }
 button.danger:hover { color: var(--error-bg); background: var(--error); }
+
+/* Templates (TK008, EV002; design/templates.md). The templates button sits in the
+   title field left of the calendar button. */
+.task-form-row input[type="text"] { padding-right: 5.5rem; }
+.task-form-row .template-button { right: 2.75rem; }
+.context-menu a[role="menuitem"] {
+  display: block;
+  min-height: 2.25rem;
+  padding: 0.5rem 0.75rem;
+  color: var(--text);
+  text-decoration: none;
+  border-radius: 4px;
+}
+.context-menu a[role="menuitem"]:hover, .context-menu a[role="menuitem"]:focus-visible { color: var(--on-primary); background: var(--primary); }
+.context-menu .menu-note { padding: 0.5rem 0.75rem; }
+.context-menu button { overflow-wrap: anywhere; }
+.event-header .event-template-button { width: auto; margin: 0 0 0.75rem; }
+.template-note { margin: 0.5rem 0 0; }
+.template-banner a { white-space: nowrap; }
+.template-list { margin: 0.75rem 0 0; padding: 0; list-style: none; }
+.template-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.template-item:last-child { border-bottom: none; }
+.template-text { flex: 1 1 12rem; overflow-wrap: anywhere; }
+.template-summary { font-size: 0.875rem; }
+.template-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.template-actions button, .templates-page section > button { width: auto; margin: 0; }
+.template-lines ul { margin: 0.25rem 0 0; padding-left: 1.25rem; }
+.template-lines li { overflow-wrap: anywhere; }
+.view-form .template-lines { display: flex; flex-direction: column; align-items: stretch; gap: 0.5rem; }
+.template-line-list { display: flex; flex-direction: column; gap: 0.5rem; margin: 0; padding-left: 1.5rem; }
+.template-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.template-line input[type="text"] { flex: 1 1 12rem; }
+.template-line button { margin: 0; }

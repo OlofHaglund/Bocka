@@ -5,9 +5,9 @@
 //! `YYYY-MM-DD` without the year when it is the current year (see
 //! `design/task-model.md`). The form still submits a full `YYYY-MM-DD`.
 
-use leptos::prelude::*;
+use leptos::{html, prelude::*};
 
-use super::reminders::enable_push;
+use super::{browser, reminders::enable_push};
 
 use crate::tasks::{
     recurrence::{RecurText, Weekdays, next_due, parse_fields, weekday_name},
@@ -280,9 +280,10 @@ fn MonthDayButtons(day: RwSignal<String>, on_change: Callback<()>) -> impl IntoV
 /// The Repeat section under a due date field (always visible): the kind list and
 /// the parameters of the chosen kind, with the next due date as a hint. Choosing a
 /// kind fills its parameters from the due date `due`; every change calls
-/// `on_change`.
+/// `on_change`. Also used on its own by the task template dialog (TK008), with
+/// the due date that the due offset gives today.
 #[component]
-fn RepeatSection(
+pub(super) fn RepeatSection(
     state: RepeatState,
     #[prop(into)] due: Signal<String>,
     #[prop(into)] today: Signal<String>,
@@ -381,8 +382,9 @@ fn RepeatSection(
 /// minute (steps of 5), 24-hour. `remind` holds `HH:MM` or an empty text, the field
 /// `remind_at`. Needs a due date `due`; choosing a time turns notifications on for
 /// this browser (permission, subscription) and every change calls `on_change`.
+/// Also used on its own by the task template dialog (TK008).
 #[component]
-fn RemindSection(
+pub(super) fn RemindSection(
     remind: RwSignal<String>,
     #[prop(into)] due: Signal<String>,
     on_change: Callback<()>,
@@ -476,6 +478,7 @@ fn RemindSection(
 /// `recur_weekday`, `recur_month` and `recur_day`; `on_repeat` is called when it
 /// changes. With `remind` (also the due date field) a Remind me section follows,
 /// submitted as the field `remind_at`; `on_remind` is called when it changes.
+/// The month calendar closes on a pointer press outside the field (AS-64).
 #[component]
 pub fn DateField(
     label: &'static str,
@@ -489,6 +492,10 @@ pub fn DateField(
     #[prop(optional)] on_remind: Option<Callback<()>>,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
+    let field_ref = NodeRef::<html::Div>::new();
+    browser::close_on_press_outside(open, move || {
+        vec![field_ref.get_untracked().map(Into::into)]
+    });
     let shown = RwSignal::new(month_of(&value.get_untracked(), &today.get_untracked()));
     let button_id = format!("{name}_button");
     let move_by = move |delta: i32| shown.update(|m| *m = shift_month(*m, delta));
@@ -536,7 +543,7 @@ pub fn DateField(
     });
     view! {
         <label for=button_id.clone()>{label}</label>
-        <div class="date-field">
+        <div class="date-field" node_ref=field_ref>
             <input name=name type="hidden" value=move || value.get()/>
             {repeat_fields}
             {remind_field}

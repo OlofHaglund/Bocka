@@ -543,9 +543,15 @@ pub fn weekday_of(date: CalDate) -> u32 {
     ((to_days(date) + 3).rem_euclid(7) + 1) as u32
 }
 
-/// `date` moved by `days` days.
-fn add_days(date: CalDate, days: i64) -> Option<CalDate> {
+/// `date` moved by `days` days (negative: back), or `None` when the year does
+/// not fit. Also used for the offsets of templates (TK008, EV002).
+pub fn add_days(date: CalDate, days: i64) -> Option<CalDate> {
     from_days(to_days(date).checked_add(days)?)
+}
+
+/// The number of days from `from` to `to` (negative when `to` is earlier).
+pub fn days_between(from: CalDate, to: CalDate) -> i64 {
+    to_days(to) - to_days(from)
 }
 
 /// `date` moved by `months` months; a day past the end of the target month

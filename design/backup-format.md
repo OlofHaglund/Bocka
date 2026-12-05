@@ -72,6 +72,14 @@ versions of the app.
 }
 ```
 
+`task_templates` and `event_templates` (TK008, EV002, [templates.md](templates.md))
+are optional lists added within version 1: a file without them restores with no
+templates, and the export leaves a list out when it is empty. A task template's
+`recurrence` is a rule without `anchor` and history; its weekly days are only in
+`weekdays` (an empty list for other kinds). An event template's `pauses` lists only
+tasks that still have an active rule; `tasks` keeps the order of the lines and
+`days_before` is `null` for a line without a due date.
+
 `recurrence` is `null` for a task without a rule. A weekly rule on several
 weekdays also has `"weekdays": [1, 3, 5]` (ascending, 1 Monday to 7 Sunday), and
 `weekday` is its first day, so an app that doesn't know the list restores that
@@ -86,14 +94,17 @@ UI: title, description, dates and their range and order, recurrence
 (including `anchor` within the date range), reminder time, tag names and case
 uniqueness, view and event names and their uniqueness, view conditions,
 event period, the limits (2000 tasks, 500 active, 100 tags, 10 tags per task
-or view, 20 views and events together, 50 pauses per event). Also:
+or view, 20 views and events together, 50 pauses per event), and the template
+rules of the template dialogs (text, offsets 0–365, length 1–366, at most 50 task
+lines, event template names unique ignoring case, 100 task templates and 20 event
+templates; codes `template_*`). Also:
 
 - `format` must be `bocka-backup` (`backup_format`); `version` 1
   (`backup_version`); the file must be valid UTF-8 JSON with an object at the
   top (`backup_json`).
 - Every `id` is a UUID and unique within its list (`backup_ids`); every
   reference (`tags`, `pauses`) names a record in the file (`backup_refs`);
-  pauses name tasks with an active rule.
+  pauses (of events and event templates) name tasks with an active rule.
 - Instants are RFC 3339; `completed_at` and `created_at` may not be in the
   future by more than a day (`backup_values`).
 - A field with the wrong JSON type, or an unknown enum word: `backup_values`.

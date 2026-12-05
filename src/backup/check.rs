@@ -16,6 +16,11 @@ use crate::tasks::{
     service::{MAX_ACTIVE_TASKS, MAX_TOTAL_TASKS},
     tag_store::MAX_TAGS,
     tags::{TAGS_PER_TASK, TagError, name_key, validate_tag_name},
+    templates::{
+        EventTemplateForm, MAX_EVENT_TEMPLATES, MAX_TASK_TEMPLATES, MAX_TEMPLATE_TASKS,
+        NewEventTemplate, NewTaskTemplate, TaskTemplateForm, TemplateError,
+        validate_event_template, validate_line, validate_task_template,
+    },
     validation::{
         CalDate, RemindAt, parse_date, parse_handle, validate_dates, validate_description,
         validate_remind, validate_title,
@@ -104,6 +109,28 @@ pub struct CheckedEvent {
     pub created_at: Option<String>,
 }
 
+/// A checked task template (TK008).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedTaskTemplate {
+    /// Public id, lower-case UUID.
+    pub id: String,
+    /// The validated template.
+    pub template: NewTaskTemplate,
+    /// Creation instant, if the file has one.
+    pub created_at: Option<String>,
+}
+
+/// A checked event template (EV002).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedEventTemplate {
+    /// Public id, lower-case UUID.
+    pub id: String,
+    /// The validated template (tags and pauses are ids of the file).
+    pub template: NewEventTemplate,
+    /// Creation instant, if the file has one.
+    pub created_at: Option<String>,
+}
+
 /// Everything in a backup, validated and ready to insert.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Checked {
@@ -115,6 +142,10 @@ pub struct Checked {
     pub views: Vec<CheckedView>,
     /// Events.
     pub events: Vec<CheckedEvent>,
+    /// Task templates.
+    pub task_templates: Vec<CheckedTaskTemplate>,
+    /// Event templates.
+    pub event_templates: Vec<CheckedEventTemplate>,
 }
 
 /// Checks the whole file. `now` is the current time in Unix seconds (for the
@@ -122,7 +153,8 @@ pub struct Checked {
 /// is `list[index]`.
 ///
 /// Order: the list sizes against the limits (so a huge file stops early), then
-/// tags, tasks, views and events, each record in file order with its id first.
+/// tags, tasks, views, events, task templates and event templates, each record in
+/// file order with its id first.
 pub fn check(backup: &v1::Backup, now: i64) -> Result<Checked, BackupError> {
     check_sizes(backup)?;
     let mut out = Checked::default();
@@ -163,6 +195,22 @@ pub fn check(backup: &v1::Backup, now: i64) -> Result<Checked, BackupError> {
         let event = check_event(event, &mut event_ids, &known, &mut names, now, i)?;
         out.events.push(event);
     }
+    let mut template_ids = HashSet::new();
+    for (i, template) in backup.task_templates.iter().enumerate() {
+        let template = check_task_template(template, &mut template_ids, now, i)?;
+        out.task_templates.push(template);
+    }
+    let mut event_template_ids = HashSet::new();
+    let mut template_names = HashSet::new();
+    for (i, template) in backup.event_templates.iter().enumerate() {
+        let known = References {
+            tags: &tag_ids,
+            recurring: &recurring,
+        };
+        let ids = &mut event_template_ids;
+        let template = check_event_template(template, ids, &known, &mut template_names, now, i)?;
+        out.event_templates.push(template);
+    }
     Ok(out)
 }
 
@@ -184,6 +232,11 @@ fn check_sizes(backup: &v1::Backup) -> Result<(), BackupError> {
     }
     if (backup.views.len() + backup.events.len()) as i64 > MAX_VIEWS {
         return Err(BackupError::file(TaskError::from(ViewError::Limit).code()));
+    }
+    if backup.task_templates.len() as i64 > MAX_TASK_TEMPLATES
+        || backup.event_templates.len() as i64 > MAX_EVENT_TEMPLATES
+    {
+        return Err(BackupError::file(TemplateError::Limit.code()));
     }
     Ok(())
 }
@@ -460,4 +513,106 @@ fn claim_name(
     } else {
         Err(BackupError::rule(ViewError::NameTaken, list, index))
     }
+}
+
+/// The weekday text ([`Weekdays`]) of a list of weekdays: empty for none, `0` (which
+/// the recurrence parser refuses) for a list that is not strictly ascending days 1
+/// to 7.
+fn weekday_text(days: &[i64]) -> String {
+    if days.is_empty() {
+        return String::new();
+    }
+    let days = days.iter().map(|d| u32::try_from(*d).unwrap_or(0));
+    Weekdays::from_days(days).map_or_else(|| "0".to_owned(), |set| set.to_string())
+}
+
+/// Checks one task template (TK008): id, then every field through
+/// [`validate_task_template`] (the rules of the template dialog); a rule kind the
+/// app does not know is `backup_values`.
+fn check_task_template(
+    template: &v1::TaskTemplate,
+    ids: &mut HashSet<String>,
+    now: i64,
+    index: usize,
+) -> Result<CheckedTaskTemplate, BackupError> {
+    const LIST: &str = "task_templates";
+    let id = check_id(template.id.as_deref(), ids, LIST, index)?;
+    let rule = template.recurrence.clone().unwrap_or_default();
+    let kind = rule.kind.as_deref().unwrap_or("");
+    if template.recurrence.is_some() && RecurText::defaults(kind, "2000-01-01").recur.is_empty() {
+        return Err(BackupError::record("backup_values", LIST, index));
+    }
+    let text = |n: Option<i64>| n.map(|n| n.to_string()).unwrap_or_default();
+    let (n, month, day) = (text(rule.n), text(rule.month), text(rule.day));
+    let weekday = weekday_text(&rule.weekdays);
+    let (due, start) = (text(template.due_offset), text(template.start_offset));
+    let form = TaskTemplateForm {
+        text: template.text.as_deref().unwrap_or(""),
+        description: template.description.as_deref().unwrap_or(""),
+        due_offset: &due,
+        start_offset: &start,
+        recur: RecurFields {
+            recur: kind,
+            n: &n,
+            unit: rule.unit.as_deref().unwrap_or(""),
+            weekday: &weekday,
+            month: &month,
+            day: &day,
+        },
+        remind: template.remind_at.as_deref().unwrap_or(""),
+    };
+    let checked = validate_task_template(&form).map_err(|e| BackupError::rule(e, LIST, index))?;
+    Ok(CheckedTaskTemplate {
+        id,
+        template: checked,
+        created_at: check_instant(template.created_at.as_deref(), now, LIST, index)?,
+    })
+}
+
+/// Checks one event template (EV002): id, tag and pause references (pauses name
+/// tasks with an active rule), name, length, tags and pauses through
+/// [`validate_event_template`], every task line through [`validate_line`] (at most
+/// 50: `template_tasks`), and the name unique among event templates
+/// (`template_name_taken`).
+fn check_event_template(
+    template: &v1::EventTemplate,
+    ids: &mut HashSet<String>,
+    known: &References<'_>,
+    names: &mut HashSet<String>,
+    now: i64,
+    index: usize,
+) -> Result<CheckedEventTemplate, BackupError> {
+    const LIST: &str = "event_templates";
+    let id = check_id(template.id.as_deref(), ids, LIST, index)?;
+    let tags = check_refs(&template.tags, known.tags, LIST, index)?.join(" ");
+    let pauses = check_refs(&template.pauses, known.recurring, LIST, index)?.join(" ");
+    let length = template
+        .length_days
+        .map(|n| n.to_string())
+        .unwrap_or_default();
+    let mut checked = validate_event_template(&EventTemplateForm {
+        name: template.name.as_deref().unwrap_or(""),
+        length: &length,
+        tags: &tags,
+        pauses: &pauses,
+        tasks: "",
+    })
+    .map_err(|e| BackupError::rule(e, LIST, index))?;
+    if template.tasks.len() > MAX_TEMPLATE_TASKS {
+        return Err(BackupError::rule(TemplateError::Tasks, LIST, index));
+    }
+    for line in &template.tasks {
+        let days = line.days_before.map(|n| n.to_string()).unwrap_or_default();
+        let line = validate_line(line.text.as_deref().unwrap_or(""), &days)
+            .map_err(|e| BackupError::rule(e, LIST, index))?;
+        checked.tasks.push(line);
+    }
+    if !names.insert(checked.name_key.clone()) {
+        return Err(BackupError::rule(TemplateError::NameTaken, LIST, index));
+    }
+    Ok(CheckedEventTemplate {
+        id,
+        template: checked,
+        created_at: check_instant(template.created_at.as_deref(), now, LIST, index)?,
+    })
 }

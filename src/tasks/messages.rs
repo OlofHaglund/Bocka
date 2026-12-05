@@ -4,7 +4,7 @@
 //! input) falls back to [`crate::auth::messages::error_message`], so request
 //! data is never echoed.
 
-use crate::auth::messages::error_message;
+use crate::auth::messages::{error_message, notice_message};
 
 /// Returns the message for an error `code` from creating, editing or checking a
 /// task, a tag or a view.
@@ -53,6 +53,18 @@ pub fn task_error_message(code: &str) -> &'static str {
         "view_rate" => "Too many new views. Wait a minute and try again.",
         "event_tags" => "Choose at least one tag for the event.",
         "event_pauses" => "An event can pause at most 50 tasks.",
+        "template_gone" => "That template could not be found.",
+        "template_offset" => "Enter the number of days as a whole number from 0 to 365.",
+        "template_length" => "An event template must last from 1 to 366 days.",
+        "template_name_taken" => "You already have an event template with that name.",
+        "template_tasks" => "An event template can have at most 50 tasks.",
+        "template_text_long" => {
+            "The task's title with its tags is longer than 200 characters. Shorten it first."
+        }
+        "template_limit" => {
+            "You have reached the limit of 100 task templates or 20 event templates."
+        }
+        "template_rate" => "Too many new templates. Wait a minute and try again.",
         "backup_json" => "The file is not a readable backup (it must be a JSON file).",
         "backup_format" => "The file is not a Bocka backup.",
         "backup_version" => "The file comes from a newer version of the app, or has no version.",
@@ -61,5 +73,15 @@ pub fn task_error_message(code: &str) -> &'static str {
         "backup_values" => "The backup has a value of the wrong type or an unknown word.",
         "backup_large" => "The file is larger than 8 MiB.",
         _ => error_message(code),
+    }
+}
+
+/// Returns the confirmation text for a `?notice=` code on the home page: a task
+/// created from a template (TK008), else the codes of
+/// [`crate::auth::messages::notice_message`]; `None` for unknown codes.
+pub fn task_notice_message(code: &str) -> Option<&'static str> {
+    match code {
+        "from_template" => Some("Created from template."),
+        _ => notice_message(code),
     }
 }

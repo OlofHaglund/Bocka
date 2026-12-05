@@ -2,7 +2,13 @@
 //! the current view (TK002), the tasks completed today (TK003), and the
 //! dialogs: the task detail view (TK004), the create-view dialog (VL002) and the
 //! create-event dialog (EV001), plus the context menu, the undo banner and the
-//! confirmation dialog of deleting (TK007, VL003).
+//! confirmation dialog of deleting (TK007, VL003), and the templates button of the
+//! create form and "Save as template" on events (TK008, EV002).
+//!
+//! On mobile (at most 700px, AS-64) the pane is behind the hamburger
+//! (`design/Home-Screen.md` "Mobile") and the create form behind the round "+"
+//! button (`design/TK001-create-task.md` "Mobile"). Both are hidden by the
+//! stylesheet only once the page is hydrated (`data-js` on the layout).
 //!
 //! The current view is `?view=today|tomorrow|all|tag:<uuid>|custom:<uuid>|event:<uuid>`.
 //! Everything user-written (titles, tag and view names) is rendered as a plain text
@@ -10,27 +16,30 @@
 //! the HTML are random handles: a task's in the hidden field of its checkbox form
 //! (and in an element id), tag and view handles in their links.
 
-use leptos::{form::ActionForm, prelude::*};
+use leptos::{form::ActionForm, html, prelude::*};
 use leptos_router::hooks::use_query_map;
 
 use super::{
-    context_menu::{ContextMenu, MenuRequest, MenuState},
+    browser,
+    context_menu::{ContextMenu, MenuRequest, MenuState, MenuTarget},
     date_picker::{DateField, RepeatState, next_day, short_date},
     deleting::{ConfirmDeleteView, Deleting, UndoBanner},
     event_dialog::EventDialog,
-    left_pane::LeftPane,
+    left_pane::{LeftPane, MenuButton},
     reminders::ReminderPopup,
     tag_chips::TagChips,
     tag_suggest::{Suggest, TagTitleInput},
     task_dialog::{DetailState, TaskDialog},
     task_rows::TaskRows,
+    template_menu::{TemplateButton, TemplateSavedBanner, TemplateSaving},
     view_dialog::ViewDialog,
 };
-use crate::auth::messages::{error_message, notice_message};
+use crate::auth::messages::error_message;
 use crate::tasks::{
     api::{CreateTask, Prefill, SetTaskCompleted, TagView, TaskList, list_tasks},
-    messages::task_error_message,
+    messages::{task_error_message, task_notice_message},
     recurrence::RecurText,
+    template_api::CreateTaskFromTemplate,
     views::View,
 };
 
@@ -80,6 +89,7 @@ impl Draft {
 #[component]
 pub fn HomePage() -> impl IntoView {
     let create = ServerAction::<CreateTask>::new();
+    let from_template = ServerAction::<CreateTaskFromTemplate>::new();
     let check = ServerAction::<SetTaskCompleted>::new();
     let query = use_query_map();
     let view = Memo::new(move |_| View::parse(&query.read().get("view").unwrap_or_default()));
@@ -92,6 +102,7 @@ pub fn HomePage() -> impl IntoView {
             (
                 view.get(),
                 create.version().get(),
+                from_template.version().get(),
                 check.version().get(),
                 zone_synced.get(),
                 refresh.get(),
@@ -135,30 +146,38 @@ pub fn HomePage() -> impl IntoView {
     });
     let menu = MenuState::new();
     let deleting = Deleting::new(refresh);
+    let saving = TemplateSaving::new();
+    let save_event_template = Callback::new(move |event: String| saving.save_event(event));
     let on_menu = Callback::new(move |request: MenuRequest| menu.open(request));
     let open_task = Callback::new(move |handle: String| detail.show(handle));
     let open_view_dialog = Callback::new(move |()| view_dialog_open.set(true));
     let open_event_dialog = Callback::new(move |()| event_dialog_open.set(true));
+    let menu_open = RwSignal::new(false);
+    let create_open = RwSignal::new(false);
+    let js = browser::hydrated();
     view! {
-        <div class="home-layout">
+        <div class="home-layout" data-js=move || js.get().then_some("")>
+            <CreateToggle open=create_open/>
             <Transition fallback=|| view! { <p class="muted">"Loading tasks…"</p> }>
                 {move || tasks.get().map(|result| match result {
                     Ok(list) => view! {
-                        <LeftPane current=Some(View::parse(&list.view))
+                        <LeftPane current=Some(View::parse(&list.view)) menu_open=menu_open
                             views=list.views.clone() events=list.events.clone()
                             tags=list.tags.clone() today=list.today.clone()
                             on_create_view=open_view_dialog
                             on_create_event=open_event_dialog on_menu=on_menu/>
                         <section class="task-page">
+                            <div class="pane-bar"><MenuButton menu_open=menu_open/></div>
                             <ReminderPopup open_task=open_task/>
-                            {move || query.read().get("notice").and_then(|code| notice_message(&code)).map(|text| view! {
+                            {move || query.read().get("notice").and_then(|code| task_notice_message(&code)).map(|text| view! {
                                 <p class="notice-banner" role="status">{text}</p>
                             })}
                             {move || query.read().get("error").map(|code| view! {
                                 <p class="error-banner" role="alert">{task_error_message(&code)}</p>
                             })}
-                            <TaskLists list=list create=create check=check
-                                draft=draft open_task=open_task on_menu=on_menu/>
+                            <TaskLists list=list create=create from_template=from_template check=check
+                                draft=draft create_open=create_open open_task=open_task on_menu=on_menu
+                                on_save_event=save_event_template/>
                         </section>
                     }.into_any(),
                     Err(_) => view! {
@@ -173,21 +192,61 @@ pub fn HomePage() -> impl IntoView {
             on_delete=Callback::new(move |task: String| deleting.delete_task(task))/>
         <ViewDialog open=view_dialog_open today=today/>
         <EventDialog open=event_dialog_open today=today/>
-        <ContextMenu state=menu on_delete=Callback::new(move |target| deleting.request(target))/>
+        <ContextMenu state=menu on_delete=Callback::new(move |target| deleting.request(target))
+            on_template=Callback::new(move |target| {
+                if let MenuTarget::Event { id, .. } = target {
+                    saving.save_event(id);
+                }
+            })/>
         <ConfirmDeleteView deleting=deleting current=shown_view/>
         <UndoBanner deleting=deleting/>
+        <TemplateSavedBanner state=saving/>
+    }
+}
+
+/// The id of the area around the create form, named by the "+" button.
+const CREATE_AREA_ID: &str = "create-area";
+/// The id of the "+" button, which gets focus back when Escape hides the form.
+const CREATE_TOGGLE_ID: &str = "create-toggle";
+
+/// The round "+" button of mobile (`design/TK001-create-task.md` "Mobile"): shows
+/// the create form (class `open` on its area) and puts the focus in the title
+/// field; while the form is shown it is "×" ("Close") and hides it again. The
+/// stylesheet shows it only at a width of at most 700px once the page is hydrated.
+#[component]
+fn CreateToggle(open: RwSignal<bool>) -> impl IntoView {
+    view! {
+        <button type="button" id=CREATE_TOGGLE_ID class="create-toggle"
+            aria-label=move || if open.get() { "Close" } else { "Create new task" }
+            aria-controls=CREATE_AREA_ID aria-expanded=move || open.get().to_string()
+            on:click=move |_| {
+                let now = !open.get_untracked();
+                open.set(now);
+                if now {
+                    browser::focus_id("title");
+                }
+            }>
+            {move || if open.get() { "×" } else { "+" }}
+        </button>
     }
 }
 
 /// The create form, the active tasks and the completed-today area of one view.
+/// `create_open` is the mobile state of the create form (see [`CreateToggle`]);
+/// Escape inside the form hides it, unless a list or the date popover took the key.
+/// An event view's header has "Save as template", which calls `on_save_event`
+/// with the event's handle (EV002).
 #[component]
 fn TaskLists(
     list: TaskList,
     create: ServerAction<CreateTask>,
+    from_template: ServerAction<CreateTaskFromTemplate>,
     check: ServerAction<SetTaskCompleted>,
     draft: Draft,
+    create_open: RwSignal<bool>,
     open_task: Callback<String>,
     on_menu: Callback<MenuRequest>,
+    on_save_event: Callback<String>,
 ) -> impl IntoView {
     let TaskList {
         today,
@@ -224,16 +283,29 @@ fn TaskLists(
             1 => "1 task paused".to_owned(),
             n => format!("{n} tasks paused"),
         };
+        let id = e.id.clone();
         view! {
             <header class="event-header">
                 <h2>{e.name}</h2>
                 <p class="muted">{dates}" · "{paused}</p>
+                <button type="button" class="secondary event-template-button"
+                    on:click=move |_| on_save_event.run(id.clone())>"Save as template"</button>
             </header>
         }
     });
     view! {
         {header}
-        <CreateForm create=create view=view.clone() prefill=prefill today=today.clone() draft=draft/>
+        <div id=CREATE_AREA_ID class="create-area" class:open=move || create_open.get()
+            on:keydown=move |ev| {
+                if ev.key() == "Escape" && create_open.get_untracked() {
+                    ev.prevent_default();
+                    create_open.set(false);
+                    browser::focus_id(CREATE_TOGGLE_ID);
+                }
+            }>
+            <CreateForm create=create from_template=from_template view=view.clone() prefill=prefill
+                today=today.clone() draft=draft/>
+        </div>
         {if active.is_empty() {
             view! { <p class="muted">"No tasks yet."</p> }.into_any()
         } else {
@@ -264,16 +336,39 @@ fn TaskLists(
 /// and offers autocomplete. Tags that the view prefills are chips that can be
 /// removed; they are sent as handles in the hidden field `tags`. The submit button
 /// is invisible but required: with date fields in the form, browsers ignore Enter
-/// without one.
+/// without one. The date popover closes on a pointer press outside it and outside
+/// the calendar button, and on Escape (focus goes back to the calendar button);
+/// closing keeps what was chosen and submits nothing (AS-64). Left of the
+/// calendar button sits the templates button (TK008), whose menu creates a task
+/// from a template at once through `from_template`.
 #[component]
 fn CreateForm(
     create: ServerAction<CreateTask>,
+    from_template: ServerAction<CreateTaskFromTemplate>,
     view: String,
     prefill: Prefill,
     today: String,
     draft: Draft,
 ) -> impl IntoView {
     let open = RwSignal::new(false);
+    let popover_ref = NodeRef::<html::Div>::new();
+    let button_ref = NodeRef::<html::Button>::new();
+    browser::close_on_press_outside(open, move || {
+        vec![
+            popover_ref.get_untracked().map(Into::into),
+            button_ref.get_untracked().map(Into::into),
+        ]
+    });
+    // Escape in the popover or on its button: close, focus back on the button, and
+    // stop here so the mobile create form stays open.
+    let on_escape = move |ev: leptos::ev::KeyboardEvent| {
+        if ev.key() == "Escape" && open.get_untracked() {
+            ev.prevent_default();
+            ev.stop_propagation();
+            open.set(false);
+            browser::focus_id(DATE_BUTTON_ID);
+        }
+    };
     let Prefill {
         tags,
         due_date,
@@ -308,6 +403,7 @@ fn CreateForm(
     };
     let suggest = Suggest::new();
     let today = Signal::stored(today);
+    let template_view = view.clone();
     view! {
         <ActionForm action=create attr:class="task-form">
             <input type="hidden" name="view" value=view/>
@@ -317,9 +413,11 @@ fn CreateForm(
                 <TagTitleInput id="title" list_id="title-tag-list" value=draft.title
                     suggest=suggest name="title" required=true
                     placeholder="+ Create new task" autofocus=true/>
-                <button type="button" class="icon-button secondary"
+                <TemplateButton action=from_template view=template_view/>
+                <button type="button" id=DATE_BUTTON_ID class="icon-button secondary"
                     aria-label="Set due date and start date" aria-controls="date-popover"
-                    aria-expanded=move || open.get().to_string()
+                    aria-expanded=move || open.get().to_string() node_ref=button_ref
+                    on:keydown=on_escape
                     on:click=move |_| open.update(|o| *o = !*o)>
                     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"
                         fill="none" stroke="currentColor" stroke-width="2">
@@ -334,7 +432,8 @@ fn CreateForm(
                 on_remove=Callback::new(move |tag: TagView| {
                     draft.removed_tags.update(|removed| removed.push(tag.id));
                 })/>
-            <div id="date-popover" class="date-popover" hidden=move || !open.get()>
+            <div id="date-popover" class="date-popover" hidden=move || !open.get()
+                node_ref=popover_ref on:keydown=on_escape>
                 <DateField label="Due date" name="due_date" value=due today=today
                     on_pick=Callback::new(move |date| draft.due.set(Some(date)))
                     repeat=draft.repeat remind=draft.remind/>
@@ -344,3 +443,6 @@ fn CreateForm(
         </ActionForm>
     }
 }
+
+/// The id of the create form's calendar button.
+const DATE_BUTTON_ID: &str = "date-popover-button";

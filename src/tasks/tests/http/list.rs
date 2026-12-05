@@ -331,6 +331,14 @@ async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
         "undo_delete_task",
         "delete_view",
         "delete_event",
+        // TK008, EV002: templates.
+        "list_templates",
+        "create_task_from_template",
+        "save_task_template",
+        "save_event_template",
+        "save_task_as_template",
+        "save_event_as_template",
+        "delete_template",
     ];
     for p in &paths {
         let name = p

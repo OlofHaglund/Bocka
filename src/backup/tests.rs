@@ -11,6 +11,7 @@
 mod export;
 mod restore;
 mod settings;
+mod templates;
 
 use axum::{
     Router,

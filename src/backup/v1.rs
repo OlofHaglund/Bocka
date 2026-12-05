@@ -45,6 +45,12 @@ pub struct Backup {
     /// All events.
     #[serde(deserialize_with = "list")]
     pub events: Vec<Event>,
+    /// All task templates (TK008); optional, left out of the file when empty.
+    #[serde(deserialize_with = "list", skip_serializing_if = "Vec::is_empty")]
+    pub task_templates: Vec<TaskTemplate>,
+    /// All event templates (EV002); optional, left out of the file when empty.
+    #[serde(deserialize_with = "list", skip_serializing_if = "Vec::is_empty")]
+    pub event_templates: Vec<EventTemplate>,
 }
 
 /// A tag.
@@ -166,4 +172,78 @@ pub struct Event {
     pub pauses: Vec<String>,
     /// Creation instant.
     pub created_at: Option<String>,
+}
+
+/// A task template (TK008).
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskTemplate {
+    /// Public id (UUID).
+    pub id: Option<String>,
+    /// The text with its `#tag` words.
+    pub text: Option<String>,
+    /// Description, `null` for none.
+    pub description: Option<String>,
+    /// Due date in days after the day of use.
+    pub due_offset: Option<i64>,
+    /// Start date in days after the day of use.
+    pub start_offset: Option<i64>,
+    /// Reminder time `HH:MM`.
+    pub remind_at: Option<String>,
+    /// The repeat rule, `null` for none.
+    pub recurrence: Option<TemplateRecurrence>,
+    /// Creation instant.
+    pub created_at: Option<String>,
+}
+
+/// The repeat rule of a task template: a rule without anchor and history.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TemplateRecurrence {
+    /// Kind name (`weekly`, `monthly_day`, ...).
+    pub kind: Option<String>,
+    /// Interval length.
+    pub n: Option<i64>,
+    /// Interval unit (`day`, `week`, `month`).
+    pub unit: Option<String>,
+    /// The weekdays of a weekly rule, ascending, 1 (Monday) to 7.
+    #[serde(deserialize_with = "list")]
+    pub weekdays: Vec<i64>,
+    /// Month 1 to 12.
+    pub month: Option<i64>,
+    /// Day of the month.
+    pub day: Option<i64>,
+}
+
+/// An event template (EV002).
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EventTemplate {
+    /// Public id (UUID).
+    pub id: Option<String>,
+    /// Name.
+    pub name: Option<String>,
+    /// Days from start to end, both included.
+    pub length_days: Option<i64>,
+    /// Ids of the template's tags.
+    #[serde(deserialize_with = "list")]
+    pub tags: Vec<String>,
+    /// Ids of the recurring tasks the template pauses.
+    #[serde(deserialize_with = "list")]
+    pub pauses: Vec<String>,
+    /// The task lines, in order.
+    #[serde(deserialize_with = "list")]
+    pub tasks: Vec<TemplateTask>,
+    /// Creation instant.
+    pub created_at: Option<String>,
+}
+
+/// One task line of an event template.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TemplateTask {
+    /// The text with its `#tag` words.
+    pub text: Option<String>,
+    /// Days before the event's start for the due date, `null` for none.
+    pub days_before: Option<i64>,
 }

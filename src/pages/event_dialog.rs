@@ -5,8 +5,16 @@
 //! auto-saved. On success the page goes to `/?view=event:<id>`; on failure the
 //! dialog shows the error next to the form and keeps the input.
 //!
-//! Task titles are user text and appear only as text nodes; the checklist is
-//! fetched each time the dialog opens.
+//! A **Template** select at the top (EV002, `design/templates.md`) lists the event
+//! templates: choosing one fills the name, the tags and the paused tasks (only
+//! those still in the checklist) and shows the template's task lines read-only;
+//! picking a start date then sets the end date to start + length - 1. Every field
+//! can still be changed; choosing "None" again clears what the template filled.
+//! The chosen template's handle is sent with `create_event`, which creates the
+//! lines' tasks.
+//!
+//! Task titles and template texts are user text and appear only as text nodes; the
+//! checklist and the templates are fetched each time the dialog opens.
 
 use leptos::{prelude::*, task::spawn_local};
 use leptos_router::hooks::use_navigate;
@@ -21,13 +29,39 @@ use crate::tasks::{
     api::{TagView, error_code},
     event_api::{create_event, list_recurring_tasks},
     messages::task_error_message,
+    recurrence::add_days,
+    template_api::{EventTemplate, list_templates},
+    validation::parse_date,
 };
 
+/// The end date of an event of `length` days that starts on `start` (date text),
+/// or `None` when the start is not a date or the end does not fit.
+fn end_of(start: &str, length: i32) -> Option<String> {
+    let start = parse_date(start).ok().flatten()?;
+    add_days(start, i64::from(length) - 1).map(|d| d.to_string())
+}
+
+/// "On the start day" or "N days before the start", or "No due date".
+fn days_text(days: Option<i32>) -> String {
+    match days {
+        None => "No due date".to_owned(),
+        Some(0) => "On the start day".to_owned(),
+        Some(1) => "1 day before the start".to_owned(),
+        Some(n) => format!("{n} days before the start"),
+    }
+}
+
 /// The create-event dialog. `open` is set by the pane's button. `today` is today's
-/// date for the calendars.
+/// date for the calendars. `template` is the chosen event template's handle (empty:
+/// none); the Templates page's Use button sets it before opening the dialog.
 #[component]
-pub fn EventDialog(open: RwSignal<bool>, #[prop(into)] today: Signal<String>) -> impl IntoView {
+pub fn EventDialog(
+    open: RwSignal<bool>,
+    #[prop(into)] today: Signal<String>,
+    #[prop(optional)] template: Option<RwSignal<String>>,
+) -> impl IntoView {
     let navigate = use_navigate();
+    let template = template.unwrap_or_else(|| RwSignal::new(String::new()));
     let name = RwSignal::new(String::new());
     let start = RwSignal::new(String::new());
     let end = RwSignal::new(String::new());
@@ -47,6 +81,74 @@ pub fn EventDialog(open: RwSignal<bool>, #[prop(into)] today: Signal<String>) ->
             }
         },
     );
+    // The event templates, read each time the dialog opens; a signal filled from
+    // an effect, so nothing reads a resource outside a Suspense (no SSR read).
+    let templates = RwSignal::new(None::<Vec<EventTemplate>>);
+    Effect::new(move |_| {
+        if open.get() {
+            spawn_local(async move {
+                let list = list_templates()
+                    .await
+                    .map(|list| list.events)
+                    .unwrap_or_default();
+                if open.get_untracked() {
+                    templates.set(Some(list));
+                }
+            });
+        } else {
+            templates.set(None);
+        }
+    });
+    let chosen = Memo::new(move |_| {
+        let id = template.get();
+        templates
+            .get()
+            .and_then(|list| list.into_iter().find(|t| t.id == id))
+    });
+    // Fills the fields when a template is chosen; clears them when "None" is
+    // chosen again. The effect's value is the template that was filled last.
+    Effect::new(move |previous: Option<Option<EventTemplate>>| {
+        let now = chosen.get();
+        // Only while open and once both lists are there; until then nothing counts
+        // as filled.
+        let (Some(checklist), Some(_), true) = (recurring.get(), templates.get(), open.get())
+        else {
+            return previous.flatten();
+        };
+        let active: Vec<String> = checklist.into_iter().map(|t| t.id).collect();
+        match &now {
+            Some(t) if previous.as_ref().and_then(|p| p.as_ref()).map(|p| &p.id) != Some(&t.id) => {
+                name.set(t.name.clone());
+                tags.set(t.tags.clone());
+                paused.set(
+                    t.pauses
+                        .iter()
+                        .filter(|id| active.contains(id))
+                        .cloned()
+                        .collect(),
+                );
+                if let Some(end_date) = end_of(&start.get_untracked(), t.length_days) {
+                    end.set(end_date);
+                }
+            }
+            None if previous.as_ref().is_some_and(Option::is_some) => {
+                name.set(String::new());
+                tags.set(Vec::new());
+                paused.set(Vec::new());
+            }
+            _ => {}
+        }
+        now
+    });
+    let pick_start = Callback::new(move |date: String| {
+        if let Some(end_date) = chosen
+            .get_untracked()
+            .and_then(|t| end_of(&date, t.length_days))
+        {
+            end.set(end_date);
+        }
+        start.set(date);
+    });
     let pick_tag = Callback::new(move |entry: Suggestion| {
         if let Suggestion::Tag(tag) = entry {
             tags.update(|list| {
@@ -68,6 +170,7 @@ pub fn EventDialog(open: RwSignal<bool>, #[prop(into)] today: Signal<String>) ->
         let handles = |ids: Vec<String>| ids.join(" ");
         let tag_handles = handles(tags.get_untracked().iter().map(|t| t.id.clone()).collect());
         let pause_handles = handles(paused.get_untracked());
+        let template_handle = chosen.get_untracked().map(|t| t.id);
         let navigate = navigate.clone();
         spawn_local(async move {
             let result = create_event(
@@ -76,6 +179,7 @@ pub fn EventDialog(open: RwSignal<bool>, #[prop(into)] today: Signal<String>) ->
                 end.get_untracked(),
                 tag_handles,
                 pause_handles,
+                template_handle,
             )
             .await;
             pending.set(false);
@@ -86,6 +190,7 @@ pub fn EventDialog(open: RwSignal<bool>, #[prop(into)] today: Signal<String>) ->
                     }
                     tags.set(Vec::new());
                     paused.set(Vec::new());
+                    template.set(String::new());
                     open.set(false);
                     navigate(&format!("/?view=event:{}", event.id), Default::default());
                 }
@@ -129,6 +234,27 @@ pub fn EventDialog(open: RwSignal<bool>, #[prop(into)] today: Signal<String>) ->
         <Modal open=open label="Create new Event" inner_open=picker_open>
             <form class="view-form" on:submit=submit>
                 <h2>"Create new Event"</h2>
+                <label for="event-template">"Template"</label>
+                <select id="event-template" name="event_template" autocomplete="off"
+                    on:change=move |ev| template.set(event_target_value(&ev))>
+                    <option value="" prop:selected=move || template.get().is_empty()>"None"</option>
+                    {move || templates.get().unwrap_or_default().into_iter().map(|t| {
+                        let id = t.id.clone();
+                        view! {
+                            <option value=t.id prop:selected=move || template.get() == id>{t.name}</option>
+                        }
+                    }).collect_view()}
+                </select>
+                {move || chosen.get().filter(|t| !t.tasks.is_empty()).map(|t| view! {
+                    <div class="template-lines">
+                        <p class="muted">"These tasks will be created:"</p>
+                        <ul>
+                            {t.tasks.into_iter().map(|line| view! {
+                                <li>{line.text}" "<span class="muted">{days_text(line.days_before)}</span></li>
+                            }).collect_view()}
+                        </ul>
+                    </div>
+                })}
                 <label for="event-name">"Name"</label>
                 <input id="event-name" name="event_name" type="text" maxlength="50" autocomplete="off"
                     prop:value=move || name.get()
@@ -136,7 +262,7 @@ pub fn EventDialog(open: RwSignal<bool>, #[prop(into)] today: Signal<String>) ->
                 <fieldset class="view-range">
                     <legend>"Dates"</legend>
                     <DateField label="Start" name="event_start" value=start today=today
-                        on_pick=Callback::new(move |d| start.set(d))/>
+                        on_pick=pick_start/>
                     <DateField label="End" name="event_end" value=end today=today
                         on_pick=Callback::new(move |d| end.set(d))/>
                 </fieldset>

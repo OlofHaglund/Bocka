@@ -235,8 +235,9 @@ pub(super) async fn all_tags(conn: &mut PgConnection) -> Result<Vec<TagView>, Ta
     Ok(rows.into_iter().map(tag_view).collect())
 }
 
-/// Deletes the tag when no task, custom view or event uses it any more, so unused
-/// tags do not count toward the 100. Runs in the caller's transaction.
+/// Deletes the tag when no task, custom view, event or event template uses it any
+/// more, so unused tags do not count toward the 100. Runs in the caller's
+/// transaction.
 pub(super) async fn delete_if_unused(
     conn: &mut PgConnection,
     tag_id: i64,
@@ -246,7 +247,8 @@ pub(super) async fn delete_if_unused(
           WHERE g.id = $1
             AND NOT EXISTS (SELECT 1 FROM task_tags tt WHERE tt.tag_id = g.id)
             AND NOT EXISTS (SELECT 1 FROM view_tags vt WHERE vt.tag_id = g.id)
-            AND NOT EXISTS (SELECT 1 FROM event_tags et WHERE et.tag_id = g.id)",
+            AND NOT EXISTS (SELECT 1 FROM event_tags et WHERE et.tag_id = g.id)
+            AND NOT EXISTS (SELECT 1 FROM event_template_tags tt WHERE tt.tag_id = g.id)",
     )
     .bind(tag_id)
     .execute(&mut *conn)

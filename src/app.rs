@@ -7,7 +7,7 @@ use leptos_router::{
     components::{Route, Router, Routes},
 };
 
-use crate::pages::{HomePage, LoginPage, SettingsPage, SetupPage};
+use crate::pages::{HomePage, LoginPage, SettingsPage, SetupPage, TemplatesPage};
 
 /// Full HTML document rendered by the server around [`App`].
 ///
@@ -50,6 +50,7 @@ pub fn App() -> impl IntoView {
                     <Route path=StaticSegment("login") view=LoginPage/>
                     <Route path=StaticSegment("setup") view=SetupPage/>
                     <Route path=StaticSegment("settings") view=SettingsPage/>
+                    <Route path=StaticSegment("templates") view=TemplatesPage/>
                 </Routes>
             </main>
         </Router>

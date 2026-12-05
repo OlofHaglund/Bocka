@@ -60,7 +60,7 @@ fn harden_private_response(response: &mut Response) {
 }
 
 /// True for responses that depend on the login state or carry credentials: the
-/// home page `/`, the setup, login, settings and change-password pages, the backup
+/// home page `/`, the setup, login, settings, templates and change-password pages, the backup
 /// and restore routes and the server functions under `/api/`.
 pub fn is_private(path: &str) -> bool {
     matches!(
@@ -69,6 +69,7 @@ pub fn is_private(path: &str) -> bool {
             | "/login"
             | "/password"
             | "/settings"
+            | "/templates"
             | "/settings/backup.json"
             | "/settings/restore"
     ) || path.starts_with("/api/")
@@ -100,7 +101,7 @@ async fn is_set_up(state: &AuthState) -> bool {
 /// Where a page `GET` must be redirected, if anywhere (the route table in
 /// `design/login-screen.md`). Before setup every page goes to `/setup`, except
 /// `/setup` itself, `/healthz`, `/sw.js`, `/pkg/` and `/api/`. After setup `/setup` and
-/// `/login` lead away when they are not needed, `/`, `/settings` and `/password` need a login,
+/// `/login` lead away when they are not needed, `/`, `/settings`, `/templates` and `/password` need a login,
 /// and `/password` leads on to `/settings` (AU007, APP003).
 pub fn page_redirect(
     method: &Method,
@@ -120,7 +121,7 @@ pub fn page_redirect(
     match (path, logged_in) {
         ("/setup", false) => Some("/login"),
         ("/setup" | "/login", true) => Some("/"),
-        ("/" | "/password" | "/settings", false) => Some("/login"),
+        ("/" | "/password" | "/settings" | "/templates", false) => Some("/login"),
         ("/password", true) => Some("/settings"),
         _ => None,
     }

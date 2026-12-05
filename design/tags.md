@@ -42,7 +42,7 @@ Schema:
 
 - **Resolve or create** (one rule for the title, for the detail view and for the pane): look up `name_key`; if missing, insert with `ON CONFLICT (name_key) DO NOTHING` and read the row again. Two concurrent requests that create `#Work` and `#work` end with one tag. It runs under the `instance` lock as well.
 - **Limits (per instance):** at most **10 tags on a task** (`tag_count`), at most **100 tags** (`tag_limit`), at most **20 new tags per rolling minute** (`tag_rate`, counted from `tags.created_at`). Checked in the locked transaction after the task limits (`task_total`, `task_limit`, `task_rate`).
-- **Removal:** removing a tag from a task deletes the link. If the tag then has no task and no custom view (`view_tags`), the tag row is deleted in the same transaction, so unused tags do not use up the 100. A tag that only has completed tasks stays until those tasks are deleted (TK007).
+- **Removal:** removing a tag from a task deletes the link. If the tag then has no task, custom view (`view_tags`), event (`event_tags`) or event template (`event_template_tags`, [templates.md](templates.md)), the tag row is deleted in the same transaction, so unused tags do not use up the 100. A tag that only has completed tasks stays until those tasks are deleted (TK007).
 - A tag handle (`public_id`) names a tag in requests, never the database id (conventions). Selecting an existing tag by name (typing) resolves it by `name_key`, so a name never creates a second tag.
 
 ## Listing and autocomplete

@@ -1,6 +1,6 @@
 //! Pages: first-run setup and login. The home page (tasks) is in [`home`], the
 //! settings page (backup, restore, change password, notifications, theme, log out)
-//! in [`settings`].
+//! in [`settings`], the templates page (TK008, EV002) in [`templates`].
 //!
 //! Forms are [`ActionForm`]s: a normal POST without JavaScript, a fetch when
 //! hydrated. Errors arrive as an `?error=<code>` query parameter and are shown
@@ -29,10 +29,14 @@ mod tag_chips;
 mod tag_suggest;
 mod task_dialog;
 mod task_rows;
+mod template_dialogs;
+mod template_menu;
+mod templates;
 mod view_dialog;
 
 pub use home::HomePage;
 pub use settings::SettingsPage;
+pub use templates::TemplatesPage;
 
 /// Centred card with the app name and a page title.
 #[component]

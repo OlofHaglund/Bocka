@@ -89,6 +89,9 @@ Rendering tests (SSR HTML):
 - Redirects after create or check always go to `/?view=<today|tomorrow|all>`, also for hostile `view` input.
 - The server exposes no server function or route for pinning (test of the registered function list). The functions for views and tags are those of TA001, TA002 and VL002 only.
 
+Mobile (Home-Screen.md "Mobile"):
+- `/` has the hamburger button (`aria-label="Menu"`, `aria-expanded="false"`, `aria-controls` naming the left pane) and the left pane keeps all its links; the stylesheet hides the pane at a width of at most 700px unless the menu is open and shows the button only at that width; the no-script link to `#left-pane` is present.
+
 ### Assumptions / known gaps
 
 See [known-gaps.md](../known-gaps.md).

@@ -3,7 +3,8 @@
 //! text caret, the notification permission, service worker and push
 //! subscription of reminders (TK006) and the notification switch (APP005,
 //! APP006), the theme cookie (APP007) and the context menu's focus and
-//! long-press handling (VL003, TK007). In the server build (and when only checking the code) the same
+//! long-press handling (VL003, TK007), focus moves and closing a pop-up on a press
+//! outside it (AS-64). In the server build (and when only checking the code) the same
 //! functions exist as no-ops, so components compile for both targets; they are
 //! only ever called from event handlers and effects that run in the browser.
 
@@ -185,6 +186,12 @@ export function on_push_message(done) {
 }
 export function set_caret(el, pos) { if (el && el.setSelectionRange) el.setSelectionRange(pos, pos); }
 export function caret(el) { return (el && el.selectionStart) || 0; }
+export function focus_id(id) {
+  requestAnimationFrame(() => {
+    const el = document.getElementById(id);
+    if (el && el.focus) el.focus();
+  });
+}
 "#)]
     extern "C" {
         /// Writes the `tz` cookie when it is missing or different; true if it changed.
@@ -245,6 +252,9 @@ export function caret(el) { return (el && el.selectionStart) || 0; }
         pub fn set_caret(el: &Element, pos: u32);
         /// The caret position of an input or text area (UTF-16 units).
         pub fn caret(el: &Element) -> u32;
+        /// Moves focus to the element with id `id` after the next frame is drawn,
+        /// so an element that a signal is just showing can take it.
+        pub fn focus_id(id: &str);
     }
 }
 
@@ -279,6 +289,33 @@ pub fn unsubscribe_push(done: impl FnOnce(String) + 'static) {
 pub fn on_push_message(done: impl Fn() + 'static) {
     let callback = wasm_bindgen::closure::Closure::<dyn Fn()>::new(done).into_js_value();
     imp::on_push_message_js(&callback);
+}
+
+/// Sets `open` to false when a pointer press lands outside every element that
+/// `inside` returns (elements not drawn yet are `None`). Only listens while `open`
+/// is true; the listener is removed with the component (AS-64, "press outside").
+#[cfg(feature = "hydrate")]
+pub fn close_on_press_outside(
+    open: leptos::prelude::RwSignal<bool>,
+    inside: impl Fn() -> Vec<Option<leptos::web_sys::Element>> + 'static,
+) {
+    use leptos::{prelude::*, wasm_bindgen::JsCast, web_sys::Node};
+    let handle = window_event_listener(leptos::ev::pointerdown, move |ev| {
+        if !open.try_get_untracked().unwrap_or(false) {
+            return;
+        }
+        let Some(target) = ev.target().and_then(|t| t.dyn_into::<Node>().ok()) else {
+            return;
+        };
+        let pressed_inside = inside()
+            .iter()
+            .flatten()
+            .any(|el| el.contains(Some(&target)));
+        if !pressed_inside {
+            open.set(false);
+        }
+    });
+    on_cleanup(move || handle.remove());
 }
 
 #[cfg(feature = "hydrate")]
@@ -345,7 +382,26 @@ mod noop {
     pub fn dismiss_reminder(_: &str) {}
     /// No-op outside the browser.
     pub fn on_push_message(_: impl Fn() + 'static) {}
+    /// No-op outside the browser.
+    pub fn focus_id(_: &str) {}
+    /// No-op outside the browser: there are no pointer presses on the server.
+    pub fn close_on_press_outside(
+        _: leptos::prelude::RwSignal<bool>,
+        _: impl Fn() -> Vec<Option<Element>> + 'static,
+    ) {
+    }
 }
 
 #[cfg(not(feature = "hydrate"))]
 pub use noop::*;
+
+/// A flag that is false in the server HTML and turns true once the page is
+/// hydrated (effects only run in the browser). Pages render it as `data-js` on
+/// their layout, so the stylesheet hides the mobile pane and create form only
+/// when JavaScript can show them again (`design/Home-Screen.md` "Mobile").
+pub fn hydrated() -> leptos::prelude::ReadSignal<bool> {
+    use leptos::prelude::*;
+    let (read, write) = signal(false);
+    Effect::new(move |_| write.set(true));
+    read
+}

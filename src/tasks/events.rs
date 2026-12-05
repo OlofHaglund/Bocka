@@ -52,7 +52,7 @@ fn required_date(raw: &str) -> Result<CalDate, DateError> {
 /// Parses the task handles to pause: each must be well formed (else
 /// [`TaskError::Gone`]), duplicates count once, at most [`MAX_EVENT_PAUSES`]
 /// remain ([`ViewError::EventPauses`]).
-fn parse_pause_handles(raw: &str) -> Result<Vec<String>, TaskError> {
+pub fn parse_pause_handles(raw: &str) -> Result<Vec<String>, TaskError> {
     let mut handles: Vec<String> = Vec::new();
     for word in raw.split_whitespace() {
         let handle = parse_handle(word).ok_or(TaskError::Gone)?;

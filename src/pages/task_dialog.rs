@@ -9,6 +9,8 @@
 //! old answer can never overwrite a newer value. The state lives in the page, not
 //! in the dialog's content, so a save that finishes after the dialog closed is
 //! harmless. User text is set through element properties or as text nodes only.
+//! "Save as template" (TK008) goes through the same queue, so it saves the task as
+//! it is after the changes made before it.
 
 use std::collections::VecDeque;
 
@@ -29,6 +31,7 @@ use crate::tasks::{
     messages::task_error_message,
     recurrence::{RecurText, Rule, parse_fields},
     tag_api::{add_task_tag, remove_task_tag},
+    template_api::save_task_as_template,
 };
 
 /// One change waiting to be saved.
@@ -45,6 +48,8 @@ enum SaveKind {
     AddTag(String),
     /// Remove the tag with this handle.
     RemoveTag(String),
+    /// Save the task as a new task template (TK008), after the changes before it.
+    SaveAsTemplate,
 }
 
 /// A change and the task it is for (the dialog may show another task by the time
@@ -110,6 +115,10 @@ pub struct DetailState {
     dates_bad: RwSignal<bool>,
     /// The status line.
     status: RwSignal<Status>,
+    /// The result of "Save as template": `Ok` or the error code; `None` before.
+    template_note: RwSignal<Option<Result<(), String>>>,
+    /// True while a "Save as template" is waiting or running.
+    template_pending: RwSignal<bool>,
     /// Changes waiting to be saved.
     queue: StoredValue<VecDeque<SaveOp>>,
     /// True while the queue is being worked off.
@@ -141,6 +150,8 @@ impl DetailState {
             description_bad: RwSignal::new(false),
             dates_bad: RwSignal::new(false),
             status: RwSignal::new(Status::Idle),
+            template_note: RwSignal::new(None),
+            template_pending: RwSignal::new(false),
             queue: StoredValue::new(VecDeque::new()),
             busy: StoredValue::new(false),
             refresh,
@@ -159,6 +170,8 @@ impl DetailState {
         self.title_bad.set(false);
         self.description_bad.set(false);
         self.dates_bad.set(false);
+        self.template_note.set(None);
+        self.template_pending.set(false);
         self.queue.update_value(VecDeque::clear);
         self.open.set(true);
         spawn_local(async move {
@@ -227,7 +240,12 @@ impl DetailState {
     /// Runs one change and shows its result. True when it was saved.
     async fn run(self, op: SaveOp) -> bool {
         let SaveOp { task, kind } = op;
+        if kind == SaveKind::SaveAsTemplate {
+            self.save_as_template(task).await;
+            return false;
+        }
         let (result, bad) = match kind {
+            SaveKind::SaveAsTemplate => return false,
             SaveKind::Title(text) => (
                 update_task_title(task.clone(), text).await,
                 Some(self.title_bad),
@@ -282,6 +300,26 @@ impl DetailState {
                 }
                 self.status.set(Status::Failed(error_code(&e)));
                 false
+            }
+        }
+    }
+
+    /// Saves the task as a template and shows the result in the dialog when it still
+    /// shows that task. The task itself does not change.
+    async fn save_as_template(self, task: String) {
+        let result = save_task_as_template(task.clone()).await;
+        self.template_pending.set(false);
+        if self.task.get_untracked().as_deref() != Some(task.as_str()) {
+            return;
+        }
+        match result {
+            Ok(_) => {
+                self.status.set(Status::Idle);
+                self.template_note.set(Some(Ok(())));
+            }
+            Err(e) => {
+                self.status.set(Status::Idle);
+                self.template_note.set(Some(Err(error_code(&e))));
             }
         }
     }
@@ -509,6 +547,13 @@ pub fn TaskDialog(
                             create=CreateEntry::Always on_pick=add_tag open=picker_open/>
                     </div>
                     <div class="detail-actions">
+                        <button type="button" class="secondary"
+                            disabled=move || state.template_pending.get()
+                            on:click=move |_| {
+                                state.template_note.set(None);
+                                state.template_pending.set(true);
+                                state.save(SaveKind::SaveAsTemplate);
+                            }>"Save as template"</button>
                         <button type="button" class="danger" on:click=move |_| {
                             if let Some(task) = state.task.get_untracked() {
                                 state.open.set(false);
@@ -516,6 +561,17 @@ pub fn TaskDialog(
                             }
                         }>"Delete"</button>
                     </div>
+                    {move || state.template_note.get().map(|note| match note {
+                        Ok(()) => view! {
+                            <p class="template-note" role="status">
+                                "Saved as template. "
+                                <a href="/templates">"Manage templates"</a>
+                            </p>
+                        }.into_any(),
+                        Err(code) => view! {
+                            <p class="field-error" role="alert">{task_error_message(&code)}</p>
+                        }.into_any(),
+                    })}
                 </div>
             </Show>
             <p class="status-line" role="status" aria-live="polite">

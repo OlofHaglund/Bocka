@@ -1,5 +1,5 @@
-//! Backup and restore (APP001, APP002): the JSON file of all tasks, tags, views and
-//! events, and the routes that make and read it. Server-only.
+//! Backup and restore (APP001, APP002): the JSON file of all tasks, tags, views,
+//! events and templates, and the routes that make and read it. Server-only.
 //!
 //! - [`v1`]: the typed records of format version 1 (`design/backup-format.md`).
 //! - [`format`]: the envelope check and the reader dispatch per version.

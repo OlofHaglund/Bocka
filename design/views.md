@@ -75,7 +75,11 @@ One fixed SQL text per list query (active and completed), joined to the view row
 
 ## What a row shows
 
-Applies to the active and completed areas. From the row design in [TK002-task.md](TK002-task.md): the checkbox, the title, on the right the tags of the task and the due date as `YYYY-MM-DD` if set. There is no due time (tasks have dates only). If the start date is after today, the row also shows "starts YYYY-MM-DD" in muted text. Overdue rows get no special styling.
+Applies to the active and completed areas. From the row design in [TK002-task.md](TK002-task.md): the checkbox, the title, on the right the tags of the task and the due date as `YYYY-MM-DD` if set. There is no due time (tasks have dates only). If the start date is after today, the row also shows "starts YYYY-MM-DD" in muted text. An **overdue** active task (due date before today in the owner's time zone)
+shows its due date in red (the existing `--error` colour token, contrast at least 4.5:1
+in both themes) followed by a visually hidden " (overdue)" for screen readers
+(owner decision for the colour, TK002). Completed rows, start dates and tasks
+without a due date are never red. A task due today is not overdue.
 
 - The **checkbox** is the only control that ticks the task. Its accessible name is the title through `aria-labelledby` (conventions).
 - The **title** is a `<button type="button">` outside the checkbox's label. Clicking it opens the task's detail view (TK004). The task handle is in the row's form field only.

@@ -616,13 +616,16 @@ async fn rows_hide_the_year_only_in_the_current_year(pool: PgPool) {
     add(&pool, "next year", Some(&format!("{next}-05-07")), None).await;
     let reply = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
     let html = markup(&reply.body);
-    assert!(
-        html.contains("<span class=\"task-due\">03-05</span>"),
-        "{html}"
-    );
-    assert!(!html.contains(&format!("{year}-03-05</span>")), "{html}");
-    assert!(html.contains(&format!("<span class=\"task-due\">{last}-04-06</span>")));
-    assert!(html.contains(&format!("<span class=\"task-due\">{next}-05-07</span>")));
+    // A date before today is overdue (design/views.md) and gets the extra class
+    // and hidden text; the shown date is the same.
+    let due = |text: &str| {
+        html.contains(&format!("<span class=\"task-due\">{text}</span>"))
+            || html.contains(&format!("<span class=\"task-due overdue\">{text}<"))
+    };
+    assert!(due("03-05"), "{html}");
+    assert!(!html.contains(&format!("{year}-03-05<")), "{html}");
+    assert!(due(&format!("{last}-04-06")), "{html}");
+    assert!(due(&format!("{next}-05-07")), "{html}");
 }
 
 /// A future start date of the current year is also shown without the year.

@@ -2,7 +2,7 @@
 //! `design/deleting.md`, "Context menu").
 //!
 //! One menu per page, drawn at the pointer (or at the element, for the keyboard)
-//! with one item, "Delete". It opens on `contextmenu` (right-click, and long-press
+//! with the item "Delete" (and "Save as template" on an event, EV002). It opens on `contextmenu` (right-click, and long-press
 //! on touch through a small browser helper) and on the `ContextMenu` key or
 //! `Shift+F10` on the focused link or row title. `role="menu"` with
 //! `role="menuitem"`; focus moves into it; Up and Down move, Escape closes and
@@ -117,10 +117,58 @@ impl Default for MenuState {
     }
 }
 
-/// The menu itself: nothing while closed. "Delete" closes the menu and calls
-/// `on_delete` with the target.
+/// The shell of a menu (shared by the context menu and the create form's templates
+/// menu, TK008): a backdrop that closes it on a click, and the `role="menu"` list
+/// with the keys: Up and Down move between the `role="menuitem"` entries, Escape
+/// and Tab call `on_close(true)` (focus goes back), a click on the backdrop
+/// `on_close(false)`. `children` are the `<li role="none">` entries.
 #[component]
-pub fn ContextMenu(state: MenuState, on_delete: Callback<MenuTarget>) -> impl IntoView {
+pub fn MenuPopup(
+    label: &'static str,
+    on_close: Callback<bool>,
+    children: Children,
+) -> impl IntoView {
+    view! {
+        <div class="context-menu-backdrop"
+            on:click=move |_| on_close.run(false)
+            on:contextmenu=move |ev| {
+                ev.prevent_default();
+                on_close.run(false);
+            }></div>
+        <ul class="context-menu" role="menu" aria-label=label
+            on:keydown=move |ev: KeyboardEvent| {
+                let menu = ev.current_target().and_then(|t| t.dyn_into::<Element>().ok());
+                match ev.key().as_str() {
+                    "Escape" | "Tab" => {
+                        // Not further: the mobile create form closes on Escape too.
+                        ev.prevent_default();
+                        ev.stop_propagation();
+                        on_close.run(true);
+                    }
+                    "ArrowDown" | "ArrowUp" => {
+                        ev.prevent_default();
+                        if let Some(menu) = menu {
+                            let delta = if ev.key() == "ArrowDown" { 1 } else { -1 };
+                            browser::menu_step(&menu, delta);
+                        }
+                    }
+                    _ => {}
+                }
+            }>
+            {children()}
+        </ul>
+    }
+}
+
+/// The menu itself: nothing while closed. "Delete" closes the menu and calls
+/// `on_delete` with the target. With `on_template`, an event also gets "Save as
+/// template" before "Delete" (EV002), which closes the menu and calls it.
+#[component]
+pub fn ContextMenu(
+    state: MenuState,
+    on_delete: Callback<MenuTarget>,
+    #[prop(optional)] on_template: Option<Callback<MenuTarget>>,
+) -> impl IntoView {
     Effect::new(move |_| browser::install_long_press());
     Effect::new(move |_| {
         if let Some(request) = state.0.get() {
@@ -130,38 +178,29 @@ pub fn ContextMenu(state: MenuState, on_delete: Callback<MenuTarget>) -> impl In
     move || {
         state.0.get().map(|request| {
             let MenuRequest { target, .. } = request;
+            let save = on_template
+                .filter(|_| matches!(target, MenuTarget::Event { .. }))
+                .map(|on_template| {
+                    let target = target.clone();
+                    view! {
+                        <li role="none">
+                            <button type="button" role="menuitem" on:click=move |_| {
+                                state.close(false);
+                                on_template.run(target.clone());
+                            }>"Save as template"</button>
+                        </li>
+                    }
+                });
             view! {
-                <div class="context-menu-backdrop"
-                    on:click=move |_| state.close(false)
-                    on:contextmenu=move |ev| {
-                        ev.prevent_default();
-                        state.close(false);
-                    }></div>
-                <ul class="context-menu" role="menu" aria-label="Actions"
-                    on:keydown=move |ev: KeyboardEvent| {
-                        let menu = ev.current_target().and_then(|t| t.dyn_into::<Element>().ok());
-                        match ev.key().as_str() {
-                            "Escape" | "Tab" => {
-                                ev.prevent_default();
-                                state.close(true);
-                            }
-                            "ArrowDown" | "ArrowUp" => {
-                                ev.prevent_default();
-                                if let Some(menu) = menu {
-                                    let delta = if ev.key() == "ArrowDown" { 1 } else { -1 };
-                                    browser::menu_step(&menu, delta);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }>
+                <MenuPopup label="Actions" on_close=Callback::new(move |restore| state.close(restore))>
+                    {save}
                     <li role="none">
                         <button type="button" role="menuitem" on:click=move |_| {
                             state.close(false);
                             on_delete.run(target.clone());
                         }>"Delete"</button>
                     </li>
-                </ul>
+                </MenuPopup>
             }
         })
     }

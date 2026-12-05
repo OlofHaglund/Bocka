@@ -14,6 +14,7 @@ use super::{
     recur_store,
     recurrence::{Pause, after_pause, shifted_start, skip_pauses},
     service::{lock_instance, pause_windows},
+    template_store,
     validation::{CalDate, parse_date},
     view_store::{check_limits, name_in_use, resolve_tags, view_gone},
 };
@@ -22,20 +23,36 @@ use super::{
 /// instance lock already rules out; kept as a second layer).
 const NAME_INDEX: &str = "events_name_key";
 
+/// Validates the form, then creates the event (EV001), without a template; see
+/// [`create_event_from`].
+pub async fn create_event(
+    pool: &PgPool,
+    form: &EventForm<'_>,
+    now: Option<i64>,
+) -> Result<EventLink, TaskError> {
+    create_event_from(pool, form, None, now).await
+}
+
 /// Validates the form, then creates the event.
 ///
 /// Validation first ([`validate_event`]; nothing is written on failure). Then, in
-/// one transaction that locks the instance row: the tag handles are resolved
+/// one transaction that locks the instance row: the event template named by
+/// `template` is read when one is given (EV002; empty is none, malformed or unknown
+/// is `template_gone`), the tag handles are resolved
 /// (`tag_gone`), the task handles must be active recurring tasks (`task_gone`),
 /// the shared limits are checked ([`check_limits`]), the name must be free among
 /// views and events (`view_name_taken`), then the event, its tags and its pauses
 /// are inserted, and every selected task whose due date is inside the period
-/// moves to its first occurrence after the end ([`move_out_of_period`]). Returns
-/// the new event. `now` is the clock for the rate window and `created_at`
-/// (`None`: the database clock). Handles are never logged.
-pub async fn create_event(
+/// moves to its first occurrence after the end ([`move_out_of_period`]). Last, one
+/// task per line of the template is created with the event's tags (the ones sent
+/// with the form) and a due date the line's days before the start
+/// ([`template_store::create_line_task`]); a task or tag limit fails the whole
+/// create. Returns the new event. `now` is the clock for the rate window and
+/// `created_at` (`None`: the database clock). Handles are never logged.
+pub async fn create_event_from(
     pool: &PgPool,
     form: &EventForm<'_>,
+    template: Option<&str>,
     now: Option<i64>,
 ) -> Result<EventLink, TaskError> {
     let new = validate_event(form).inspect_err(|e| {
@@ -47,6 +64,10 @@ pub async fn create_event(
     })?;
     let mut tx = pool.begin().await?;
     lock_instance(&mut tx).await?;
+    let lines = match template.filter(|t| !t.is_empty()) {
+        Some(handle) => template_store::event_template_lines(&mut tx, handle).await?,
+        None => Vec::new(),
+    };
     let tag_ids = resolve_tags(&mut tx, &new.tags).await?;
     let task_ids = resolve_recurring(&mut tx, &new.pauses).await?;
     check_limits(&mut tx, now).await?;
@@ -70,12 +91,17 @@ pub async fn create_event(
     .execute(&mut *tx)
     .await?;
     let moved = move_out_of_period(&mut tx, &task_ids, &new).await?;
+    let event_tags = new.tags.join(" ");
+    for line in &lines {
+        template_store::create_line_task(&mut tx, line, new.start, &event_tags, now).await?;
+    }
     tx.commit().await?;
     leptos::logging::log!(
-        "event created: name_length={} tags={} pauses={} moved={moved}",
+        "event created: name_length={} tags={} pauses={} moved={moved} tasks={}",
         new.name.chars().count(),
         tag_ids.len(),
-        task_ids.len()
+        task_ids.len(),
+        lines.len()
     );
     Ok(EventLink {
         id: handle,
@@ -89,7 +115,7 @@ pub async fn create_event(
 /// Resolves the task handles to ids; each must name an active, unfinished
 /// recurring task, any miss is [`TaskError::Gone`] for the whole call (the same
 /// for malformed, unknown, completed and non-recurring tasks).
-async fn resolve_recurring(
+pub(super) async fn resolve_recurring(
     conn: &mut PgConnection,
     handles: &[String],
 ) -> Result<Vec<i64>, TaskError> {

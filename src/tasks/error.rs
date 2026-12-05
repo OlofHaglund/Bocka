@@ -6,6 +6,7 @@ use super::{
     custom_views::ViewError,
     recurrence::RecurError,
     tags::{TagError, TitleInputError},
+    templates::TemplateError,
     validation::{DateError, DescriptionError, RemindError, TitleError},
 };
 
@@ -27,6 +28,8 @@ pub enum TaskError {
     Tag(TagError),
     /// A view broke a rule or a limit.
     View(ViewError),
+    /// A template broke a rule or a limit, or is gone (TK008, EV002).
+    Template(TemplateError),
     /// The push endpoint is not an allowed push-service address (TK006-A1).
     PushEndpoint,
     /// The push subscription keys are malformed.
@@ -72,6 +75,7 @@ impl TaskError {
             Self::Description(DescriptionError::BadChars) => "description_chars",
             Self::Tag(e) => e.code(),
             Self::View(e) => e.code(),
+            Self::Template(e) => e.code(),
             Self::Unauthenticated => "unauthenticated",
             Self::LimitReached => "task_limit",
             Self::TotalReached => "task_total",
@@ -135,6 +139,12 @@ impl From<TagError> for TaskError {
 impl From<ViewError> for TaskError {
     fn from(err: ViewError) -> Self {
         Self::View(err)
+    }
+}
+
+impl From<TemplateError> for TaskError {
+    fn from(err: TemplateError) -> Self {
+        Self::Template(err)
     }
 }
 
