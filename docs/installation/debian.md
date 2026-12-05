@@ -131,6 +131,16 @@ systemctl --user status bocka-app
 systemctl --user enable --now podman-auto-update.timer
 ```
 
+The timer runs every day at midnight (server time), with a random delay of up to 15 minutes. If the server was off at that time, the update runs after the next start.
+
+To update right away, run this as the user that runs Bocka:
+
+```bash
+podman auto-update
+```
+
+Add `--dry-run` to only check whether there are new images.
+
 The `main` tag is the development build, updated on every change to the main branch.
 
 Verify that Bocka is running on http://localhost:3000
