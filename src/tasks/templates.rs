@@ -10,6 +10,7 @@ use super::{
     custom_views::{ViewError, parse_tag_handles, validate_name},
     error::TaskError,
     events::parse_pause_handles,
+    phases::Phase,
     recurrence::{RecurFields, Rule, parse_recurrence},
     tags::{name_key, parse_title},
     validation::{
@@ -174,8 +175,12 @@ pub fn validate_task_template(form: &TaskTemplateForm<'_>) -> Result<NewTaskTemp
 pub struct TemplateLine {
     /// The trimmed text with its `#tag` words.
     pub text: String,
-    /// Days before the event's start for the due date; `None`: no due date.
+    /// The line's number of days for its phase (EV001 phases): days before the
+    /// start (`before`), 0 for `start_day`, days after the start (`during`), days
+    /// after the end (`after`); `None`: no due date.
     pub days_before: Option<i32>,
+    /// The phase of the created task in the event.
+    pub phase: Phase,
 }
 
 /// The request values of an event template, all as typed (text).
@@ -211,12 +216,15 @@ pub struct NewEventTemplate {
 }
 
 /// Splits the `tasks` field of `save_event_template` into lines: lines are
-/// separated by a line feed, and each line is the days before the start, a tab
-/// and the text (`3\tPack #travel`; empty days: no due date). A line without a tab
-/// is all text. Neither character can be part of a valid text (titles have no
-/// control characters). An empty field has no lines. More than
-/// [`MAX_TEMPLATE_TASKS`] lines is `template_tasks`; each line is then checked with
-/// [`validate_line`].
+/// separated by a line feed, and each line is the days, a tab and the text
+/// (`3\tPack #travel`; empty days: no due date), or the phase, a tab, the days, a
+/// tab and the text (`during\t2\tSwim`; EV001 phases). A line without a tab is all
+/// text; without a phase the phase is `before`; a first field of digits is always
+/// the days. Neither character can be part of a
+/// valid text (titles have no control characters). An empty field has no lines.
+/// More than [`MAX_TEMPLATE_TASKS`] lines is `template_tasks`; each line is then
+/// checked with [`validate_line`]. The `during` limit that depends on the length is
+/// checked by [`check_line_lengths`].
 pub fn parse_lines(raw: &str) -> Result<Vec<TemplateLine>, TaskError> {
     if raw.is_empty() {
         return Ok(Vec::new());
@@ -227,24 +235,65 @@ pub fn parse_lines(raw: &str) -> Result<Vec<TemplateLine>, TaskError> {
     }
     lines
         .into_iter()
-        .map(|line| match line.split_once('\t') {
-            Some((days, text)) => validate_line(text, days),
-            None => validate_line(line, ""),
+        .map(|line| {
+            let parts: Vec<&str> = line.splitn(3, '\t').collect();
+            match parts.as_slice() {
+                // A first field of digits (or empty) is the days of a line without
+                // a phase whose text has a tab (refused by the title rules).
+                [first, ..] if first.bytes().all(|b| b.is_ascii_digit()) => {
+                    match line.split_once('\t') {
+                        Some((days, text)) => validate_line(text, "", days),
+                        None => validate_line(line, "", ""),
+                    }
+                }
+                [phase, days, text] => validate_line(text, phase, days),
+                [days, text] => validate_line(text, "", days),
+                _ => validate_line(line, "", ""),
+            }
         })
         .collect()
 }
 
 /// Checks one task line: the text with the task template text rules
-/// ([`validate_template_text`]), then the days (`template_offset`).
-pub fn validate_line(text: &str, days: &str) -> Result<TemplateLine, TaskError> {
+/// ([`validate_template_text`]), the phase (empty is `before`; another word than
+/// the four phases is `event_phase`), then the days (`template_offset`: 0 to
+/// [`OFFSET_MAX`]; a `start_day` line has 0 or none).
+pub fn validate_line(text: &str, phase: &str, days: &str) -> Result<TemplateLine, TaskError> {
     let text = validate_template_text(text)?;
+    let phase = if phase.is_empty() {
+        Phase::Before
+    } else {
+        Phase::parse(phase).ok_or(TaskError::EventPhase)?
+    };
     let days_before = parse_offset(days)?;
-    Ok(TemplateLine { text, days_before })
+    if phase == Phase::StartDay && days_before.is_some_and(|n| n != 0) {
+        return Err(TemplateError::Offset.into());
+    }
+    Ok(TemplateLine {
+        text,
+        days_before,
+        phase,
+    })
+}
+
+/// Checks the lines against the event's length (EV001 phases): a `during` line's
+/// days must be less than `length` (0 is the start day, length − 1 the last day),
+/// else `template_offset`.
+pub fn check_line_lengths(lines: &[TemplateLine], length: i32) -> Result<(), TemplateError> {
+    let too_long = lines
+        .iter()
+        .any(|line| line.phase == Phase::During && line.days_before.is_some_and(|n| n >= length));
+    if too_long {
+        Err(TemplateError::Offset)
+    } else {
+        Ok(())
+    }
 }
 
 /// Validates an event template in this order: name (the view and event name
 /// rules), length (`template_length`), tags (format, at most 10, at least one:
-/// `event_tags`), pauses (format, at most 50), task lines.
+/// `event_tags`), pauses (format, at most 50), task lines (with their phase and
+/// the `during` limit of the length).
 pub fn validate_event_template(
     form: &EventTemplateForm<'_>,
 ) -> Result<NewEventTemplate, TaskError> {
@@ -257,6 +306,7 @@ pub fn validate_event_template(
     }
     let pauses = parse_pause_handles(form.pauses)?;
     let tasks = parse_lines(form.tasks)?;
+    check_line_lengths(&tasks, length)?;
     Ok(NewEventTemplate {
         name_key: name_key(&name),
         name,

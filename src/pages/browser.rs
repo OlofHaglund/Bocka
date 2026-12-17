@@ -4,7 +4,8 @@
 //! subscription of reminders (TK006) and the notification switch (APP005,
 //! APP006), the theme cookie (APP007) and the context menu's focus and
 //! long-press handling (VL003, TK007), focus moves and closing a pop-up on a press
-//! outside it (AS-64). In the server build (and when only checking the code) the same
+//! outside it (AS-64), and dragging a task onto another (TK010: the drag data, the
+//! drop effect and the drop target under a finger). In the server build (and when only checking the code) the same
 //! functions exist as no-ops, so components compile for both targets; they are
 //! only ever called from event handlers and effects that run in the browser.
 
@@ -106,10 +107,19 @@ async function subscribe(key, force) {
 export function subscribe_push(key, force, done) {
   subscribe(key, force).then(done, () => done('error'));
 }
+export function register_worker() {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+}
 export function set_theme(value) {
   if (value !== 'system' && value !== 'light' && value !== 'dark') return;
   document.cookie = 'theme=' + value + '; Path=/; Max-Age=31536000; SameSite=Lax; Secure';
   document.documentElement.setAttribute('data-theme', value);
+  const bars = document.querySelectorAll('meta[name="theme-color"]');
+  bars.forEach((bar, i) => {
+    const dark = value === 'dark' || (value === 'system' && i === 1);
+    bar.setAttribute('content', dark ? '#131316' : '#f5f5f7');
+  });
 }
 export function document_theme() {
   return document.documentElement.getAttribute('data-theme') || 'system';
@@ -154,6 +164,8 @@ export function install_long_press() {
     const touch = ev.touches[0];
     const target = ev.target && ev.target.closest ? ev.target.closest('[data-menu]') : null;
     if (!target) return;
+    // A long press on a drag handle starts a drag (TK010), not the menu.
+    if (ev.target.closest('.drag-handle')) return;
     timer = setTimeout(() => {
       timer = null;
       target.dispatchEvent(new MouseEvent('contextmenu', {
@@ -186,6 +198,33 @@ export function on_push_message(done) {
 }
 export function set_caret(el, pos) { if (el && el.setSelectionRange) el.setSelectionRange(pos, pos); }
 export function caret(el) { return (el && el.selectionStart) || 0; }
+export function text_selected() {
+  const sel = window.getSelection ? window.getSelection() : null;
+  return !!sel && !sel.isCollapsed && sel.toString().length > 0;
+}
+export function drag_start(ev, row) {
+  const dt = ev.dataTransfer;
+  if (!dt) return;
+  // Firefox starts a drag only with data; the data itself is never read.
+  dt.setData('text/plain', '');
+  dt.effectAllowed = 'move';
+  if (row && dt.setDragImage) dt.setDragImage(row, 16, 16);
+}
+export function allow_drop(ev) {
+  ev.preventDefault();
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'move';
+}
+export function drop_target_at(x, y) {
+  const el = document.elementFromPoint(x, y);
+  if (!el || !el.closest) return '';
+  if (el.closest('.drop-zone')) return 'zone';
+  const row = el.closest('li');
+  if (!row || !row.classList.contains('drop-target')) return '';
+  // The row's own title button (not a nested subtask's) has the id task-title-<handle>.
+  const title = row.querySelector(':scope > form > button.task-title');
+  const prefix = 'task-title-';
+  return title && title.id.startsWith(prefix) ? title.id.slice(prefix.length) : '';
+}
 export function focus_id(id) {
   requestAnimationFrame(() => {
     const el = document.getElementById(id);
@@ -220,6 +259,9 @@ export function focus_id(id) {
         pub fn push_off() -> bool;
         /// Remembers that notifications were switched off (true) or on (false).
         pub fn set_push_off(off: bool);
+        /// Registers the service worker `/sw.js` (APP008: the offline page). Does not
+        /// ask for anything; a browser without service workers is left alone.
+        pub fn register_worker();
         /// Stores the theme cookie and sets `data-theme` on `<html>`; only the three
         /// fixed words are accepted.
         pub fn set_theme(value: &str);
@@ -252,9 +294,23 @@ export function focus_id(id) {
         pub fn set_caret(el: &Element, pos: u32);
         /// The caret position of an input or text area (UTF-16 units).
         pub fn caret(el: &Element) -> u32;
+        /// True when the owner has selected text on the page (a drag to copy, not a
+        /// plain click).
+        pub fn text_selected() -> bool;
         /// Moves focus to the element with id `id` after the next frame is drawn,
         /// so an element that a signal is just showing can take it.
         pub fn focus_id(id: &str);
+        /// Starts an HTML drag of a task (TK010): empty drag data (needed by
+        /// Firefox), the move effect, and the whole row `row` as the drag image.
+        pub fn drag_start(ev: &leptos::web_sys::Event, row: &Element);
+        /// Accepts a drop on the element under the pointer (`dragover`): prevents
+        /// the default and sets the move effect.
+        pub fn allow_drop(ev: &leptos::web_sys::Event);
+        /// The drop target under window pixels `x`, `y` for a touch drag (TK010):
+        /// `zone` over the "make it a task of its own" zone, the handle of the
+        /// innermost row there when it has the class `drop-target` (read from the
+        /// id `task-title-<handle>` of the row's own title button), else empty.
+        pub fn drop_target_at(x: i32, y: i32) -> String;
     }
 }
 
@@ -384,6 +440,18 @@ mod noop {
     pub fn on_push_message(_: impl Fn() + 'static) {}
     /// No-op outside the browser.
     pub fn focus_id(_: &str) {}
+    /// No-op outside the browser.
+    pub fn drag_start(_: &leptos::web_sys::Event, _: &Element) {}
+    /// No-op outside the browser.
+    pub fn allow_drop(_: &leptos::web_sys::Event) {}
+    /// Never a target outside the browser.
+    pub fn drop_target_at(_: i32, _: i32) -> String {
+        String::new()
+    }
+    /// Always false outside the browser.
+    pub fn text_selected() -> bool {
+        false
+    }
     /// No-op outside the browser: there are no pointer presses on the server.
     pub fn close_on_press_outside(
         _: leptos::prelude::RwSignal<bool>,

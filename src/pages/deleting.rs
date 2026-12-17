@@ -60,7 +60,7 @@ impl Deleting {
     /// The menu's "Delete": a task is deleted at once, a view or event asks first.
     pub fn request(self, target: MenuTarget) {
         match target {
-            MenuTarget::Task { id } => self.delete_task(id),
+            MenuTarget::Task { id, .. } => self.delete_task(id),
             other => {
                 self.confirm.set(Some(other));
                 self.confirm_open.set(true);

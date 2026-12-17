@@ -34,15 +34,77 @@ against the custom view limits (20 views and events together, 5 per minute;
 ## The event view
 
 - Shows the active tasks that are part of the event (any of its tags), with
-  no date filter, newest first, and the completed-today area with the same
-  condition.
-- **Warning, no automatic change** (owner decision): a task in the event that
-  has no due date, or is due on or after the start date, gets the marker "Due
-  after the event starts" (or "No due date") next to its date. Nothing is
-  moved.
+  no date filter, newest first, in four phase sections (see "Phases"), and the
+  completed-today area with the same condition.
+- **Warning, no automatic change** (owner decision): a task whose due date
+  does not fit its phase gets a marker next to its date (see "Phases").
+  Nothing is moved.
 - Above the list: the event's dates, and the number of paused tasks.
 - **Prefill** of the create form: all of the event's tags and the due date
   the day before the start date (owner decision). The owner can change both.
+
+## Phases (EV001 update)
+
+The owner wants to say which tasks are done **before** the event, **on the
+day it starts**, **during** it and **after** it, as an **explicit field** on
+the task (owner decision). Everything else in this section was chosen by the
+team (AS-68 in [known-gaps.md](../known-gaps.md)).
+
+- **Values:** `before` (the default), `start_day`, `during`, `after`. Shown as
+  "Before", "On the start day", "During", "After".
+- **Per event:** a task is part of an event through its tags, and may be part
+  of several events, so the phase is stored **per task and event**:
+  `event_task_phases(event_id references events on delete cascade, task_id
+  references tasks on delete cascade, phase text not null check (phase in
+  ('start_day','during','after')), primary key (event_id, task_id))`. No row
+  means `before` (so existing tasks need no migration of data, and a row is
+  deleted when the phase is set back to `before`). A row whose task is no
+  longer part of the event (a tag was removed) is kept but has no effect; it
+  comes back into effect if the tag is added again.
+- **The event view** shows **four sections** in phase order, each with a
+  heading ("Before", "On the start day", "During", "After") and its tasks
+  (newest first); an empty section shows its heading with "No tasks." The
+  completed-today area stays one list below. The 500-row cap applies to the
+  whole view.
+- **Due-date marker** (replaces the single "Due after the event starts"
+  marker; still a warning, nothing is moved): a task whose due date does not
+  fit its phase gets "Due date outside this phase", one with no due date gets
+  "No due date". Fits: `before` due < start; `start_day` due = start; `during`
+  start ≤ due ≤ end; `after` due > end.
+- **Setting the phase:**
+  - In the task detail dialog (TK004): for each event the task is part of, a
+    select "Phase in <event name>" (the event name as a text node in the
+    label) with the four values. It saves when changed (auto-save) through
+    `set_task_event_phase(task, event, phase)` (dialog function, Origin guard,
+    session; unknown or malformed task handle `task_gone`, event handle
+    `event_gone`, a task that is not part of the event `event_not_member`,
+    another value `event_phase`). `get_task_detail` returns the task's events
+    with their phase.
+  - In the event view: each section has its own **"Add task"** entry that
+    opens the create form with the phase chosen. The create form in an event
+    view gets a **Phase** select (default Before). The prefill of the due date
+    follows the phase: `before` the day before the start (as today),
+    `start_day` the start, `during` the start, `after` the day after the end;
+    changing the select changes the prefilled due date unless the owner has
+    already changed the date. `create_task` gets an optional `event` and
+    `phase`: with them (and only when the new task is part of that event) the
+    phase row is written in the same transaction; otherwise they are ignored.
+- **Event templates** (EV002): a task line gets a **phase** next to its
+  number of days: `before` N days before the start (as today; N 0–365),
+  `start_day` (no number; due on the start), `during` N days after the start
+  (0 to length − 1; `template_offset` otherwise), `after` N days after the end
+  (0–365, 0 = the day after the end). Using the template writes the phase
+  rows for the created tasks. **Save as template** from an event takes each
+  task's phase and computes N from its due date for that phase (a due date
+  that does not fit the phase, or none, gives a line with no date).
+  Stored as `event_template_tasks.phase` (new column, default `before`, same
+  check) in a new migration.
+- **Undo of a task deletion** (TK007) restores the task's phase rows of
+  events that still exist.
+- **Backup** (format version 1, optional fields): an event gets an optional
+  `phases` list `[{"task": "<task uuid>", "phase": "during"}]` (left out when
+  empty; each task must be in the file, `backup_refs` otherwise); an event
+  template task line gets an optional `phase` (missing means `before`).
 
 ## Pausing
 

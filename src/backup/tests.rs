@@ -9,8 +9,11 @@
 //! page, change password, logout).
 
 mod export;
+mod phases;
 mod restore;
 mod settings;
+mod sub_tags;
+mod subtasks;
 mod templates;
 
 use axum::{

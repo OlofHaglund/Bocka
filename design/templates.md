@@ -71,7 +71,7 @@ Templates are listed by their text, ignoring case; duplicates are allowed.
 | Length | Days from the start to the end, both included: 1–366 (`template_length`). |
 | Tags | 1–10 existing tags, chosen like in the create-event dialog (`event_tags`). Stored as references (`event_template_tags`), so they keep the tags from the orphan cleanup ([tags.md](tags.md)). |
 | Paused tasks | Recurring tasks to pause, as in the create-event checklist; at most 50 (`event_pauses`). Stored as references; a deleted task drops out of the template (cascade). A task whose rule was removed is left out when the template is used. |
-| Tasks | 0–50 task lines (`template_tasks`). Each line: a text with `#tag` words (the task template text rules) and **days before the start**, None or 0–365 (0 = on the start day; `template_offset`). Kept in the order entered. |
+| Tasks | 0–50 task lines (`template_tasks`). Each line: a text with `#tag` words (the task template text rules), a **phase** (EV001 phases, [events.md](events.md) "Phases": Before, On the start day, During, After; default Before; another word is `event_phase`) and a **number of days** for that phase, None for no due date or: Before N days before the start, 0–365 (0 = on the start day); On the start day 0 (due on the start; any other number is `template_offset`); During N days after the start, 0 to length − 1; After N days after the end, 0–365 (0 = the day after the end). Out of range is `template_offset`. Kept in the order entered. |
 
 ### Using an event template
 
@@ -88,8 +88,10 @@ Templates are listed by their text, ignoring case; duplicates are allowed.
   is created in the same transaction, one task is created for each task line:
   the line's text and tags plus **all the event's tags** (so the task is part
   of the event; duplicates once; more than 10 tags in all is `tag_count`), due
-  on start − N days (none when the line has none), no start date, no rule, no
-  reminder. All or nothing: a task or tag limit (`task_total`, `task_limit`,
+  by the line's phase (Before start − N, On the start day the start, During
+  start + N, After end + 1 + N; none when the line has no number), no start
+  date, no rule, no reminder, and the line's phase stored for the event (no
+  row for Before). All or nothing: a task or tag limit (`task_total`, `task_limit`,
   `tag_limit`, `tag_rate`) fails the whole create and nothing is written. The
   per-minute task rate (`task_rate`) is not applied to these tasks; the event
   rate (`view_rate`) bounds them. A due date before 2000-01-01 is `date_range`.
@@ -104,9 +106,11 @@ Templates are listed by their text, ignoring case; duplicates are allowed.
   length, its tags, its paused tasks, and one task line for each active task
   that is part of the event (newest first, at most 50; more is
   `template_tasks`): the task's title with ` #tag` for each of its tags that
-  is not one of the event's tags, and days before the start = start − due
-  (None for no due date or a due date on or after the start: such a task
-  becomes "None"; more than 365 days before the start is saved as 365).
+  is not one of the event's tags, the task's phase in the event, and the
+  number of days for that phase computed from its due date (Before start − due,
+  On the start day 0, During due − start, After due − end − 1; more than 365 is
+  saved as 365). A due date that does not fit the phase, or none, gives a line
+  with no date.
 - The name must be free among event templates (`template_name_taken`); then
   the owner renames the existing template first.
 - Success shows "Saved as template." with a link to `/templates`.
@@ -129,8 +133,17 @@ Templates are listed by their text, ignoring case; duplicates are allowed.
   title field with tag autocomplete, the description field, number fields for
   the offsets, the Repeat section and Remind me. The event template dialog
   has name, length, the tag picker, the paused-task checklist, and the task
-  lines (text field, days field, a remove button each, and "Add task"; rows with an empty text are left out when saving).
-- Server functions: `list_templates()` (read only), `save_task_template(id?,
+  lines (text field, phase select, days field whose label says what it counts
+  for the phase, a remove button each, and "Add task"; rows with an empty text
+  are left out when saving). **"Choose tasks"** next to "Add task" opens a
+  dialog with a filter and the active tasks (subtasks included, newest first), a
+  checkbox each; "Add" copies the title and ` #tag` per tag of each chosen task
+  into a new line (Before, no days). It is a copy: the task is not changed and
+  later changes to it do not reach the template; description, dates, repeat rule
+  and subtasks are not copied. The `tasks` field of `save_event_template` sends
+  each line as `phase<TAB>days<TAB>text` (the older `days<TAB>text` and a
+  line of text only mean Before).
+- Server functions: `list_templates()` and `list_task_choices()` (read only), `save_task_template(id?,
   …)`, `save_event_template(id?, …)` (no id: create; with id: replace all
   fields in one transaction; unknown id `template_gone`), `delete_template(id)`.
   All writing functions are dialog functions with the Origin guard and the
@@ -162,7 +175,9 @@ never reach the browser (conventions). Tables:
 - `event_template_pauses(template_id … on delete cascade, task_id references
   tasks on delete cascade, primary key (template_id, task_id))`.
 - `event_template_tasks(template_id … on delete cascade, position, text,
-  days_before, primary key (template_id, position))`.
+  days_before, phase default 'before', primary key (template_id, position))`;
+  `days_before` holds the line's number of days for its phase, and a
+  `start_day` line has 0 or none (a `CHECK`).
 
 The tag orphan cleanup ([tags.md](tags.md)) also keeps tags referenced by
 `event_template_tags`.
@@ -184,7 +199,8 @@ them) still restore with no templates:
 "event_templates": [
   { "id": "uuid", "name": "Vacation", "length_days": 14,
     "tags": ["tag uuid"], "pauses": ["task uuid"],
-    "tasks": [ { "text": "Pack #travel", "days_before": 1 } ],
+    "tasks": [ { "text": "Pack #travel", "days_before": 1 },
+               { "text": "Swim", "days_before": 2, "phase": "during" } ],
     "created_at": "…" }
 ]
 ```

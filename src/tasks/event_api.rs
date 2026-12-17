@@ -1,11 +1,12 @@
 //! Server functions for events (EV001): creating one from the dialog (optionally
-//! from an event template, EV002) and listing the recurring tasks for its checklist. `create_event` does not redirect: it
+//! from an event template, EV002), listing the recurring tasks for its checklist,
+//! and setting a task's phase in an event from the detail view (EV001 phases). `create_event` does not redirect: it
 //! returns the new event, or an error that carries only an error code (see
 //! [`super::api`]); the dialog then goes to `/?view=event:<id>`.
 
 use leptos::prelude::*;
 
-use super::api::{EventLink, RecurringTask};
+use super::api::{EventLink, RecurringTask, TaskDetail};
 
 /// Creates an event for the signed-in user. All parameters are text so that
 /// parsing and every error code stay under the server's control: `start_date` and
@@ -46,6 +47,26 @@ pub async fn list_recurring_tasks() -> Result<Vec<RecurringTask>, ServerFnError>
     use crate::tasks::{event_store, http};
     let caller = http::read_caller().await?;
     event_store::recurring_tasks(&caller.state.pool)
+        .await
+        .map_err(http::reject)
+}
+
+/// Sets the phase of the task `task` in the event `event` (both handles; EV001
+/// phases) and returns the task as saved. `phase` is `before`, `start_day`,
+/// `during` or `after` (exact words; anything else is `event_phase`); `before`
+/// removes the stored phase. A malformed or unknown task handle is `task_gone`, an
+/// event handle `event_gone` (both status 404); a task that has none of the
+/// event's tags or their sub tags is `event_not_member`. Nothing is written on any
+/// error. Runs the `Origin` guard first and needs a session.
+#[server]
+pub async fn set_task_event_phase(
+    task: String,
+    event: String,
+    phase: String,
+) -> Result<TaskDetail, ServerFnError> {
+    use crate::tasks::{http, phase_store};
+    let caller = http::begin_api().await?;
+    phase_store::set_phase(&caller.state.pool, &task, &event, &phase)
         .await
         .map_err(http::reject)
 }

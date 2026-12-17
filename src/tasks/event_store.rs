@@ -45,8 +45,8 @@ pub async fn create_event(
 /// are inserted, and every selected task whose due date is inside the period
 /// moves to its first occurrence after the end ([`move_out_of_period`]). Last, one
 /// task per line of the template is created with the event's tags (the ones sent
-/// with the form) and a due date the line's days before the start
-/// ([`template_store::create_line_task`]); a task or tag limit fails the whole
+/// with the form), a due date from the line's phase and days and the line's phase
+/// in the event ([`template_store::create_line_task`]); a task or tag limit fails the whole
 /// create. Returns the new event. `now` is the clock for the rate window and
 /// `created_at` (`None`: the database clock). Handles are never logged.
 pub async fn create_event_from(
@@ -93,7 +93,8 @@ pub async fn create_event_from(
     let moved = move_out_of_period(&mut tx, &task_ids, &new).await?;
     let event_tags = new.tags.join(" ");
     for line in &lines {
-        template_store::create_line_task(&mut tx, line, new.start, &event_tags, now).await?;
+        let event = (event_id, new.start, new.end);
+        template_store::create_line_task(&mut tx, line, event, &event_tags, now).await?;
     }
     tx.commit().await?;
     leptos::logging::log!(

@@ -1,7 +1,7 @@
 # Description
 
 ## User Story
-As the owner I want to be able to add details to a task by writing a description. I should be able to edit the description from the detail view.
+As the owner I want to be able to add details to a task by writing a description. I should be able to edit the description from the detail view. I want to be able to write the description in Markdown and it should render if not being edited.
 
 ### Decisions (the developer follows these)
 The description rules (plain text, several lines, 2000 characters, characters allowed, storage, how it is shown) are in [task-model.md](../design/task-model.md) ("Description" and "Editing a task"); text rendering, Origin check, handles and auto-save in [conventions.md](../design/conventions.md). Only what is specific to this story is listed here.
@@ -11,6 +11,7 @@ The description rules (plain text, several lines, 2000 characters, characters al
 - **Result:** the saved description (normalised) or an error code (`description_long`, `description_chars`, `task_gone`, `origin`, `unauthenticated`, `server`).
 - **Empty description:** clears it (stored `NULL`), not an error.
 - **Not limited by a rate limit** (GAP-56).
+- **Markdown** (owner decision: written in Markdown, rendered when not being edited): rendering rules, link and image rules, and the edit switch are in [task-model.md](../design/task-model.md) ("Markdown (TK005)"; AS-66). The server functions and the stored text are unchanged.
 
 ## Abuse Cases
 
@@ -58,6 +59,20 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Abuse path:** 1) Save `[click](javascript:alert(1))`, `<a href=...>`, or a very long unbroken string. 2) The text is autolinked or rendered as Markdown, echoed in an error redirect, or logged. 3) The result is a script link, a layout break, or personal text in the log.
 - **Impact:** M. **Likelihood:** L.
 
+### TK005-A8 Markdown turned into script, tracking or phishing
+- **Actor:** Anyone with a session, a CSRF attacker (A2), or someone who gets the owner to paste text (a shared template or a copied note).
+- **Target asset:** The owner's browser and session, privacy (which IP opens the task), page integrity.
+- **Goal:** Run script, load a tracking image, or lead the owner to a hostile site through the rendered description.
+- **Abuse path:** 1) Save `[x](javascript:alert(1))`, `[x](JaVaScRiPt:...)`, `[x]( data:text/html,...)`, `<script>`, `<img src=https://evil/t.gif>`, `![t](https://evil/t.gif)`, `<a href=... onclick=...>`. 2) The renderer passes raw HTML through, accepts a dangerous scheme, loads the image, or puts text in another attribute. 3) Script runs, a request leaks the IP, or a link opens with `window.opener` access.
+- **Impact:** H. **Likelihood:** L.
+
+### TK005-A9 Crafted Markdown that freezes the browser
+- **Actor:** Anyone with a session, or a CSRF attacker.
+- **Target asset:** The owner's browser tab.
+- **Goal:** Make the dialog hang or crash when the task is opened.
+- **Abuse path:** 1) Save 2000 characters of `>` or `-` nesting, `[[[[[`, or `*` runs that are slow for some parsers. 2) Open the task.
+- **Impact:** L. **Likelihood:** L.
+
 ### TK005-A7 Lost update between tabs
 - **Actor:** The owner with two tabs, or a script.
 - **Target asset:** The description text.
@@ -74,7 +89,9 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A3 | `session::authenticate` first; none: nothing written, `unauthenticated`; `get_task_detail` 401 without a session. | Log unauthenticated calls per IP; no 500. |
 | A4 | The text goes into the `<textarea>` through the element's property or as its text content, which the framework escapes; never `inner_html`, never an attribute, never a URL; the dialog is built on the client after `get_task_detail`, so the description is not part of the server-rendered page. | Rendering test with the payloads above; code review: no description in an attribute. |
 | A5 | 2000 characters, characters rules and line-break normalisation in `tasks::validation` before any query; database `CHECK (char_length(description) <= 2000)`; body limit; the bound parameter is a text value (NUL is rejected before the database); at most 2000 tasks per instance, so at most about 8 MB (4-byte characters) of descriptions. | Tests of every hostile value; no 500; storage size in the log at limit. |
-| A6 | Plain text only: no Markdown, no HTML, no automatic links; shown in a `<textarea>` (or `white-space: pre-wrap`); error codes never carry the text; the description is only logged as a length. | Rendering test that `[x](javascript:...)` stays text; log check by code review (GAP-24). |
+| A6 | Edited in a `<textarea>`; rendered only by the Markdown rules (A8), no automatic links for bare URLs; error codes never carry the text; the description is only logged as a length. | Rendering test that `[x](javascript:...)` stays text; log check by code review (GAP-24). |
+| A8 | Events of the parser become elements built in code, text always a text node; raw HTML events shown as text; no `inner_html`; links only for `http`/`https`/`mailto` (case-insensitive, trimmed), with `rel="noopener noreferrer nofollow"`, `referrerpolicy="no-referrer"`; images never loaded (alt text); CSP without inline script and with `img-src 'self' data:` as second layer. | Renderer unit tests with each payload; code review: no `inner_html` in `markdown.rs`. |
+| A9 | 2000-character limit; `pulldown-cmark` is linear-time by design; nesting capped at 20 levels in the renderer. | Unit test: deep nesting and pathological inputs render under a time bound. |
 | A7 | One atomic statement per save; last write wins accepted (GAP-55); the dialog shows the value returned by the server after each save. | None beyond the gap entry. |
 
 ### Validation checks (tests)
@@ -91,6 +108,17 @@ Database tests (in `src/tasks/tests/edit.rs`):
 Rendering tests:
 - The payloads `</textarea><script>alert(1)</script>`, `<img src=x onerror=alert(1)>`, `" autofocus onfocus=alert(1) x="` and `[a](javascript:alert(1))` are shown as text in the dialog, with no element or attribute created from them, and are in no URL or error message.
 - No description text is in the server-rendered page HTML.
+
+Markdown rendering tests (unit tests of the renderer, A8, A9):
+- Paragraphs, headings (`#` shown as level 3), emphasis, strong, strikethrough, inline code, code blocks, block quotes, ordered (with start) and unordered lists, task-list markers (disabled checkboxes), tables, horizontal rules and hard breaks give the expected elements.
+- `[a](https://example.org)` and `<mailto:a@b.c>` become links with `target="_blank"`, `rel="noopener noreferrer nofollow"`, `referrerpolicy="no-referrer"` and no `title`; `[a](javascript:alert(1))`, `[a](JAVASCRIPT:x)`, `[a]( javascript:x)`, `[a](data:text/html,x)`, `[a](vbscript:x)`, `[a](/relative)` and `[a]()` give the text `a` and no link.
+- `<script>alert(1)</script>`, `<img src=x onerror=alert(1)>` and `<b>x</b>` are shown as literal text; no element other than the allowed list is ever produced.
+- `![t](https://example.org/t.gif)` produces no `<img>`.
+- A bare `https://example.org` in text is not a link.
+- 2000 characters of `>`, of `- `-nesting and of `[` render in under 100 ms with at most 20 nested levels.
+
+Dialog tests:
+- With a description the dialog shows the rendered block and an Edit button; Edit shows the text area with the source; leaving it saves and shows the rendered saved value; a failed save stays in edit mode.
 
 ### Assumptions / known gaps
 

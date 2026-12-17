@@ -470,6 +470,78 @@ pub(super) fn RemindSection(
     }
 }
 
+/// A month calendar with buttons for the previous and next month and year. It
+/// opens on the month of `value` (of `after` when that is later, of `today` when
+/// both are empty) and calls `on_pick` with the day
+/// clicked as `YYYY-MM-DD`. Days up to and including `after` cannot be chosen
+/// (empty: every day can).
+#[component]
+pub fn Calendar(
+    #[prop(into)] value: Signal<String>,
+    #[prop(into)] today: Signal<String>,
+    #[prop(optional)] after: String,
+    on_pick: Callback<String>,
+) -> impl IntoView {
+    let opens_on = value.get_untracked().max(after.clone());
+    let shown = RwSignal::new(month_of(&opens_on, &today.get_untracked()));
+    let move_by = move |delta: i32| shown.update(|m| *m = shift_month(*m, delta));
+    let days = move || {
+        let (year, month) = shown.get();
+        let selected = value.get();
+        let blanks = (0..first_weekday(year, month)).map(|_| view! { <span></span> }.into_any());
+        let buttons = (1..=days_in_month(year, month)).map(|day| {
+            let date = format!("{year:04}-{month:02}-{day:02}");
+            let is_selected = date == selected;
+            let class = match (is_selected, today.get() == date) {
+                (true, _) => "calendar-day selected",
+                (false, true) => "calendar-day today",
+                (false, false) => "calendar-day",
+            };
+            let label = date.clone();
+            view! {
+                <button type="button" class=class aria-label=label
+                    aria-pressed=is_selected.to_string()
+                    disabled=date <= after
+                    on:click=move |_| on_pick.run(date.clone())>
+                    {day}
+                </button>
+            }
+            .into_any()
+        });
+        blanks.chain(buttons).collect_view()
+    };
+    view! {
+        <div class="calendar">
+            <div class="calendar-header">
+                <button type="button" aria-label="Previous year"
+                    on:click=move |_| move_by(-12)>"«"</button>
+                <button type="button" aria-label="Previous month"
+                    on:click=move |_| move_by(-1)>"‹"</button>
+                <strong>
+                    {move || {
+                        let (year, month) = shown.get();
+                        let name = MONTHS[month as usize - 1];
+                        let this_year = parse(&today.get()).map(|d| d.0);
+                        if this_year == Some(year) {
+                            name.to_owned()
+                        } else {
+                            format!("{name} {year}")
+                        }
+                    }}
+                </strong>
+                <button type="button" aria-label="Next month"
+                    on:click=move |_| move_by(1)>"›"</button>
+                <button type="button" aria-label="Next year"
+                    on:click=move |_| move_by(12)>"»"</button>
+            </div>
+            <div class="calendar-grid">
+                {WEEKDAYS.map(|d| view! { <span class="muted">{d}</span> }).collect_view()}
+                {days}
+            </div>
+        </div>
+    }
+}
+
 /// One optional date: a button showing the value that opens a month calendar,
 /// and a clear button. Submits a full `YYYY-MM-DD` as the form field `name`.
 /// `today` may change while the field is shown (it arrives with the list).
@@ -496,36 +568,7 @@ pub fn DateField(
     browser::close_on_press_outside(open, move || {
         vec![field_ref.get_untracked().map(Into::into)]
     });
-    let shown = RwSignal::new(month_of(&value.get_untracked(), &today.get_untracked()));
     let button_id = format!("{name}_button");
-    let move_by = move |delta: i32| shown.update(|m| *m = shift_month(*m, delta));
-    let days = move || {
-        let (year, month) = shown.get();
-        let selected = value.get();
-        let blanks = (0..first_weekday(year, month)).map(|_| view! { <span></span> }.into_any());
-        let buttons = (1..=days_in_month(year, month)).map(|day| {
-            let date = format!("{year:04}-{month:02}-{day:02}");
-            let is_selected = date == selected;
-            let class = match (is_selected, today.get() == date) {
-                (true, _) => "calendar-day selected",
-                (false, true) => "calendar-day today",
-                (false, false) => "calendar-day",
-            };
-            let label = date.clone();
-            view! {
-                <button type="button" class=class aria-label=label
-                    aria-pressed=is_selected.to_string()
-                    on:click=move |_| {
-                        on_pick.run(date.clone());
-                        open.set(false);
-                    }>
-                    {day}
-                </button>
-            }
-            .into_any()
-        });
-        blanks.chain(buttons).collect_view()
-    };
     let repeat_id = format!("{name}_repeat");
     let remind_id = format!("{name}_remind");
     let remind_field = remind.map(|state| {
@@ -550,7 +593,6 @@ pub fn DateField(
             <button id=button_id type="button" class="date-value secondary"
                 aria-expanded=move || open.get().to_string()
                 on:click=move |_| {
-                    shown.set(month_of(&value.get_untracked(), &today.get_untracked()));
                     open.update(|o| *o = !*o);
                 }>
                 {move || {
@@ -573,34 +615,10 @@ pub fn DateField(
                     }>"×"</button>
             })}
             {move || open.get().then(|| view! {
-                <div class="calendar">
-                    <div class="calendar-header">
-                        <button type="button" aria-label="Previous year"
-                            on:click=move |_| move_by(-12)>"«"</button>
-                        <button type="button" aria-label="Previous month"
-                            on:click=move |_| move_by(-1)>"‹"</button>
-                        <strong>
-                            {move || {
-                                let (year, month) = shown.get();
-                                let name = MONTHS[month as usize - 1];
-                                let this_year = parse(&today.get()).map(|d| d.0);
-                                if this_year == Some(year) {
-                                    name.to_owned()
-                                } else {
-                                    format!("{name} {year}")
-                                }
-                            }}
-                        </strong>
-                        <button type="button" aria-label="Next month"
-                            on:click=move |_| move_by(1)>"›"</button>
-                        <button type="button" aria-label="Next year"
-                            on:click=move |_| move_by(12)>"»"</button>
-                    </div>
-                    <div class="calendar-grid">
-                        {WEEKDAYS.map(|d| view! { <span class="muted">{d}</span> }).collect_view()}
-                        {days}
-                    </div>
-                </div>
+                <Calendar value=value today=today on_pick=Callback::new(move |date| {
+                    on_pick.run(date);
+                    open.set(false);
+                })/>
             })}
         </div>
         // Always visible under the due date, not inside the calendar: picking a

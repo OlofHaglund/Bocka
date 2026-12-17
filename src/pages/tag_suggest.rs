@@ -17,7 +17,7 @@ use super::browser;
 use crate::tasks::{
     api::TagView,
     tag_api::search_tags,
-    tags::{TAG_MAX, active_token, complete_token, is_tag_char, name_key},
+    tags::{active_token, complete_token, name_key, validate_tag_name},
 };
 
 /// How long the field waits after a keystroke before asking the server.
@@ -174,11 +174,12 @@ impl Default for Suggest {
 }
 
 /// The entries for the answer `found` to `prefix`, with the "Create new tag"
-/// entry as `create` says. Only a name that can be a tag is offered for creation.
+/// entry as `create` says. Only a name that can be a tag is offered for creation
+/// (a half-typed `a/` is not).
 fn with_create_entry(found: Vec<TagView>, prefix: &str, create: CreateEntry) -> Vec<Suggestion> {
     let typed = prefix.trim();
-    let valid =
-        !typed.is_empty() && typed.chars().count() <= TAG_MAX && typed.chars().all(is_tag_char);
+    // The tag-name rule itself (TA003: sub tags with `/` included).
+    let valid = validate_tag_name(typed).is_ok_and(|name| name == typed);
     let exists = found.iter().any(|t| name_key(&t.name) == name_key(typed));
     let offer = valid
         && match create {

@@ -65,6 +65,30 @@ pub struct RecurringTask {
     pub rule: String,
 }
 
+/// A task named by its handle and title: the parent of a subtask (TK009), for the
+/// "in: <parent>" note of a row and "Back to <parent>" in the detail view.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TaskRef {
+    /// The task's handle.
+    pub id: String,
+    /// The task title; render as text only.
+    pub title: String,
+}
+
+/// A subtask as listed in its parent's detail view, and the result of
+/// `create_subtask` (TK009).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SubtaskItem {
+    /// The subtask's handle.
+    pub id: String,
+    /// The title (without tags); render as text only.
+    pub title: String,
+    /// True while the subtask is checked.
+    pub completed: bool,
+    /// The subtask's tags, sorted by name ignoring case.
+    pub tags: Vec<TagView>,
+}
+
 /// A task as sent to the browser. Database ids are deliberately not included.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TaskView {
@@ -82,6 +106,33 @@ pub struct TaskView {
     pub tags: Vec<TagView>,
     /// The task's active recurrence rule, if it has one.
     pub recurrence: Option<RecurSpec>,
+    /// In an event view, the task's phase in that event (`before`, `start_day`,
+    /// `during`, `after`; EV001 phases) for the active list; `None` in other views
+    /// and in the completed-today area.
+    pub phase: Option<String>,
+    /// For a subtask shown as a row of its own because its parent is not in the
+    /// list: the parent (the "in: <parent>" note, TK009); `None` otherwise.
+    pub parent: Option<TaskRef>,
+    /// For a parent: its subtasks shown indented under it, oldest first (the
+    /// active ones in the active list, the ones completed today in the completed
+    /// area); empty otherwise.
+    pub subtasks: Vec<TaskView>,
+    /// How many of the task's subtasks are completed (the "2/5" count).
+    pub subtasks_done: u32,
+    /// How many subtasks the task has; 0 for a task that is not a parent.
+    pub subtasks_total: u32,
+}
+
+/// An event a task is part of, with the task's phase in it (EV001 phases), for the
+/// detail view's "Phase in <event name>" selects.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct TaskEvent {
+    /// The event's handle.
+    pub id: String,
+    /// The event's name; render as text only.
+    pub name: String,
+    /// The task's phase in the event: `before`, `start_day`, `during` or `after`.
+    pub phase: String,
 }
 
 /// Everything the detail view shows about one task (the description is only
@@ -106,6 +157,40 @@ pub struct TaskDetail {
     pub completed: bool,
     /// The task's active recurrence rule, if it has one.
     pub recurrence: Option<RecurSpec>,
+    /// The events the task is part of (through its tags or their sub tags), oldest
+    /// first, with the task's phase in each (EV001 phases).
+    pub events: Vec<TaskEvent>,
+    /// For a subtask, its parent (TK009); `None` otherwise.
+    pub parent: Option<TaskRef>,
+    /// For a task that is not a subtask, its subtasks, oldest first (TK009).
+    pub subtasks: Vec<SubtaskItem>,
+}
+
+/// The due date the create form of an event view prefills for each phase (EV001
+/// phases): `None` when that day is outside the dates the task model accepts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhaseDates {
+    /// Before: the day before the start.
+    pub before: Option<String>,
+    /// On the start day: the start.
+    pub start_day: Option<String>,
+    /// During: the start.
+    pub during: Option<String>,
+    /// After: the day after the end.
+    pub after: Option<String>,
+}
+
+impl PhaseDates {
+    /// The prefilled due date for `phase`.
+    pub fn of(&self, phase: super::phases::Phase) -> Option<String> {
+        use super::phases::Phase;
+        match phase {
+            Phase::Before => self.before.clone(),
+            Phase::StartDay => self.start_day.clone(),
+            Phase::During => self.during.clone(),
+            Phase::After => self.after.clone(),
+        }
+    }
 }
 
 /// What the create form is prefilled with in a tag, custom or event view (the default
@@ -120,6 +205,11 @@ pub struct Prefill {
     pub due_date: Option<String>,
     /// Start date, only when the custom view's start range is one exact day.
     pub start_date: Option<String>,
+    /// In an event view, the event's handle: sent with the create form so the new
+    /// task gets the chosen phase (EV001 phases).
+    pub event: Option<String>,
+    /// In an event view, the due date to prefill for each phase.
+    pub phase_dates: Option<PhaseDates>,
 }
 
 /// What the home page needs to draw one view and the left pane.
@@ -140,10 +230,16 @@ pub struct TaskList {
     pub events: Vec<EventLink>,
     /// The event that is shown, when the view is an event (header line).
     pub event: Option<EventLink>,
-    /// All tags, sorted by name ignoring case (pane).
+    /// The main tags (TA003: no sub tags), sorted by name ignoring case (pane).
     pub tags: Vec<TagView>,
     /// The create form's prefill for tag and custom views.
     pub prefill: Prefill,
+    /// In a tag view, the viewed tag's sub tags at every level, sorted by name
+    /// ignoring case (the "Sub tags" line, TA003); empty in other views.
+    pub sub_tags: Vec<TagView>,
+    /// In the view of a sub tag, its parent (the "in #parent" link, TA003);
+    /// `None` otherwise.
+    pub parent_tag: Option<TagView>,
 }
 
 /// Creates a task for the signed-in user. `due_date` and `start_date` are the
@@ -152,7 +248,11 @@ pub struct TaskList {
 /// `recur`, `recur_n`, `recur_unit`, `recur_weekday`, `recur_month` and `recur_day`
 /// are the repeat rule (`design/recurrence.md`; missing or empty `recur` means
 /// no rule). `remind_at` is the reminder time `HH:MM` (`design/reminders.md`;
-/// missing or empty means none). `view` is only used for the redirect. The owner comes from the session. Runs the
+/// missing or empty means none). `event` and `phase` (EV001 phases; optional) are
+/// an event handle and a phase word: when the new task is part of that event (it
+/// has one of the event's tags or their sub tags), its phase row is written in the
+/// same transaction; otherwise, or with an unknown event or phase, they are ignored.
+/// `view` is only used for the redirect. The owner comes from the session. Runs the
 /// `Origin` guard first; without a valid session it writes nothing and redirects
 /// to `/login`.
 #[server]
@@ -169,6 +269,8 @@ pub async fn create_task(
     recur_month: Option<String>,
     recur_day: Option<String>,
     remind_at: Option<String>,
+    event: Option<String>,
+    phase: Option<String>,
 ) -> Result<(), ServerFnError> {
     use crate::tasks::{http, recurrence::RecurText, service, views::View};
     let view = View::parse(&view);
@@ -191,7 +293,11 @@ pub async fn create_task(
         recur: recur.as_fields(),
         remind: remind_at.as_deref().unwrap_or_default(),
     };
-    match service::create(&caller.state.pool, &new, None).await {
+    let in_event = service::InEvent {
+        event: event.as_deref().unwrap_or_default(),
+        phase: phase.as_deref().unwrap_or_default(),
+    };
+    match service::create_in_event(&caller.state.pool, &new, &in_event, None).await {
         Ok(_) => http::done(&view),
         Err(e) => http::fail(&e, &view),
     }
@@ -204,7 +310,10 @@ pub async fn create_task(
 /// moves it on only if that is still its due date (compare-and-set,
 /// `design/recurrence.md`), otherwise nothing changes and the call succeeds. The
 /// time zone for "today" comes from the `tz` cookie. `view` is only used for the
-/// redirect. Runs the `Origin` guard first;
+/// redirect. Checking a parent with open subtasks (TK009) needs
+/// `complete_subtasks` true (sent only after the owner confirmed "Are all subtasks
+/// done?"): it then completes the open subtasks too; without it nothing is written
+/// and the error is `subtask_open`. Runs the `Origin` guard first;
 /// without a valid session it writes nothing and redirects to `/login`.
 #[server]
 pub async fn set_task_completed(
@@ -212,6 +321,7 @@ pub async fn set_task_completed(
     completed: bool,
     view: String,
     due_date: Option<String>,
+    complete_subtasks: Option<bool>,
 ) -> Result<(), ServerFnError> {
     use crate::tasks::{http, service, views::View};
     let view = View::parse(&view);
@@ -220,7 +330,13 @@ pub async fn set_task_completed(
     };
     let zone = http::request_zone(&caller.state.pool).await;
     let shown = due_date.unwrap_or_default();
-    match service::set_completed(&caller.state.pool, &task, completed, &shown, &zone, None).await {
+    let check = service::Check {
+        completed,
+        complete_subtasks: complete_subtasks.unwrap_or(false),
+        shown_due: &shown,
+        zone: &zone,
+    };
+    match service::set_completed_with(&caller.state.pool, &task, &check, None).await {
         Ok(()) => http::done(&view),
         Err(e) => http::fail(&e, &view),
     }
@@ -247,7 +363,7 @@ pub async fn list_tasks(view: String) -> Result<TaskList, ServerFnError> {
 }
 
 /// Returns the detail of the task named by the handle `task` (title, description,
-/// dates, tags, completion). Read-only. A malformed or unknown handle is
+/// dates, tags, completion, and its parent or its subtasks, TK009). Read-only. A malformed or unknown handle is
 /// the error `task_gone` (status 404), the same in both cases; no session is
 /// status 401.
 #[server]
@@ -289,7 +405,8 @@ pub async fn update_task_description(
 /// clears a date) and the repeat rule (`recur` and the `recur_*` fields as in
 /// [`create_task`]; missing or empty `recur` removes the rule) and the reminder
 /// time `remind_at` (`HH:MM`; missing or empty removes it) and returns the task
-/// as saved. Runs the `Origin` guard first.
+/// as saved. A rule on a subtask is `subtask_recur` (TK009). Runs the `Origin`
+/// guard first.
 #[server]
 pub async fn update_task_dates(
     task: String,

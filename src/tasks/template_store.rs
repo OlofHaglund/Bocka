@@ -17,11 +17,13 @@ use super::{
     api::TagView,
     error::TaskError,
     event_store::resolve_recurring,
+    phase_store,
+    phases::Phase,
     recur_store,
     recurrence::{RecurFields, RecurText, Rule, add_days, days_between},
     service::{NewTask, find_task, insert_valid, lock_instance, validate_new},
     tag_store::{delete_if_unused, task_tags},
-    template_api::{EventTemplate, TaskTemplate, TemplateList, TemplateTask},
+    template_api::{EventTemplate, TaskChoice, TaskTemplate, TemplateList, TemplateTask},
     templates::{
         EventTemplateForm, MAX_EVENT_TEMPLATES, MAX_NEW_TEMPLATES_PER_WINDOW, MAX_TASK_TEMPLATES,
         MAX_TEMPLATE_TASKS, NewEventTemplate, NewTaskTemplate, OFFSET_MAX,
@@ -104,7 +106,7 @@ async fn check_limits(
 }
 
 /// Today in the zone `zone` (validated) at `now` (`None`: the database clock).
-async fn today_in(
+pub(super) async fn today_in(
     conn: &mut PgConnection,
     zone: &str,
     now: Option<i64>,
@@ -264,8 +266,8 @@ async fn read_event_templates(
     .bind(only)
     .fetch_all(&mut *conn)
     .await?;
-    let line_rows: Vec<(i64, String, Option<i32>)> = sqlx::query_as(
-        "SELECT template_id, text, days_before FROM event_template_tasks
+    let line_rows: Vec<(i64, String, Option<i32>, String)> = sqlx::query_as(
+        "SELECT template_id, text, days_before, phase FROM event_template_tasks
           WHERE $1::bigint IS NULL OR template_id = $1
           ORDER BY template_id, position",
     )
@@ -281,11 +283,12 @@ async fn read_event_templates(
         pauses.entry(owner).or_default().push(id);
     }
     let mut lines: HashMap<i64, Vec<TemplateTask>> = HashMap::new();
-    for (owner, text, days_before) in line_rows {
-        lines
-            .entry(owner)
-            .or_default()
-            .push(TemplateTask { text, days_before });
+    for (owner, text, days_before, phase) in line_rows {
+        lines.entry(owner).or_default().push(TemplateTask {
+            text,
+            days_before,
+            phase,
+        });
     }
     Ok(rows
         .into_iter()
@@ -563,14 +566,17 @@ pub(crate) async fn insert_event_template_links(
     let positions: Vec<i32> = (0..lines.len() as i32).collect();
     let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
     let days: Vec<Option<i32>> = lines.iter().map(|l| l.days_before).collect();
+    let phases: Vec<&str> = lines.iter().map(|l| l.phase.as_str()).collect();
     sqlx::query(
-        "INSERT INTO event_template_tasks (template_id, position, text, days_before)
-         SELECT $1, p, t, d FROM unnest($2::int[], $3::text[], $4::int[]) AS l(p, t, d)",
+        "INSERT INTO event_template_tasks (template_id, position, text, days_before, phase)
+         SELECT $1, p, t, d, f
+           FROM unnest($2::int[], $3::text[], $4::int[], $5::text[]) AS l(p, t, d, f)",
     )
     .bind(id)
     .bind(&positions)
     .bind(&texts)
     .bind(&days)
+    .bind(&phases)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -749,6 +755,29 @@ fn composed_text<'a>(
     Ok(text)
 }
 
+/// The active tasks (subtasks included), newest first, each with its title and
+/// ` #tag` per tag by name, for the "Choose tasks" dialog. The text is not
+/// shortened: one over the line limit is refused when the template is saved, and
+/// the owner shortens it there. Read-only.
+pub async fn task_choices(pool: &PgPool) -> Result<Vec<TaskChoice>, TaskError> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT t.public_id::text,
+                t.title || COALESCE(
+                    (SELECT string_agg(' #' || g.name, '' ORDER BY g.name_key, g.id)
+                       FROM task_tags tt JOIN tags g ON g.id = tt.tag_id
+                      WHERE tt.task_id = t.id), '')
+           FROM tasks t
+          WHERE t.completed_at IS NULL
+          ORDER BY t.created_at DESC, t.id DESC",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, text)| TaskChoice { id, text })
+        .collect())
+}
+
 /// One task as read by [`save_task_as_template`]: title, description, due, start
 /// (text) and reminder.
 type TaskRow = (
@@ -826,8 +855,10 @@ pub async fn save_task_as_template(
 /// are still active recurring tasks, and one line per active task that is part of
 /// the event, newest first (more than 50 is `template_tasks`): the title with
 /// ` #tag` for each of its tags that is not an event tag (`template_text_long`),
-/// and the days before the start (none for no due date or a due date on or after
-/// the start; more than 365 is saved as 365). Then the event template rules, the limits and the name rule apply.
+/// the task's phase in the event and the days for that phase ([`line_days`]: none
+/// for no due date or a due date that does not fit the phase; more than 365 is
+/// saved as 365). Then the event template rules, the limits and the name rule
+/// apply.
 /// Returns the new template.
 pub async fn save_event_as_template(
     pool: &PgPool,
@@ -839,14 +870,19 @@ pub async fn save_event_as_template(
     };
     let mut tx = pool.begin().await?;
     lock_instance(&mut tx).await?;
-    let row: Option<(i64, String, i32)> = sqlx::query_as(
-        "SELECT id, name, end_date - start_date + 1 FROM events WHERE public_id = $1::uuid",
+    let row: Option<(i64, String, i32, String, String)> = sqlx::query_as(
+        "SELECT id, name, end_date - start_date + 1,
+                to_char(start_date, 'YYYY-MM-DD'), to_char(end_date, 'YYYY-MM-DD')
+           FROM events WHERE public_id = $1::uuid",
     )
     .bind(&handle)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((event_id, name, length)) = row else {
+    let Some((event_id, name, length, start, end)) = row else {
         return Err(view_gone());
+    };
+    let (Some(start), Some(end)) = (date_of(&start), date_of(&end)) else {
+        return Err(TaskError::Internal("event dates unreadable".into()));
     };
     let tags: Vec<String> = sqlx::query_scalar(
         "SELECT g.public_id::text FROM event_tags et JOIN tags g ON g.id = et.tag_id
@@ -866,12 +902,15 @@ pub async fn save_event_as_template(
     .bind(event_id)
     .fetch_all(&mut *tx)
     .await?;
-    let tasks: Vec<(i64, String, Option<i32>)> = sqlx::query_as(
-        "SELECT t.id, t.title, e.start_date - t.due_date
-           FROM tasks t, events e
+    let tasks: Vec<(i64, String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT t.id, t.title, to_char(t.due_date, 'YYYY-MM-DD'), p.phase
+           FROM tasks t CROSS JOIN events e
+           LEFT JOIN event_task_phases p ON p.event_id = e.id AND p.task_id = t.id
           WHERE e.id = $1 AND t.completed_at IS NULL
-            AND EXISTS (SELECT 1 FROM event_tags et JOIN task_tags tt ON tt.tag_id = et.tag_id
-                         WHERE et.event_id = e.id AND tt.task_id = t.id)
+            AND EXISTS (SELECT 1 FROM event_tags et JOIN tags k ON k.id = et.tag_id,
+                                task_tags tt JOIN tags g ON g.id = tt.tag_id
+                         WHERE et.event_id = e.id AND tt.task_id = t.id
+                           AND (g.id = k.id OR starts_with(g.name_key, k.name_key || '/')))
           ORDER BY t.created_at DESC, t.id DESC
           LIMIT $2",
     )
@@ -897,18 +936,20 @@ pub async fn save_event_as_template(
     .fetch_all(&mut *tx)
     .await?;
     let mut lines = Vec::with_capacity(tasks.len());
-    for (task_id, title, before) in tasks {
+    for (task_id, title, due, phase) in tasks {
         let names = other_tags
             .iter()
             .filter(|(owner, _)| *owner == task_id)
             .map(|(_, name)| name.as_str());
         let text = composed_text(&title, names)?;
-        // More than OFFSET_MAX days before the start is saved as OFFSET_MAX.
-        let days = before
-            .filter(|days| *days > 0)
-            .map(|days| days.min(OFFSET_MAX).to_string())
+        let phase = phase.as_deref().and_then(Phase::parse).unwrap_or_default();
+        let days = due
+            .as_deref()
+            .and_then(date_of)
+            .and_then(|due| line_days(phase, due, start, end))
+            .map(|days| days.to_string())
             .unwrap_or_default();
-        lines.push(format!("{days}\t{text}"));
+        lines.push(format!("{}\t{days}\t{text}", phase.as_str()));
     }
     let (length_text, tag_text, pause_text, line_text) = (
         length.to_string(),
@@ -933,6 +974,31 @@ pub async fn save_event_as_template(
     Ok(saved)
 }
 
+/// A stored date text as a date.
+fn date_of(text: &str) -> Option<CalDate> {
+    parse_date(text).ok().flatten()
+}
+
+/// The number of days of a template line for a task due on `due` in `phase` of an
+/// event from `start` to `end` ("Save as template", EV001 phases): `before` days
+/// before the start (more than [`OFFSET_MAX`] is saved as [`OFFSET_MAX`]),
+/// `start_day` 0, `during` days after the start, `after` days after the end minus
+/// one (more than [`OFFSET_MAX`] is saved as [`OFFSET_MAX`]). A due date that does
+/// not fit the phase gives `None` (a line with no date).
+fn line_days(phase: Phase, due: CalDate, start: CalDate, end: CalDate) -> Option<i32> {
+    let (due_text, start_text, end_text) = (due.to_string(), start.to_string(), end.to_string());
+    if !phase.fits(&due_text, &start_text, &end_text) {
+        return None;
+    }
+    let days = match phase {
+        Phase::Before => days_between(due, start),
+        Phase::StartDay => 0,
+        Phase::During => days_between(start, due),
+        Phase::After => days_between(end, due) - 1,
+    };
+    i32::try_from(days.min(i64::from(OFFSET_MAX))).ok()
+}
+
 /// The task lines of the event template named by `handle`, in order, for
 /// `create_event` (EV002); malformed or unknown is `template_gone`.
 pub(super) async fn event_template_lines(
@@ -940,8 +1006,8 @@ pub(super) async fn event_template_lines(
     handle: &str,
 ) -> Result<Vec<TemplateLine>, TaskError> {
     let id = find(conn, Kind::Event, handle).await?;
-    let rows: Vec<(String, Option<i32>)> = sqlx::query_as(
-        "SELECT text, days_before FROM event_template_tasks
+    let rows: Vec<(String, Option<i32>, String)> = sqlx::query_as(
+        "SELECT text, days_before, phase FROM event_template_tasks
           WHERE template_id = $1 ORDER BY position",
     )
     .bind(id)
@@ -949,26 +1015,35 @@ pub(super) async fn event_template_lines(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(text, days_before)| TemplateLine { text, days_before })
+        .map(|(text, days_before, phase)| TemplateLine {
+            text,
+            days_before,
+            phase: Phase::parse(&phase).unwrap_or_default(),
+        })
         .collect())
 }
 
-/// The task that one line of an event template creates in an event starting on
-/// `start` with the tag handles `tags` (EV002): the line's text and tags plus the
-/// event's tags, due `start` minus the line's days (none without days), nothing
-/// else. Validated and inserted with [`validate_new`] and [`insert_valid`]
-/// without the per-minute task rate, in the caller's locked transaction; a due
-/// date before 2000-01-01 is `date_range`, more than 10 tags `tag_count`.
+/// The task that one line of an event template creates in the event `event_id`
+/// from `start` to `end` with the tag handles `tags` (EV002, EV001 phases): the
+/// line's text and tags plus the event's tags, due by the line's phase and days
+/// ([`Phase::line_due`]: none without days), nothing else, and the line's phase
+/// stored for the event (the task is part of it through the event's tags).
+/// Validated and inserted with [`validate_new`] and [`insert_valid`] without the
+/// per-minute task rate, in the caller's locked transaction; a due date outside
+/// 2000-01-01 to 2100-12-31 is `date_range`, more than 10 tags `tag_count`.
 pub(super) async fn create_line_task(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     line: &TemplateLine,
-    start: CalDate,
+    event: (i64, CalDate, CalDate),
     tags: &str,
     now: Option<i64>,
 ) -> Result<i64, TaskError> {
+    let (event_id, start, end) = event;
     let due = match line.days_before {
         None => String::new(),
-        Some(n) => add_days(start, -i64::from(n))
+        Some(_) => line
+            .phase
+            .line_due(line.days_before, start, end)
             .map_or_else(|| "0001-01-01".to_owned(), |d| d.to_string()),
     };
     let new = NewTask {
@@ -980,5 +1055,7 @@ pub(super) async fn create_line_task(
         remind: "",
     };
     let valid = validate_new(&new)?;
-    insert_valid(tx, &valid, false, now).await
+    let id = insert_valid(tx, &valid, false, now).await?;
+    phase_store::write(tx, event_id, id, line.phase).await?;
+    Ok(id)
 }

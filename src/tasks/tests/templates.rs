@@ -14,7 +14,7 @@
 
 use sqlx::PgPool;
 
-use super::{NOW, UNKNOWN, at, bounded, link, names_on, snapshot, tag_names};
+use super::{NOW, UNKNOWN, at, bounded, complete_at, link, names_on, snapshot, tag_names};
 use crate::tasks::{
     api::TaskView,
     custom_views::ViewForm,
@@ -23,6 +23,7 @@ use crate::tasks::{
     event_store::{create_event, create_event_from, delete_event},
     events::EventForm,
     list::list,
+    phases::Phase,
     recurrence::RecurFields,
     service::{NewTask, create},
     tag_store::remove_task_tag,
@@ -334,15 +335,18 @@ fn task_lines_are_parsed_as_documented() {
         vec![
             TemplateLine {
                 text: "Pack #travel".into(),
-                days_before: Some(3)
+                days_before: Some(3),
+                phase: Phase::Before,
             },
             TemplateLine {
                 text: "Buy tickets".into(),
-                days_before: None
+                days_before: None,
+                phase: Phase::Before,
             },
             TemplateLine {
                 text: "No tab here".into(),
-                days_before: None
+                days_before: None,
+                phase: Phase::Before,
             },
         ]
     );
@@ -2366,4 +2370,94 @@ async fn the_database_refuses_bad_template_rows(pool: PgPool) {
     ] {
         sqlx::query(sql).execute(&pool).await.unwrap();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Choose tasks
+// ---------------------------------------------------------------------------
+
+/// EV002 "Choose tasks": the active tasks newest first, subtasks included and
+/// completed ones not, each with its handle and the title plus ` #tag` per tag
+/// by name (case-insensitive); the bare title without tags; empty with no tasks.
+#[sqlx::test]
+async fn task_choices_are_the_active_tasks_newest_first(pool: PgPool) {
+    assert_eq!(ts::task_choices(&pool).await.unwrap(), vec![]);
+    // Inserted in another order than their creation times.
+    let (parent, parent_h) = plain(&pool, "Pack bags", Some("2026-12-01")).await;
+    let (newest, newest_h) = plain(&pool, "Book hotel", None).await;
+    let (sub, sub_h) = plain(&pool, "Find passport", None).await;
+    let (done, _) = plain(&pool, "Already done", None).await;
+    for (id, day) in [(parent, 1), (sub, 2), (done, 3), (newest, 4)] {
+        sqlx::query("UPDATE tasks SET created_at = make_date(2026, 10, $2) WHERE id = $1")
+            .bind(id)
+            .bind(day)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE tasks SET parent_id = $2 WHERE id = $1")
+        .bind(sub)
+        .bind(parent)
+        .execute(&pool)
+        .await
+        .unwrap();
+    complete_at(&pool, done, "2026-10-05 12:00+00").await;
+    // Linked out of name order; "Zoo" sorts before "apple" by bytes only.
+    for name in ["Zoo", "apple", "Home"] {
+        let (tag, _) = old_tag(&pool, name).await;
+        link(&pool, parent, tag).await;
+        if name == "apple" {
+            link(&pool, done, tag).await;
+        }
+    }
+    let got: Vec<(String, String)> = ts::task_choices(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|c| (c.id, c.text))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (newest_h, "Book hotel".to_owned()),
+            (sub_h, "Find passport".to_owned()),
+            (parent_h, "Pack bags #apple #Home #Zoo".to_owned()),
+        ]
+    );
+}
+
+/// EV002-A6: a chosen text saved as a task line goes through the normal rules
+/// and is stored unchanged.
+#[sqlx::test]
+async fn a_chosen_text_is_saved_as_a_line_unchanged(pool: PgPool) {
+    let new = NewTask {
+        title: "Pack <b>bags</b> & \"ät\" #Travel #Home/Attic",
+        due: "",
+        start: "",
+        tags: "",
+        recur: RecurFields::default(),
+        remind: "",
+    };
+    create(&pool, &new, Some(NOW)).await.unwrap();
+    let (_, tag) = old_tag(&pool, "Trip").await;
+    let text = ts::task_choices(&pool).await.unwrap().remove(0).text;
+    let line = format!("before\t\t{text}");
+    let saved = save_et(&pool, et("Trip", "3", &tag, "", &line))
+        .await
+        .unwrap();
+    assert_eq!(saved.tasks.len(), 1);
+    let stored: Vec<(String, Option<i32>, String)> =
+        sqlx::query_as("SELECT text, days_before, phase FROM event_template_tasks")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        stored,
+        [(
+            "Pack <b>bags</b> & \"ät\" #Home/Attic #Travel".to_owned(),
+            None,
+            "before".to_owned()
+        )]
+    );
+    assert_eq!(saved.tasks[0].text, text);
 }

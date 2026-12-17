@@ -1,23 +1,28 @@
 //! Tasks, tags, views and events (user stories TK001 create task, TK002 list tasks, TK003
 //! check tasks, TK004 edit tasks, TK005 description, TA001 add tags, TA002 click
 //! tags, VL001 views, VL002 create view, EV001 create event, TK007 delete tasks, VL003 delete view,
-//! TK008 task templates, EV002 event templates).
+//! TK011 delay task, TK008 task templates, EV002 event templates, TK009 subtasks).
 //!
-//! [`api`], [`tag_api`], [`view_api`], [`event_api`], [`delete_api`] and [`template_api`] hold the server functions the pages
+//! [`api`], [`tag_api`], [`view_api`], [`event_api`], [`delete_api`], [`delay_api`] and [`template_api`] hold the server functions the pages
 //! calls and compile for both the server and the browser; [`messages`] maps error
 //! codes to texts, [`views`] is the `View` enum and [`tags`] and [`validation`]
-//! are the pure input rules (also used by the browser), as is [`recurrence`] (rules
-//! of recurring tasks and their next-date arithmetic). The rest is server-only:
+//! are the pure input rules (also used by the browser), as are [`recurrence`] (rules
+//! of recurring tasks and their next-date arithmetic), [`phases`] (event phases) and [`subtasks`] (subtask rules); [`subtask_api`] holds
+//! `create_subtask`. The rest is server-only:
 //! custom-view rules, the database use cases (create and check in [`service`],
-//! listing in [`list`], editing in [`edit`], deleting and undo in [`delete`], recurrence rows in [`recur_store`], tags in [`tag_store`], custom views
+//! listing in [`list`], editing in [`edit`], event phases in [`phase_store`], subtasks in [`subtask_store`], deleting and undo in [`delete`], delaying in [`delay`], recurrence rows in [`recur_store`], tags in [`tag_store`], custom views
 //! in [`view_store`], events in [`event_store`] with their rules in [`events`], templates in
 //! [`template_store`] with their rules in [`templates`]) and HTTP glue.
 
 pub mod api;
+pub mod delay_api;
 pub mod delete_api;
 pub mod event_api;
 pub mod messages;
+pub mod phases;
 pub mod recurrence;
+pub mod subtask_api;
+pub mod subtasks;
 pub mod tag_api;
 pub mod tags;
 pub mod template_api;
@@ -27,6 +32,8 @@ pub mod views;
 
 #[cfg(feature = "ssr")]
 pub mod custom_views;
+#[cfg(feature = "ssr")]
+pub mod delay;
 #[cfg(feature = "ssr")]
 pub mod delete;
 #[cfg(feature = "ssr")]
@@ -42,9 +49,13 @@ pub mod http;
 #[cfg(feature = "ssr")]
 pub mod list;
 #[cfg(feature = "ssr")]
+pub mod phase_store;
+#[cfg(feature = "ssr")]
 pub mod recur_store;
 #[cfg(feature = "ssr")]
 pub mod service;
+#[cfg(feature = "ssr")]
+pub mod subtask_store;
 #[cfg(feature = "ssr")]
 pub mod tag_store;
 #[cfg(feature = "ssr")]

@@ -1,5 +1,5 @@
 //! Database use cases for tasks: create (TK001, TA001) and check or uncheck
-//! (TK003). Listing is in [`super::list`], editing in [`super::edit`], tags in
+//! (TK003, with subtasks: TK009). Listing is in [`super::list`], editing in [`super::edit`], tags in
 //! [`super::tag_store`] and custom views in [`super::view_store`].
 //!
 //! The instance has one owner, so queries have no owner filter; the caller has
@@ -15,8 +15,12 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use super::{
     custom_views::parse_tag_handles,
     error::TaskError,
+    phase_store,
+    phases::Phase,
     recur_store,
     recurrence::{Pause, RecurFields, Rule, next_due, parse_recurrence, shifted_start},
+    subtask_store,
+    subtasks::check_completion,
     tag_store,
     tags::parse_title,
     validation::{CalDate, RemindAt, parse_date, parse_handle, validate_dates, validate_remind},
@@ -60,10 +64,38 @@ pub struct NewTask<'a> {
 /// [`TaskError::Date`], [`TaskError::Recur`], [`TaskError::TotalReached`], [`TaskError::LimitReached`],
 /// [`TaskError::RateLimited`], [`TaskError::Internal`]. Only input lengths are logged.
 pub async fn create(pool: &PgPool, new: &NewTask<'_>, now: Option<i64>) -> Result<i64, TaskError> {
+    create_in_event(pool, new, &InEvent::default(), now).await
+}
+
+/// The event phase sent with the create form of an event view (EV001 phases): the
+/// raw event handle and phase word, both empty outside an event view.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InEvent<'a> {
+    /// The event's handle.
+    pub event: &'a str,
+    /// The phase word (`before`, `start_day`, `during`, `after`).
+    pub phase: &'a str,
+}
+
+/// [`create`], and then in the same transaction the phase row of `in_event` when
+/// the new task is part of that event ([`phase_store::write_if_member`]). A
+/// malformed or unknown event handle or phase word, a `before` phase, or a task
+/// that is not part of the event writes no row and is no error.
+pub async fn create_in_event(
+    pool: &PgPool,
+    new: &NewTask<'_>,
+    in_event: &InEvent<'_>,
+    now: Option<i64>,
+) -> Result<i64, TaskError> {
     let valid = validate_new(new)?;
     let mut tx = pool.begin().await?;
     lock_instance(&mut tx).await?;
     let id = insert_valid(&mut tx, &valid, true, now).await?;
+    if let Some(phase) = Phase::parse(in_event.phase)
+        && !in_event.event.is_empty()
+    {
+        phase_store::write_if_member(&mut tx, in_event.event, id, phase).await?;
+    }
     tx.commit().await?;
     Ok(id)
 }
@@ -222,33 +254,72 @@ pub async fn lock_instance(tx: &mut Transaction<'_, Postgres>) -> Result<(), Tas
 /// date (text), checked-recurring-today, and today in the zone (text).
 type CheckRow = (i64, bool, Option<String>, Option<String>, bool, String);
 
-/// Sets the task named by `handle` to checked (`completed = true`) or unchecked.
-/// Repeating a call gives the same state.
-///
-/// `shown_due` is the due date the row showed and `zone` the validated time zone
-/// of "today" (see [`super::timezone`]). Everything runs in a transaction holding
-/// the instance lock.
-///
-/// Check of a normal task: keeps an existing completion time. Check of a task
-/// with an active recurrence rule: only if the stored due date equals `shown_due`
-/// (compare-and-set; otherwise nothing changes and the result is success) the task
-/// moves to its next due date ([`next_due`]), with the start date at the same
-/// distance, the previous dates and `last_completed_at` stored, `completed_at`
-/// left null; when the next date would pass 2100-12-31 the task is completed like a
-/// normal one and its rule ends.
-///
-/// Uncheck of a completed task: fails with [`TaskError::LimitReached`] when
-/// [`MAX_ACTIVE_TASKS`] are already active; a rule that had ended is active again.
-/// Uncheck of a recurring task that was checked today restores the previous due
-/// and start dates (one level); in every other state it changes nothing.
-/// A malformed or unknown handle is [`TaskError::Gone`] in every case, with
-/// nothing written. Handles are never logged.
+/// How to set a task's completion: the target state and what the page showed.
+#[derive(Debug, Clone, Copy)]
+pub struct Check<'a> {
+    /// The target state: checked (`true`) or unchecked.
+    pub completed: bool,
+    /// The owner confirmed "Are all subtasks done?" (TK009): checking a parent
+    /// completes its open subtasks too.
+    pub complete_subtasks: bool,
+    /// The due date the row showed (`YYYY-MM-DD`, empty for none).
+    pub shown_due: &'a str,
+    /// The validated time zone of "today".
+    pub zone: &'a str,
+}
+
+/// Sets the task named by `handle` to checked (`completed = true`) or unchecked,
+/// without confirming the completion of open subtasks: see [`set_completed_with`].
 pub async fn set_completed(
     pool: &PgPool,
     handle: &str,
     completed: bool,
     shown_due: &str,
     zone: &str,
+    now: Option<i64>,
+) -> Result<(), TaskError> {
+    let check = Check {
+        completed,
+        complete_subtasks: false,
+        shown_due,
+        zone,
+    };
+    set_completed_with(pool, handle, &check, now).await
+}
+
+/// Sets the task named by `handle` to checked (`check.completed = true`) or
+/// unchecked. Repeating a call gives the same state.
+///
+/// `check.shown_due` is the due date the row showed and `check.zone` the validated
+/// time zone of "today" (see [`super::timezone`]). Everything runs in a transaction
+/// holding the instance lock.
+///
+/// Check of a parent with open subtasks (TK009, `design/subtasks.md` "Checking"):
+/// without `check.complete_subtasks` nothing is written and the error is
+/// `subtask_open`; with it the open subtasks are completed in the same
+/// transaction, with the same completion time as the parent.
+///
+/// Check of a normal task: keeps an existing completion time. Check of a task
+/// with an active recurrence rule: only if the stored due date equals `shown_due`
+/// (compare-and-set; otherwise nothing changes and the result is success) the task
+/// moves to its next due date ([`next_due`]), with the start date at the same
+/// distance, the previous dates and `last_completed_at` stored, `completed_at`
+/// left null; then all its subtasks are active again (a checklist per occurrence;
+/// `task_limit` when that would pass [`MAX_ACTIVE_TASKS`], nothing written). When
+/// the next date would pass 2100-12-31 the task is completed like a normal one
+/// and its rule ends.
+///
+/// Uncheck of a completed task: fails with [`TaskError::LimitReached`] when
+/// [`MAX_ACTIVE_TASKS`] are already active; a rule that had ended is active again.
+/// Uncheck of a recurring task that was checked today restores the previous due
+/// and start dates (one level); in every other state it changes nothing. An
+/// uncheck changes only the task itself, never its subtasks or its parent.
+/// A malformed or unknown handle is [`TaskError::Gone`] in every case, with
+/// nothing written. Handles are never logged.
+pub async fn set_completed_with(
+    pool: &PgPool,
+    handle: &str,
+    check: &Check<'_>,
     now: Option<i64>,
 ) -> Result<(), TaskError> {
     let Some(handle) = parse_handle(handle) else {
@@ -267,14 +338,18 @@ pub async fn set_completed(
     )
     .bind(&handle)
     .bind(now)
-    .bind(zone)
+    .bind(check.zone)
     .fetch_optional(&mut *tx)
     .await?;
     let Some((id, was_completed, due, start, done_today, today)) = row else {
         return Err(gone());
     };
     let stored = recur_store::load(&mut tx, id).await?;
-    if completed {
+    if check.completed {
+        let open = subtask_store::open_count(&mut tx, id).await?;
+        check_completion(open, check.complete_subtasks).inspect_err(|e| {
+            leptos::logging::warn!("check refused: code={}", e.code());
+        })?;
         match stored {
             Some(stored) if stored.active && !was_completed => {
                 let state = RecurringState {
@@ -283,9 +358,16 @@ pub async fn set_completed(
                     start,
                     today,
                 };
-                advance_recurring(&mut tx, &state, stored, shown_due, now).await?;
+                match advance_recurring(&mut tx, &state, stored, check.shown_due, now).await? {
+                    Advanced::MovedOn => subtask_store::reopen_all(&mut tx, id).await?,
+                    Advanced::Ended => subtask_store::complete_open(&mut tx, id).await?,
+                    Advanced::Ignored => {}
+                }
             }
-            _ => check_plain(&mut tx, id, now).await?,
+            _ => {
+                check_plain(&mut tx, id, now).await?;
+                subtask_store::complete_open(&mut tx, id).await?;
+            }
         }
     } else if was_completed {
         uncheck_completed(&mut tx, id).await?;
@@ -402,6 +484,17 @@ pub(super) async fn pause_windows(
         .collect())
 }
 
+/// What [`advance_recurring`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Advanced {
+    /// The task moved on to its next occurrence.
+    MovedOn,
+    /// The next date would pass 2100-12-31: the task was completed and its rule ended.
+    Ended,
+    /// The shown due date was not the stored one: nothing changed.
+    Ignored,
+}
+
 /// Checks a recurring task: moves it on if `shown_due` is still its due date,
 /// otherwise changes nothing (a replay or a stale page).
 async fn advance_recurring(
@@ -410,7 +503,7 @@ async fn advance_recurring(
     stored: recur_store::Stored,
     shown_due: &str,
     now: Option<i64>,
-) -> Result<(), TaskError> {
+) -> Result<Advanced, TaskError> {
     let current = state
         .due
         .as_deref()
@@ -421,7 +514,7 @@ async fn advance_recurring(
         parse_date(&state.today).ok().flatten(),
     ) else {
         leptos::logging::warn!("recurring check ignored: shown due date is not the stored one");
-        return Ok(());
+        return Ok(Advanced::Ignored);
     };
     let start = state
         .start
@@ -454,6 +547,7 @@ async fn advance_recurring(
             .bind(state.start.as_deref())
             .execute(&mut **tx)
             .await?;
+            Ok(Advanced::MovedOn)
         }
         None => {
             leptos::logging::log!("recurrence ended: next date is past 2100-12-31");
@@ -462,9 +556,9 @@ async fn advance_recurring(
                 .bind(state.id)
                 .execute(&mut **tx)
                 .await?;
+            Ok(Advanced::Ended)
         }
     }
-    Ok(())
 }
 
 /// Logs a missing task (never the handle) and returns [`TaskError::Gone`].

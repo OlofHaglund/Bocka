@@ -15,18 +15,23 @@ use crate::auth::{
 };
 
 pub mod browser;
+mod connecting;
 mod context_menu;
 pub mod date_picker;
+mod delaying;
 mod deleting;
 mod dialog;
 mod event_dialog;
 mod home;
 mod left_pane;
+pub mod markdown;
 mod notifications;
 pub mod reminders;
 mod settings;
+mod subtasks;
 mod tag_chips;
 mod tag_suggest;
+mod task_choice;
 mod task_dialog;
 mod task_rows;
 mod template_dialogs;

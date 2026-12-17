@@ -319,6 +319,8 @@ button.secondary:disabled:hover { color: var(--muted); background: transparent; 
 .calendar-header strong { flex: 1; text-align: center; }
 .calendar button { min-height: 2rem; padding: 0; font-weight: normal; color: var(--text); background: transparent; }
 .calendar button:hover { background: var(--bg); }
+.calendar .calendar-day:disabled { color: var(--muted); opacity: 0.5; background: transparent; cursor: default; }
+.modal-body > .calendar { margin: 0.5rem auto 0; }
 .calendar-header button { width: 2rem; }
 .calendar-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; font-size: 0.875rem; }
 .calendar .calendar-day.today { font-weight: 600; color: var(--primary); }
@@ -442,6 +444,38 @@ dialog.modal::backdrop { background: var(--backdrop); }
   resize: vertical;
 }
 [aria-invalid="true"] { border-color: var(--error); }
+/* Markdown description (TK005): rendered block and its Edit button. */
+.description-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.description-head label { font-weight: 600; }
+.description-edit { min-height: 2.25rem; padding: 0.25rem 0.75rem; }
+.description-rendered {
+  min-width: 0;
+  padding: 0.5rem;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  cursor: text;
+}
+.description-rendered > :first-child { margin-top: 0; }
+.description-rendered > :last-child { margin-bottom: 0; }
+.description-rendered p, .description-rendered ul, .description-rendered ol,
+.description-rendered blockquote, .description-rendered pre, .description-rendered .md-table { margin: 0 0 0.5rem; }
+.description-rendered h3, .description-rendered h4, .description-rendered h5, .description-rendered h6 { margin: 0.75rem 0 0.25rem; }
+.description-rendered h3 { font-size: 1.125rem; }
+.description-rendered h4 { font-size: 1rem; }
+.description-rendered h5, .description-rendered h6 { font-size: 0.9375rem; }
+.description-rendered ul, .description-rendered ol { padding-left: 1.5rem; }
+.description-rendered a { color: var(--primary); cursor: pointer; }
+.description-rendered blockquote { padding-left: 0.75rem; color: var(--muted); border-left: 3px solid var(--border); margin-left: 0; margin-right: 0; }
+.description-rendered code { padding: 0 0.2rem; font-size: 0.875em; background: var(--bg); border-radius: 3px; }
+.description-rendered pre { max-width: 100%; padding: 0.5rem; overflow-x: auto; background: var(--bg); border-radius: 4px; }
+.description-rendered pre code { padding: 0; overflow-wrap: normal; white-space: pre; background: transparent; }
+.description-rendered hr { border: 0; border-top: 1px solid var(--border); }
+.description-rendered .md-table { max-width: 100%; overflow-x: auto; }
+.description-rendered table { border-collapse: collapse; overflow-wrap: normal; }
+.description-rendered th, .description-rendered td { padding: 0.25rem 0.5rem; text-align: left; border: 1px solid var(--border); }
+.description-rendered .md-task { margin: 0 0.4rem 0 0; vertical-align: middle; }
+.description-rendered li:has(> .md-task) { list-style: none; }
 .detail-done { display: flex; align-items: center; gap: 0.5rem; font-weight: normal; }
 .detail-dates { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 0.5rem 1rem; }
 .detail-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
@@ -492,7 +526,27 @@ dialog.modal::backdrop { background: var(--backdrop); }
 .pane-dates { display: block; font-size: 0.75rem; }
 .event-header h2 { margin: 0; font-size: 1.125rem; }
 .event-header p { margin: 0 0 0.5rem; }
+
+/* Tag view: "in #parent" and the "Sub tags" line (TA003). */
+.tag-family { margin: 0 0 0.75rem; }
+.tag-family .tag-parent { margin: 0 0 0.25rem; }
+.sub-tags { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; align-items: baseline; }
+.sub-tags ul { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; margin: 0; padding: 0; list-style: none; }
 .event-marker { font-size: 0.875rem; color: var(--error); }
+/* Event phases (EV001 update): four sections in the event view, the Phase select
+   of the create form and one select per event in the detail view. */
+.phase-section { margin: 0 0 1rem; }
+.phase-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin: 0 0 0.25rem; }
+.phase-head h3 { margin: 0; font-size: 1rem; }
+.phase-head .phase-add { width: auto; margin: 0; padding: 0.25rem 0.75rem; font-size: 0.875rem; }
+.phase-section > p { margin: 0 0 0.5rem; }
+.create-phase { display: flex; align-items: center; gap: 0.5rem; margin: 0.5rem 0 0; }
+.create-phase label { margin: 0; }
+.create-phase select { width: auto; margin: 0; }
+.detail-phase { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.detail-phase label { margin: 0; font-weight: 600; }
+.detail-phase select { width: auto; margin: 0; }
+.template-line select { width: auto; margin: 0; }
 .view-form .event-pauses { display: flex; flex-direction: column; align-items: stretch; gap: 0.25rem; max-height: 14rem; overflow-y: auto; }
 .view-form .event-pauses label { display: flex; align-items: center; gap: 0.5rem; margin: 0; font-weight: normal; }
 
@@ -614,3 +668,87 @@ button.danger:hover { color: var(--error-bg); background: var(--error); }
 .template-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .template-line input[type="text"] { flex: 1 1 12rem; }
 .template-line button { margin: 0; }
+.template-line-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.template-line-actions button { flex: 1 1 8rem; margin: 0; }
+.task-choices { display: flex; flex-direction: column; gap: 0.25rem; max-height: 50vh; margin: 0.5rem 0 0; overflow-y: auto; }
+.task-choices label { display: flex; align-items: center; gap: 0.5rem; margin: 0; font-weight: normal; }
+.task-choices span { min-width: 0; overflow-wrap: anywhere; }
+
+/* Subtasks (TK009, design/subtasks.md): a parent's subtasks indented in its row,
+   the "2/5" count, the "in: <parent>" note, and the detail view's section. */
+.task-list .subtask-list {
+  flex: 1 1 100%;
+  margin: 0.25rem 0 0 1.75rem;
+  padding: 0;
+  list-style: none;
+}
+.task-list .subtask-list li { padding: 0.25rem 0.75rem; }
+.task-list .subtask-list li + li { margin-top: 0.25rem; }
+.subtask-count { color: var(--muted); font-variant-numeric: tabular-nums; }
+button.task-parent {
+  min-height: 1.75rem;
+  margin: 0;
+  padding: 0 0.5rem;
+  font-size: 0.875rem;
+  font-weight: normal;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.detail-parent { display: flex; flex-direction: column; align-items: flex-start; gap: 0.25rem; }
+.detail-parent p { margin: 0; overflow-wrap: anywhere; }
+.detail-parent .back-button { margin: 0; overflow-wrap: anywhere; text-align: left; }
+.detail-subtasks h3 { margin: 0.5rem 0 0.25rem; font-size: 1rem; }
+.subtask-items { margin: 0 0 0.5rem; padding: 0; list-style: none; }
+.subtask-items li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.5rem; }
+.subtask-items button.task-title.done { text-decoration: line-through; color: var(--muted); }
+.detail-subtasks .task-form-row, .detail-subtasks { position: relative; }
+
+/* Connecting a task to another by dragging (TK010, design/subtasks.md
+   "Connecting by dragging"): the drag handle at the left of an active row, the
+   highlight of valid drop targets while dragging, the zone that makes a subtask
+   independent, the banner with Undo and the "Make subtask of…" dialog. Only the
+   handle has `touch-action: none`, so the list still scrolls on touch. */
+.drag-handle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  min-height: 2rem;
+  margin-right: -0.5rem;
+  color: var(--muted);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+.drag-handle:hover { color: var(--text); }
+.drag-handle:active { cursor: grabbing; }
+.task-list li.drop-target { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
+.task-list li.drop-target.drop-hover { background: var(--bg); box-shadow: 0 0 0 2px var(--primary); }
+.drop-zone {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  margin: 0 0 0.5rem;
+  padding: 0.75rem 1rem;
+  color: var(--primary);
+  text-align: center;
+  background: var(--surface);
+  border: 2px dashed var(--primary);
+  border-radius: 4px;
+}
+.drop-zone.drop-hover { color: var(--on-primary); background: var(--primary); }
+.move-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; overflow-wrap: anywhere; }
+.move-banner button { width: auto; margin: 0; min-height: 2rem; }
+.parent-choices { max-height: 50vh; margin: 0.5rem 0 0; padding: 0; overflow-y: auto; list-style: none; }
+.parent-choices li + li { margin-top: 0.25rem; }
+.parent-choices button {
+  width: 100%;
+  margin: 0;
+  font-weight: normal;
+  color: var(--text);
+  text-align: left;
+  overflow-wrap: anywhere;
+}

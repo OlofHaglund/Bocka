@@ -12,9 +12,11 @@ use sqlx::{PgConnection, PgPool};
 use super::{
     api::TaskDetail,
     error::TaskError,
-    recur_store,
+    phase_store, recur_store,
     recurrence::{RecurFields, parse_recurrence},
     service::{find_task, lock_instance},
+    subtask_store,
+    subtasks::check_rule,
     tag_store,
     tags::parse_title,
     validation::{CalDate, validate_dates, validate_description, validate_remind},
@@ -32,8 +34,12 @@ type DetailRow = (
 );
 
 /// Loads the detail of the task with internal id `task_id` (already looked up
-/// by handle), including its tags.
-async fn load_detail(conn: &mut PgConnection, task_id: i64) -> Result<TaskDetail, TaskError> {
+/// by handle), including its tags, the events it is part of with its phase in
+/// each (EV001 phases), and its parent or its subtasks (TK009).
+pub(super) async fn load_detail(
+    conn: &mut PgConnection,
+    task_id: i64,
+) -> Result<TaskDetail, TaskError> {
     let (id, title, description, due_date, start_date, remind_at, completed): DetailRow =
         sqlx::query_as(
             "SELECT public_id::text, title, description,
@@ -49,6 +55,13 @@ async fn load_detail(conn: &mut PgConnection, task_id: i64) -> Result<TaskDetail
         .await?
         .filter(|stored| stored.active)
         .map(|stored| stored.rule.to_spec());
+    let events = phase_store::events_of_task(conn, task_id).await?;
+    let parent = subtask_store::parent_of(conn, task_id).await?;
+    let subtasks = if parent.is_some() {
+        Vec::new()
+    } else {
+        subtask_store::subtasks_of(conn, task_id).await?
+    };
     Ok(TaskDetail {
         id,
         title,
@@ -59,6 +72,9 @@ async fn load_detail(conn: &mut PgConnection, task_id: i64) -> Result<TaskDetail
         tags,
         completed,
         recurrence,
+        events,
+        parent,
+        subtasks,
     })
 }
 
@@ -171,7 +187,16 @@ pub async fn update_dates(
         leptos::logging::warn!("dates rejected: code={}", TaskError::Remind(*e).code());
     })?;
     let mut tx = pool.begin().await?;
+    if rule.is_some() {
+        lock_instance(&mut tx).await?;
+    }
     let task_id = find_task(&mut tx, handle).await?;
+    if rule.is_some() {
+        let is_subtask = subtask_store::is_subtask(&mut tx, task_id).await?;
+        check_rule(is_subtask, true).inspect_err(|e| {
+            leptos::logging::warn!("dates rejected: code={}", e.code());
+        })?;
+    }
     let (old_due, old_start, old_remind): (Option<String>, Option<String>, Option<String>) =
         sqlx::query_as(
             "SELECT to_char(due_date, 'YYYY-MM-DD'), to_char(start_date, 'YYYY-MM-DD'),

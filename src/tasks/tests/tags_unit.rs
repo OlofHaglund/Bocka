@@ -89,7 +89,8 @@ fn near_misses_stay_text() {
         "#\u{1F642}",
         "x # y",
         "price #1,50",
-        "#a/b",
+        // TA003: `#a/b` is a sub tag now; a doubled `/` stays text.
+        "#a//b",
         "#a@b",
     ] {
         let (title, tags) = split(raw).unwrap();

@@ -4,7 +4,9 @@ use std::fmt;
 
 use super::{
     custom_views::ViewError,
+    delay::DelayError,
     recurrence::RecurError,
+    subtasks::SubtaskError,
     tags::{TagError, TitleInputError},
     templates::TemplateError,
     validation::{DateError, DescriptionError, RemindError, TitleError},
@@ -30,6 +32,10 @@ pub enum TaskError {
     View(ViewError),
     /// A template broke a rule or a limit, or is gone (TK008, EV002).
     Template(TemplateError),
+    /// A subtask rule was broken (TK009).
+    Subtask(SubtaskError),
+    /// The task cannot be delayed (TK011).
+    Delay(DelayError),
     /// The push endpoint is not an allowed push-service address (TK006-A1).
     PushEndpoint,
     /// The push subscription keys are malformed.
@@ -45,6 +51,13 @@ pub enum TaskError {
     ViewGone,
     /// The undo token is malformed, unknown, used or expired (TK007).
     UndoGone,
+    /// No event has that handle (malformed or unknown; EV001 phases).
+    EventGone,
+    /// The task is not part of the event: it has none of the event's tags or
+    /// their sub tags (EV001 phases).
+    EventNotMember,
+    /// The phase is not one of `before`, `start_day`, `during`, `after`.
+    EventPhase,
     /// Too many tasks created in the last minute.
     RateLimited,
     /// No valid session for the request.
@@ -76,12 +89,17 @@ impl TaskError {
             Self::Tag(e) => e.code(),
             Self::View(e) => e.code(),
             Self::Template(e) => e.code(),
+            Self::Subtask(e) => e.code(),
+            Self::Delay(e) => e.code(),
             Self::Unauthenticated => "unauthenticated",
             Self::LimitReached => "task_limit",
             Self::TotalReached => "task_total",
             Self::Gone => "task_gone",
             Self::ViewGone => "view_gone",
             Self::UndoGone => "undo_gone",
+            Self::EventGone => "event_gone",
+            Self::EventNotMember => "event_not_member",
+            Self::EventPhase => "event_phase",
             Self::RateLimited => "task_rate",
             Self::OriginRejected => "origin",
             Self::Internal(_) => "server",
@@ -145,6 +163,18 @@ impl From<ViewError> for TaskError {
 impl From<TemplateError> for TaskError {
     fn from(err: TemplateError) -> Self {
         Self::Template(err)
+    }
+}
+
+impl From<SubtaskError> for TaskError {
+    fn from(err: SubtaskError) -> Self {
+        Self::Subtask(err)
+    }
+}
+
+impl From<DelayError> for TaskError {
+    fn from(err: DelayError) -> Self {
+        Self::Delay(err)
     }
 }
 

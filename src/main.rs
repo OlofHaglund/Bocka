@@ -1,5 +1,9 @@
 //! Server entry point: loads configuration, prepares the database and serves the app.
 
+// The home page's view type is deep (rows with nested subtask rows, TK009); the
+// binary computes its layout too, so it needs the library's limit.
+#![recursion_limit = "256"]
+
 /// Largest request body accepted; forms here are a few hundred bytes.
 #[cfg(feature = "ssr")]
 const BODY_LIMIT_BYTES: usize = 16 * 1024;

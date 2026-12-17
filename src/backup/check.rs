@@ -5,20 +5,22 @@
 //! limits. Nothing here is a second copy of a rule; this module only feeds the
 //! file's values to those functions and checks ids and references.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::{format::BackupError, instant, v1};
 use crate::tasks::{
     custom_views::{NewView, ViewError, ViewForm, parse_window, validate_view},
     error::TaskError,
     events::{EventForm, NewEvent, validate_event},
+    phases::Phase,
     recurrence::{RecurFields, RecurText, Rule, Weekdays, parse_recurrence},
     service::{MAX_ACTIVE_TASKS, MAX_TOTAL_TASKS},
+    subtasks::{LinkFacts, check_link},
     tag_store::MAX_TAGS,
-    tags::{TAGS_PER_TASK, TagError, name_key, validate_tag_name},
+    tags::{TAGS_PER_TASK, TagError, ancestor_names, name_key, validate_tag_name},
     templates::{
         EventTemplateForm, MAX_EVENT_TEMPLATES, MAX_TASK_TEMPLATES, MAX_TEMPLATE_TASKS,
-        NewEventTemplate, NewTaskTemplate, TaskTemplateForm, TemplateError,
+        NewEventTemplate, NewTaskTemplate, TaskTemplateForm, TemplateError, check_line_lengths,
         validate_event_template, validate_line, validate_task_template,
     },
     validation::{
@@ -85,6 +87,8 @@ pub struct CheckedTask {
     pub tags: Vec<String>,
     /// The repeat rule.
     pub recurrence: Option<CheckedRule>,
+    /// Id of the parent task (a task of the file) when this is a subtask (TK009).
+    pub parent: Option<String>,
 }
 
 /// A checked custom view.
@@ -105,6 +109,9 @@ pub struct CheckedEvent {
     pub id: String,
     /// The validated event.
     pub event: NewEvent,
+    /// The phases of tasks in the event (task id, phase; never `before`), EV001
+    /// phases.
+    pub phases: Vec<(String, Phase)>,
     /// Creation instant, if the file has one.
     pub created_at: Option<String>,
 }
@@ -153,7 +160,7 @@ pub struct Checked {
 /// is `list[index]`.
 ///
 /// Order: the list sizes against the limits (so a huge file stops early), then
-/// tags, tasks, views, events, task templates and event templates, each record in
+/// tags, tasks (then their parents, TK009), views, events, task templates and event templates, each record in
 /// file order with its id first.
 pub fn check(backup: &v1::Backup, now: i64) -> Result<Checked, BackupError> {
     check_sizes(backup)?;
@@ -164,6 +171,7 @@ pub fn check(backup: &v1::Backup, now: i64) -> Result<Checked, BackupError> {
         let tag = check_tag(tag, &mut tag_ids, &mut tag_keys, now, i)?;
         out.tags.push(tag);
     }
+    check_ancestor_room(&out.tags, &tag_keys)?;
     let mut task_ids = HashSet::new();
     let mut recurring = HashSet::new();
     let mut active = 0i64;
@@ -180,6 +188,7 @@ pub fn check(backup: &v1::Backup, now: i64) -> Result<Checked, BackupError> {
     if active > MAX_ACTIVE_TASKS {
         return Err(BackupError::file(TaskError::LimitReached.code()));
     }
+    check_parents(&backup.tasks, &mut out.tasks, &task_ids)?;
     let mut names = HashSet::new();
     let mut view_ids = HashSet::new();
     for (i, view) in backup.views.iter().enumerate() {
@@ -190,6 +199,7 @@ pub fn check(backup: &v1::Backup, now: i64) -> Result<Checked, BackupError> {
     for (i, event) in backup.events.iter().enumerate() {
         let known = References {
             tags: &tag_ids,
+            tasks: &task_ids,
             recurring: &recurring,
         };
         let event = check_event(event, &mut event_ids, &known, &mut names, now, i)?;
@@ -205,6 +215,7 @@ pub fn check(backup: &v1::Backup, now: i64) -> Result<Checked, BackupError> {
     for (i, template) in backup.event_templates.iter().enumerate() {
         let known = References {
             tags: &tag_ids,
+            tasks: &task_ids,
             recurring: &recurring,
         };
         let ids = &mut event_template_ids;
@@ -218,8 +229,29 @@ pub fn check(backup: &v1::Backup, now: i64) -> Result<Checked, BackupError> {
 struct References<'a> {
     /// Ids of all tags in the file.
     tags: &'a HashSet<String>,
+    /// Ids of all tasks in the file.
+    tasks: &'a HashSet<String>,
     /// Ids of the tasks with an active repeat rule.
     recurring: &'a HashSet<String>,
+}
+
+/// The tag limit with the ancestors the restore creates (TA003): a sub tag whose
+/// parent is not in the file gets it created, and the file's tags plus those
+/// ancestors must stay within [`MAX_TAGS`] (else `tag_limit`, for the file).
+fn check_ancestor_room(tags: &[CheckedTag], keys: &HashSet<String>) -> Result<(), BackupError> {
+    let mut missing: HashSet<String> = HashSet::new();
+    for tag in tags {
+        for ancestor in ancestor_names(&tag.name) {
+            let key = name_key(ancestor);
+            if !keys.contains(&key) {
+                missing.insert(key);
+            }
+        }
+    }
+    if (keys.len() + missing.len()) as i64 > MAX_TAGS {
+        return Err(BackupError::file(TaskError::from(TagError::Limit).code()));
+    }
+    Ok(())
 }
 
 /// The limits that depend only on the number of records.
@@ -293,7 +325,8 @@ fn check_refs(
     Ok(out)
 }
 
-/// Checks one tag: id, name (the tag-name rule) and case-insensitive uniqueness.
+/// Checks one tag: id, name (the tag-name rule, sub tags included: TA003) and
+/// case-insensitive uniqueness.
 fn check_tag(
     tag: &v1::Tag,
     ids: &mut HashSet<String>,
@@ -362,7 +395,53 @@ fn check_task(
         last_completed_at,
         tags,
         recurrence,
+        parent: None,
     })
+}
+
+/// Checks the parents of the tasks (TK009) once every task is known, with the
+/// rules of the app ([`check_link`]) in file order: the parent must be a task of
+/// the file (`backup_refs`, also for a malformed id), not the task itself
+/// (`subtask_self`), not a subtask (`subtask_depth`; this also refuses every
+/// cycle), the task must have no subtasks of its own (`subtask_depth`) and no
+/// repeat rule (`subtask_recur`), and a parent gets at most 50 subtasks (the 51st
+/// is `subtask_limit`). Sets `parent` of the checked tasks.
+fn check_parents(
+    raw: &[v1::Task],
+    tasks: &mut [CheckedTask],
+    known: &HashSet<String>,
+) -> Result<(), BackupError> {
+    let mut parent_of: HashMap<String, String> = HashMap::new();
+    for (i, task) in raw.iter().enumerate() {
+        let Some(text) = task.parent.as_deref() else {
+            continue;
+        };
+        let parent = parse_handle(text)
+            .filter(|id| known.contains(id))
+            .ok_or_else(|| BackupError::record("backup_refs", "tasks", i))?;
+        parent_of.insert(tasks[i].id.clone(), parent);
+    }
+    let has_children: HashSet<&String> = parent_of.values().collect();
+    let mut taken: HashMap<&String, usize> = HashMap::new();
+    for (i, task) in tasks.iter().enumerate() {
+        let Some(parent) = parent_of.get(&task.id) else {
+            continue;
+        };
+        let count = taken.entry(parent).or_insert(0);
+        check_link(&LinkFacts {
+            same_task: *parent == task.id,
+            parent_is_subtask: parent_of.contains_key(parent),
+            child_has_subtasks: has_children.contains(&task.id),
+            child_recurring: task.recurrence.is_some(),
+            parent_subtasks: *count,
+        })
+        .map_err(|e| BackupError::rule(e, "tasks", i))?;
+        *count += 1;
+    }
+    for task in tasks.iter_mut() {
+        task.parent = parent_of.get(&task.id).cloned();
+    }
+    Ok(())
 }
 
 /// Checks a repeat rule. The kind and its parameters go through the app's strict
@@ -472,7 +551,8 @@ fn check_view(
 }
 
 /// Checks one event: id, tag and pause references, name uniqueness across views
-/// and events, and every other rule through [`validate_event`].
+/// and events, every other rule through [`validate_event`], and the task phases
+/// ([`check_phases`]).
 fn check_event(
     event: &v1::Event,
     ids: &mut HashSet<String>,
@@ -493,11 +573,44 @@ fn check_event(
     })
     .map_err(|e| BackupError::rule(e, "events", index))?;
     claim_name(names, &checked.name_key, "events", index)?;
+    let phases = check_phases(&event.phases, known.tasks, index)?;
     Ok(CheckedEvent {
         id,
         event: checked,
+        phases,
         created_at: check_instant(event.created_at.as_deref(), now, "events", index)?,
     })
+}
+
+/// Checks the task phases of an event (EV001 phases): each task must be a task of
+/// the file (`backup_refs`), listed once, with one of the four phase words
+/// (`backup_values` otherwise). `before` is the default and is dropped. Whether the
+/// task is part of the event is not checked: such a row has no effect, as in the
+/// app.
+fn check_phases(
+    phases: &[v1::EventPhase],
+    tasks: &HashSet<String>,
+    index: usize,
+) -> Result<Vec<(String, Phase)>, BackupError> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in phases {
+        let task = item
+            .task
+            .as_deref()
+            .and_then(parse_handle)
+            .filter(|id| tasks.contains(id))
+            .ok_or_else(|| BackupError::record("backup_refs", "events", index))?;
+        let phase = Phase::parse(item.phase.as_deref().unwrap_or(""))
+            .ok_or_else(|| BackupError::record("backup_values", "events", index))?;
+        if !seen.insert(task.clone()) {
+            return Err(BackupError::record("backup_values", "events", index));
+        }
+        if phase != Phase::Before {
+            out.push((task, phase));
+        }
+    }
+    Ok(out)
 }
 
 /// Views and events share one name space (ignoring case): a name used twice is
@@ -572,7 +685,8 @@ fn check_task_template(
 /// Checks one event template (EV002): id, tag and pause references (pauses name
 /// tasks with an active rule), name, length, tags and pauses through
 /// [`validate_event_template`], every task line through [`validate_line`] (at most
-/// 50: `template_tasks`), and the name unique among event templates
+/// 50: `template_tasks`; an unknown phase word is `backup_values`, the `during`
+/// days are checked against the length), and the name unique among event templates
 /// (`template_name_taken`).
 fn check_event_template(
     template: &v1::EventTemplate,
@@ -603,10 +717,17 @@ fn check_event_template(
     }
     for line in &template.tasks {
         let days = line.days_before.map(|n| n.to_string()).unwrap_or_default();
-        let line = validate_line(line.text.as_deref().unwrap_or(""), &days)
+        // A phase word the app does not know is a bad enum value of the file.
+        let phase = line.phase.as_deref().unwrap_or("before");
+        if Phase::parse(phase).is_none() {
+            return Err(BackupError::record("backup_values", LIST, index));
+        }
+        let line = validate_line(line.text.as_deref().unwrap_or(""), phase, &days)
             .map_err(|e| BackupError::rule(e, LIST, index))?;
         checked.tasks.push(line);
     }
+    check_line_lengths(&checked.tasks, checked.length)
+        .map_err(|e| BackupError::rule(e, LIST, index))?;
     if !names.insert(checked.name_key.clone()) {
         return Err(BackupError::rule(TemplateError::NameTaken, LIST, index));
     }

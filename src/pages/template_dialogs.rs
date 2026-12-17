@@ -16,15 +16,20 @@ use super::{
     dialog::Modal,
     tag_chips::TagChips,
     tag_suggest::{CreateEntry, Suggest, Suggestion, TagPicker, TagTitleInput},
+    task_choice::TaskChoiceDialog,
 };
 use crate::tasks::{
     api::{TagView, error_code},
     event_api::list_recurring_tasks,
     messages::task_error_message,
+    phases::Phase,
     recurrence::{RecurText, Rule, add_days},
     template_api::{EventTemplate, TaskTemplate, save_event_template, save_task_template},
     validation::parse_date,
 };
+
+/// The most task lines in an event template (the server's `template_tasks` rule).
+const MAX_LINES: usize = 50;
 
 /// The text of an optional number field.
 fn number_text(n: Option<i32>) -> String {
@@ -168,7 +173,7 @@ pub fn TaskTemplateDialog(
     }
 }
 
-/// One task line in the event template dialog: a key for the list and the two
+/// One task line in the event template dialog: a key for the list and the three
 /// fields as typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Line {
@@ -176,8 +181,20 @@ struct Line {
     key: u32,
     /// The text with `#tag` words.
     text: String,
-    /// Days before the start (empty: no due date).
+    /// The phase word (EV001 phases): `before`, `start_day`, `during`, `after`.
+    phase: String,
+    /// The days for the phase (empty: no due date).
     days: String,
+}
+
+/// What the days of a line count in its phase, for the field's label.
+fn days_label(phase: &str) -> &'static str {
+    match Phase::parse(phase).unwrap_or_default() {
+        Phase::Before => "days before the start",
+        Phase::StartDay => "0 for due on the start day, empty for no due date",
+        Phase::During => "days after the start",
+        Phase::After => "days after the end (0 = the day after)",
+    }
 }
 
 /// The event template dialog. `open` is set by the page; `editing` is the
@@ -236,6 +253,7 @@ pub fn EventTemplateDialog(
                 .map(|line| Line {
                     key: new_key(),
                     text: line.text,
+                    phase: line.phase,
                     days: number_text(line.days_before),
                 })
                 .collect(),
@@ -274,7 +292,7 @@ pub fn EventTemplateDialog(
             .get_untracked()
             .iter()
             .filter(|line| !line.text.trim().is_empty())
-            .map(|line| format!("{}\t{}", line.days.trim(), line.text))
+            .map(|line| format!("{}\t{}\t{}", line.phase, line.days.trim(), line.text))
             .collect::<Vec<_>>()
             .join("\n");
         spawn_local(async move {
@@ -344,6 +362,19 @@ pub fn EventTemplateDialog(
                 .unwrap_or_default()
         })
     };
+    let choice_open = RwSignal::new(false);
+    let room = Signal::derive(move || lines.with(|l| MAX_LINES.saturating_sub(l.len())));
+    // New lines start in the Before phase with no due date.
+    let add_lines = move |texts: Vec<String>| {
+        lines.update(|list| {
+            list.extend(texts.into_iter().map(|text| Line {
+                key: new_key(),
+                text,
+                phase: Phase::Before.as_str().to_owned(),
+                days: String::new(),
+            }));
+        });
+    };
     // Keyed, so typing in a line keeps its fields (and the focus).
     let line_rows = move || {
         view! {
@@ -358,9 +389,17 @@ pub fn EventTemplateDialog(
                             aria-label=move || format!("Task {}", number()) placeholder="Title #tag"
                             prop:value=move || line_value(key, |l| l.text.clone())
                             on:input=move |ev| set_line(key, |l, v| l.text = v, event_target_value(&ev))/>
+                        <select aria-label=move || format!("Task {}: phase", number())
+                            on:change=move |ev| set_line(key, |l, v| l.phase = v, event_target_value(&ev))>
+                            {Phase::ALL.into_iter().map(|p| view! {
+                                <option value=p.as_str() selected=p.as_str() == line.phase>{p.label()}</option>
+                            }).collect_view()}
+                        </select>
                         <input type="number" min="0" max="365" step="1" inputmode="numeric"
-                            class="repeat-number" autocomplete="off"
-                            aria-label=move || format!("Task {}: days before the start", number())
+                            class="repeat-number" autocomplete="off" placeholder="Days"
+                            aria-label=move || format!(
+                                "Task {}: {}", number(), days_label(&line_value(key, |l| l.phase.clone()))
+                            )
                             prop:value=move || line_value(key, |l| l.days.clone())
                             on:input=move |ev| set_line(key, |l, v| l.days = v, event_target_value(&ev))/>
                         <button type="button" class="secondary"
@@ -397,14 +436,16 @@ pub fn EventTemplateDialog(
                     </Suspense>
                 </fieldset>
                 <fieldset class="template-lines">
-                    <legend>"Tasks (days before the start; empty for no due date)"</legend>
+                    <legend>"Tasks"</legend>
                     <ol class="template-line-list">{line_rows}</ol>
-                    <button type="button" class="secondary"
-                        disabled=move || lines.with(|l| l.len() >= 50)
-                        on:click=move |_| {
-                            let key = new_key();
-                            lines.update(|list| list.push(Line { key, text: String::new(), days: String::new() }));
-                        }>"Add task"</button>
+                    <div class="template-line-actions">
+                        <button type="button" class="secondary"
+                            disabled=move || room.get() == 0
+                            on:click=move |_| add_lines(vec![String::new()])>"Add task"</button>
+                        <button type="button" class="secondary"
+                            disabled=move || room.get() == 0
+                            on:click=move |_| choice_open.set(true)>"Choose tasks"</button>
+                    </div>
                 </fieldset>
                 <p class="error-banner" role="alert" hidden=move || error.get().is_none()>
                     {move || error.get().map(|code| task_error_message(&code))}
@@ -415,5 +456,6 @@ pub fn EventTemplateDialog(
                 </div>
             </form>
         </Modal>
+        <TaskChoiceDialog open=choice_open room=room on_add=Callback::new(add_lines)/>
     }
 }

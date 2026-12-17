@@ -14,14 +14,22 @@
 //! wrap their joins in [`bounded`], so a hang fails instead of waiting forever.
 
 mod check;
+mod connect;
 mod create;
+mod delay;
 mod delete;
 mod edit;
 mod events;
 mod http;
 mod list;
+mod phases;
+mod phases_unit;
 mod recurrence;
 mod recurrence_unit;
+mod sub_tags;
+mod sub_tags_unit;
+mod subtasks;
+mod subtasks_unit;
 mod tag_view;
 mod tags;
 mod tags_unit;

@@ -90,6 +90,7 @@ pub fn reject(err: TaskError) -> ServerFnError {
         TaskError::Gone
         | TaskError::ViewGone
         | TaskError::UndoGone
+        | TaskError::EventGone
         | TaskError::Template(super::templates::TemplateError::Gone)
         | TaskError::Tag(super::tags::TagError::Gone) => axum::http::StatusCode::NOT_FOUND,
         TaskError::Internal(detail) => {

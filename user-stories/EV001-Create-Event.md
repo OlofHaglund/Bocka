@@ -3,14 +3,22 @@
 ## User Story
 As the owner I want to be able to create an event. The event is a view with some special featuers. I want to be able to specify start date and end date for event.
 
-I want to be able to specify tags that should be part of the event. All tasks that are part of the event will have a due date before the start date of the event. And tasks that are reoccuring can be selected to be paused for the duration of the event.
+I want to be able to specify tags that should be part of the event. All tasks that are part of the event will have a due date before the start date of the event. 
+
+I want to be able to specify what tasks should be done:
+- Before the event
+- Same day as the event starts
+- During the event
+- After the event
+
+Tasks that are reoccuring can be selected to be paused for the duration of the event.
 
 Example, the event is a vacation. Every thing I need to pack, throw out trash and water the flowers should be completed before the vacation starts. During the vacation the reoccuring tasks of throwign out the trash should be paused since I'm not home, no trash will pile up.
 
 Puased tasks should be resumed when event ends.
 
 ### Decisions
-Design in [events.md](../design/events.md). Owner decisions: a "Create new Event" button below "Create new View"; events are listed in the same Views list as custom views; tasks due on or after the start are marked, not moved; creating a task in the event view prefills the event's tags and the day before the start.
+Design in [events.md](../design/events.md). Owner decisions: a "Create new Event" button below "Create new View"; events are listed in the same Views list as custom views; tasks due on or after the start are marked, not moved; creating a task in the event view prefills the event's tags and the day before the start. Phase update: each task has an **explicit phase** (Before, On the start day, During, After) per event; design in events.md ("Phases"), team decisions in AS-68.
 
 ## Abuse Cases
 
@@ -58,6 +66,13 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Abuse path:** 1) Load `/?view=event:<uuid>` in parallel for an event with 10 tags over 2000 tasks.
 - **Impact:** L. **Likelihood:** L.
 
+### EV001-A7 Phase rows for records the server never issued
+- **Actor:** Anyone with a session, a script, or a CSRF attacker.
+- **Target asset:** Tasks, events, the phase table.
+- **Goal:** Write phase rows for tasks that are not in the event, flood the table, or probe handles.
+- **Abuse path:** 1) Call `set_task_event_phase` with guessed, malformed or mixed task and event handles, a task without the event's tags, a value such as `DURING`, `''`, `1` or 10 000 characters. 2) Call `create_task` with `event`/`phase` in a view of another event, or with no tag of that event. 3) Send a backup with phases for unknown tasks.
+- **Impact:** L. **Likelihood:** L.
+
 ## Mitigations
 
 | Abuse case | Preventive | Detective |
@@ -67,6 +82,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A3 | Origin guard and `session::authenticate` first; nothing written without both. | Origin rejections and unauthenticated calls are logged. |
 | A4 | The pause list is opt-in (nothing selected by default) and shown in the event view with the number of paused tasks; the period is bounded by the date range. Paused tasks are still in All. | The event view shows how many tasks it pauses. |
 | A5 | Events count against the 20 views and 5 per minute limits in the instance lock; at most 10 tags and 50 pauses per event. | `view_limit`/`view_rate` logged. |
+| A7 | Handles parsed as UUIDs and looked up; membership checked in the same statement (the task has one of the event's tags, sub tags included) or `event_not_member`; the phase from a closed enum (`event_phase` otherwise); at most one row per task and event (primary key), cascades on delete; Origin guard and session first; `create_task` ignores `event`/`phase` unless the new task is part of that event; restore checks `backup_refs`. | Tests for each path; no 500; `*_gone` logged without the handle. |
 | A6 | Fixed SQL with bound parameters, `LIMIT 500`, index on `task_tags(tag_id)` and `event_tags(event_id)`. | Slow-query log over 200 ms. |
 
 ### Validation checks (tests)
@@ -78,6 +94,16 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - Foreign, `null` or missing `Origin`, or no session: nothing written.
 - The 21st view-or-event is `view_limit`; the 6th within a minute is `view_rate`.
 - `/?view=event:<unknown>` and `event:zzz` show Today, identical to each other.
+
+Phase checks (A7):
+- A new task in an event has phase Before (no row) and is in the Before section; `set_task_event_phase` to During moves it to During and back to Before deletes the row.
+- The create form in an event view with phase After prefills the day after the end; the created task has the After row; the same call in another event's view or for a task without the event's tags writes no row.
+- Markers: Before with due = start, On the start day with due ≠ start, During outside the period, After with due ≤ end show "Due date outside this phase"; no due date shows "No due date"; fitting dates show none.
+- A task in two events has an independent phase in each; the detail dialog shows one select per event.
+- `set_task_event_phase` with an unknown or malformed task (`task_gone`), event (`event_gone`), a task not in the event (`event_not_member`), `DURING`, empty or long value (`event_phase`), foreign Origin or no session: nothing written.
+- Deleting the event or the task removes the rows; undoing a task deletion restores them.
+- An event template line with phase During 2 used with start 2027-01-10 gives due 2027-01-12 and the During row; Save as template keeps phases and offsets; During N beyond the length is `template_offset`.
+- Backup round trip keeps phases; a phase for a task not in the file is `backup_refs`; a file without `phases` restores all tasks as Before.
 
 ### Assumptions / known gaps
 
