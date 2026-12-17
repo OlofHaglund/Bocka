@@ -620,8 +620,10 @@ async fn pane_and_row_tag_links(pool: PgPool) {
 #[sqlx::test]
 async fn hostile_tag_names_are_escaped_text_only(pool: PgPool) {
     let token = login(&pool).await;
+    // TA003: a name with `/` needs a parent (tags_parent_check), so the script
+    // tag is not closed here.
     let names = [
-        "<script>alert(1)</script>",
+        "<script>alert(1)",
         "\" onmouseover=x x=\"",
         "javascript:alert(1)",
         "<img src=x onerror=alert(1)>",
@@ -649,7 +651,7 @@ async fn hostile_tag_names_are_escaped_text_only(pool: PgPool) {
         assert!(!html.contains("<script>alert"), "{path}");
         assert!(!html.contains("<img src=x"), "{path}");
         assert!(
-            html.contains("#&lt;script&gt;alert(1)&lt;/script&gt;") || path == "/",
+            html.contains("#&lt;script&gt;alert(1)") || path == "/",
             "{path}"
         );
         for t in tags(&html) {

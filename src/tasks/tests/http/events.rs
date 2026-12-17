@@ -486,8 +486,9 @@ async fn pane_lists_events_after_custom_views(pool: PgPool) {
 }
 
 /// EV001: the event view shows only tasks with its tags, the header with dates and
-/// the paused count; markers "No due date" / "Due after the event starts" only for
-/// tasks with no due date or due on or after the start (none for earlier).
+/// the paused count; markers "No due date" / "Due date outside this phase" only for
+/// tasks with no due date or due on or after the start (none for earlier). All
+/// tasks are in the Before phase (EV001 phases), so they share its section's list.
 #[sqlx::test]
 async fn event_page_shows_tasks_header_and_markers(pool: PgPool) {
     let token = login(&pool).await;
@@ -544,8 +545,8 @@ async fn event_page_shows_tasks_header_and_markers(pool: PgPool) {
         &list[start..end]
     };
     assert!(!row("TASK-EARLY").contains("event-marker"));
-    assert!(row("TASK-ONSTART").contains("Due after the event starts"));
-    assert!(row("TASK-INSIDE").contains("Due after the event starts"));
+    assert!(row("TASK-ONSTART").contains("Due date outside this phase"));
+    assert!(row("TASK-INSIDE").contains("Due date outside this phase"));
     assert!(row("TASK-NODUE").contains("No due date"));
     assert_eq!(list.matches("event-marker").count(), 3);
     // The create form prefills the day before the start.

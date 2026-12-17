@@ -11,24 +11,40 @@
 //! harmless. User text is set through element properties or as text nodes only.
 //! "Save as template" (TK008) goes through the same queue, so it saves the task as
 //! it is after the changes made before it.
+//!
+//! Subtasks (TK009): the dialog of a task that is not a subtask has a Subtasks
+//! section ([`super::subtasks::SubtaskSection`]); a subtask opens in the same
+//! dialog, which then shows "Subtask of <parent>" with a "Back to <parent>" button
+//! and no Repeat section. Checking a parent with open subtasks asks "Are all
+//! subtasks done?" first.
+//!
+//! A description is shown rendered as Markdown ([`super::markdown`]) when it is not
+//! being edited; the Edit button or a click on the rendered text (not on a link)
+//! switches to the text area. Leaving the text area saves, and the rendered block
+//! comes back once the save worked; a failed save stays in edit mode.
 
 use std::collections::VecDeque;
 
-use leptos::{html, prelude::*, task::spawn_local};
+use leptos::{html, prelude::*, task::spawn_local, web_sys::Element};
 
 use super::{
+    browser,
     date_picker::{DateField, RepeatState},
     dialog::Modal,
+    markdown::Markdown,
+    subtasks::{SubtaskConfirm, SubtaskSection},
     tag_chips::TagChips,
     tag_suggest::{CreateEntry, Suggest, Suggestion, TagPicker, TagTitleInput},
 };
 use crate::tasks::{
     api::TagView,
     api::{
-        TaskDetail, error_code, get_task_detail, set_task_completed, update_task_dates,
-        update_task_description, update_task_title,
+        SubtaskItem, TaskDetail, TaskEvent, TaskRef, error_code, get_task_detail,
+        set_task_completed, update_task_dates, update_task_description, update_task_title,
     },
+    event_api::set_task_event_phase,
     messages::task_error_message,
+    phases::Phase,
     recurrence::{RecurText, Rule, parse_fields},
     tag_api::{add_task_tag, remove_task_tag},
     template_api::save_task_as_template,
@@ -48,6 +64,8 @@ enum SaveKind {
     AddTag(String),
     /// Remove the tag with this handle.
     RemoveTag(String),
+    /// Set the task's phase in the event with this handle (EV001 phases).
+    Phase(String, String),
     /// Save the task as a new task template (TK008), after the changes before it.
     SaveAsTemplate,
 }
@@ -95,6 +113,13 @@ pub struct DetailState {
     description: RwSignal<String>,
     /// The description field changed and was not saved yet.
     description_dirty: RwSignal<bool>,
+    /// The description is being edited: the text area is shown, not the rendered
+    /// Markdown.
+    description_editing: RwSignal<bool>,
+    /// The text area should take focus (caret at the end) once it is shown.
+    description_focus: RwSignal<bool>,
+    /// The text area has focus.
+    description_focused: StoredValue<bool>,
     /// Due date text.
     due: RwSignal<String>,
     /// Start date text.
@@ -105,8 +130,14 @@ pub struct DetailState {
     remind: RwSignal<String>,
     /// The task's tags.
     tags: RwSignal<Vec<TagView>>,
+    /// The events the task is part of, with its phase in each (EV001 phases).
+    events: RwSignal<Vec<TaskEvent>>,
     /// The completion checkbox.
     completed: RwSignal<bool>,
+    /// The parent, when the task is a subtask (TK009).
+    parent: RwSignal<Option<TaskRef>>,
+    /// The subtasks, when the task is not a subtask (TK009).
+    subtasks: RwSignal<Vec<SubtaskItem>>,
     /// The last title save failed.
     title_bad: RwSignal<bool>,
     /// The last description save failed.
@@ -140,12 +171,18 @@ impl DetailState {
             title_dirty: RwSignal::new(false),
             description: RwSignal::new(String::new()),
             description_dirty: RwSignal::new(false),
+            description_editing: RwSignal::new(false),
+            description_focus: RwSignal::new(false),
+            description_focused: StoredValue::new(false),
             due: RwSignal::new(String::new()),
             start: RwSignal::new(String::new()),
             repeat: RepeatState::new(),
             remind: RwSignal::new(String::new()),
             tags: RwSignal::new(Vec::new()),
+            events: RwSignal::new(Vec::new()),
             completed: RwSignal::new(false),
+            parent: RwSignal::new(None),
+            subtasks: RwSignal::new(Vec::new()),
             title_bad: RwSignal::new(false),
             description_bad: RwSignal::new(false),
             dates_bad: RwSignal::new(false),
@@ -159,20 +196,30 @@ impl DetailState {
     }
 
     /// Opens the dialog for the task `handle` and loads it. The handle stays in
-    /// memory only: it is never put in the URL.
+    /// memory only: it is never put in the URL. When the dialog is already open (a
+    /// subtask or "Back to <parent>", TK009) the changes still waiting to be saved
+    /// are kept: each names its own task.
     pub fn show(self, handle: String) {
+        let switching = self.open.get_untracked();
         self.task.set(Some(handle.clone()));
         self.load_error.set(None);
         self.loading.set(true);
         self.status.set(Status::Idle);
         self.title_dirty.set(false);
         self.description_dirty.set(false);
+        self.description_editing.set(false);
+        self.description_focus.set(false);
+        self.description_focused.set_value(false);
         self.title_bad.set(false);
         self.description_bad.set(false);
         self.dates_bad.set(false);
         self.template_note.set(None);
         self.template_pending.set(false);
-        self.queue.update_value(VecDeque::clear);
+        self.parent.set(None);
+        self.subtasks.set(Vec::new());
+        if !switching {
+            self.queue.update_value(VecDeque::clear);
+        }
         self.open.set(true);
         spawn_local(async move {
             let result = get_task_detail(handle.clone()).await;
@@ -196,7 +243,33 @@ impl DetailState {
         self.repeat.set(&repeat_text(detail.recurrence.as_ref()));
         self.remind.set(detail.remind_at.unwrap_or_default());
         self.tags.set(detail.tags);
+        self.events.set(detail.events);
         self.completed.set(detail.completed);
+        self.parent.set(detail.parent);
+        self.subtasks.set(detail.subtasks);
+    }
+
+    /// Reads the open task's subtasks and completion again after a subtask was
+    /// added, checked or unchecked, and asks the page to fetch the list again.
+    fn reload_subtasks(self) {
+        let Some(task) = self.task.get_untracked() else {
+            return;
+        };
+        spawn_local(async move {
+            if let Ok(detail) = get_task_detail(task.clone()).await
+                && self.task.get_untracked().as_deref() == Some(task.as_str())
+            {
+                self.subtasks.set(detail.subtasks);
+                self.completed.set(detail.completed);
+            }
+            self.refresh.update(|n| *n += 1);
+        });
+    }
+
+    /// True when the open task has subtasks that are not checked.
+    fn has_open_subtasks(self) -> bool {
+        self.subtasks
+            .with_untracked(|items| items.iter().any(|item| !item.completed))
     }
 
     /// Queues a change for the open task. A waiting change of the same field is
@@ -207,12 +280,15 @@ impl DetailState {
         };
         let op = SaveOp { task, kind };
         self.queue.update_value(|queue| {
-            let same_field = |a: &SaveKind, b: &SaveKind| {
-                std::mem::discriminant(a) == std::mem::discriminant(b)
-                    && matches!(
-                        a,
-                        SaveKind::Title(_) | SaveKind::Description(_) | SaveKind::Dates(..)
-                    )
+            let same_field = |a: &SaveKind, b: &SaveKind| match (a, b) {
+                (SaveKind::Phase(x, _), SaveKind::Phase(y, _)) => x == y,
+                _ => {
+                    std::mem::discriminant(a) == std::mem::discriminant(b)
+                        && matches!(
+                            a,
+                            SaveKind::Title(_) | SaveKind::Description(_) | SaveKind::Dates(..)
+                        )
+                }
             };
             queue.retain(|waiting| waiting.task != op.task || !same_field(&waiting.kind, &op.kind));
             queue.push_back(op);
@@ -240,6 +316,9 @@ impl DetailState {
     /// Runs one change and shows its result. True when it was saved.
     async fn run(self, op: SaveOp) -> bool {
         let SaveOp { task, kind } = op;
+        let is_description = matches!(kind, SaveKind::Description(_));
+        // A tag change may make the task part of an event or not (EV001 phases).
+        let is_tag = matches!(kind, SaveKind::AddTag(_) | SaveKind::RemoveTag(_));
         if kind == SaveKind::SaveAsTemplate {
             self.save_as_template(task).await;
             return false;
@@ -282,6 +361,9 @@ impl DetailState {
                     .map(|tags| self.tags_only(&task, tags)),
                 None,
             ),
+            SaveKind::Phase(event, phase) => {
+                (set_task_event_phase(task.clone(), event, phase).await, None)
+            }
         };
         match result {
             Ok(detail) => {
@@ -291,6 +373,12 @@ impl DetailState {
                 self.status.set(Status::Saved);
                 if self.task.get_untracked().as_deref() == Some(task.as_str()) {
                     self.apply(detail);
+                    if is_description {
+                        self.leave_description_edit();
+                    }
+                    if is_tag {
+                        self.reload_events(&task).await;
+                    }
                 }
                 true
             }
@@ -301,6 +389,21 @@ impl DetailState {
                 self.status.set(Status::Failed(error_code(&e)));
                 false
             }
+        }
+    }
+
+    /// Reads the task's events again after a tag change, so the phase selects match
+    /// the events the task is now part of. A failed read keeps the old list.
+    async fn reload_events(self, task: &str) {
+        if let Ok(detail) = get_task_detail(task.to_owned()).await
+            && self.task.get_untracked().as_deref() == Some(task)
+            && !self.queue.with_value(|queue| {
+                queue
+                    .iter()
+                    .any(|op| matches!(op.kind, SaveKind::Phase(..)))
+            })
+        {
+            self.events.set(detail.events);
         }
     }
 
@@ -335,7 +438,10 @@ impl DetailState {
             start_date: Some(self.start.get_untracked()),
             remind_at: Some(self.remind.get_untracked()),
             tags,
+            events: self.events.get_untracked(),
             completed: self.completed.get_untracked(),
+            parent: self.parent.get_untracked(),
+            subtasks: self.subtasks.get_untracked(),
             recurrence: parse_fields(&self.repeat.get_untracked().as_fields())
                 .ok()
                 .flatten()
@@ -371,6 +477,34 @@ impl DetailState {
         if !waiting(|k| matches!(k, SaveKind::AddTag(_) | SaveKind::RemoveTag(_))) {
             self.tags.set(detail.tags);
         }
+        if !waiting(|k| matches!(k, SaveKind::Phase(..))) {
+            self.events.set(detail.events);
+        }
+        self.parent.set(detail.parent);
+        self.subtasks.set(detail.subtasks);
+    }
+
+    /// Shows the rendered description again after a save worked, unless the owner
+    /// is back in the text area or another description change is waiting.
+    fn leave_description_edit(self) {
+        let waiting = self.queue.with_value(|queue| {
+            queue
+                .iter()
+                .any(|op| matches!(op.kind, SaveKind::Description(_)))
+        });
+        if !waiting
+            && !self.description_dirty.get_untracked()
+            && !self.description_bad.get_untracked()
+            && !self.description_focused.get_value()
+        {
+            self.description_editing.set(false);
+        }
+    }
+
+    /// Switches the description to the text area and asks for focus there.
+    fn edit_description(self) {
+        self.description_editing.set(true);
+        self.description_focus.set(true);
     }
 
     /// Called when the dialog has closed: forgets the task and asks the page to
@@ -408,7 +542,10 @@ pub fn TaskDialog(
 ) -> impl IntoView {
     let title_suggest = Suggest::new();
     let picker_open = RwSignal::new(false);
-    let inner_open = Memo::new(move |_| title_suggest.open.get() || picker_open.get());
+    let subtask_suggest = Suggest::new();
+    let inner_open = Memo::new(move |_| {
+        title_suggest.open.get() || picker_open.get() || subtask_suggest.open.get()
+    });
     Effect::new(move |was_open: Option<bool>| {
         let now_open = state.open.get();
         if was_open == Some(true) && !now_open {
@@ -426,6 +563,24 @@ pub fn TaskDialog(
             let _ = input.focus();
         }
     });
+    let description_ref = NodeRef::<html::Textarea>::new();
+    Effect::new(move |_| {
+        if state.description_focus.get()
+            && let Some(area) = description_ref.get()
+        {
+            state.description_focus.set(false);
+            let _ = area.focus();
+            let end = area.value().encode_utf16().count();
+            browser::set_caret(&area, u32::try_from(end).unwrap_or(u32::MAX));
+        }
+    });
+    // The rendered block is shown for a stored description that is not being
+    // edited; an empty description always shows the text area.
+    let show_rendered = move || {
+        !state.description_editing.get()
+            && !state.description_bad.get()
+            && !state.description.get().trim().is_empty()
+    };
     let save_title = Callback::new(move |()| {
         if state.title_dirty.get_untracked() || state.title_bad.get_untracked() {
             state.title_dirty.set(false);
@@ -447,7 +602,9 @@ pub fn TaskDialog(
         ));
     };
     let on_repeat = Callback::new(move |()| on_date(None, None));
-    let on_complete = move |checked: bool| {
+    // Checks or unchecks the open task; `complete_subtasks` only after "Yes,
+    // complete all" (TK009).
+    let complete = move |checked: bool, complete_subtasks: bool| {
         let Some(task) = state.task.get_untracked() else {
             return;
         };
@@ -455,9 +612,14 @@ pub fn TaskDialog(
         state.status.set(Status::Saving);
         spawn_local(async move {
             let shown_due = state.due.get_untracked();
-            let _ =
-                set_task_completed(task.clone(), checked, view.get_untracked(), Some(shown_due))
-                    .await;
+            let sent = set_task_completed(
+                task.clone(),
+                checked,
+                view.get_untracked(),
+                Some(shown_due),
+                complete_subtasks.then_some(true),
+            )
+            .await;
             let actual = get_task_detail(task.clone()).await;
             if state.task.get_untracked().as_deref() != Some(task.as_str()) {
                 return;
@@ -474,12 +636,16 @@ pub fn TaskDialog(
                             .set(detail.start_date.clone().unwrap_or_default());
                     }
                     state.completed.set(detail.completed);
+                    state.subtasks.set(detail.subtasks);
                     state
                         .status
                         .set(if detail.completed == checked || moved_on {
                             Status::Saved
                         } else {
-                            Status::Failed("server".to_owned())
+                            let code = sent
+                                .err()
+                                .map_or_else(|| "server".to_owned(), |e| error_code(&e));
+                            Status::Failed(code)
                         });
                 }
                 Err(e) => state.status.set(Status::Failed(error_code(&e))),
@@ -487,6 +653,21 @@ pub fn TaskDialog(
             state.refresh.update(|n| *n += 1);
         });
     };
+    let confirm = use_context::<SubtaskConfirm>();
+    let on_complete = move |input: leptos::web_sys::HtmlInputElement| {
+        let checked = input.checked();
+        if checked
+            && state.has_open_subtasks()
+            && let Some(confirm) = confirm
+        {
+            input.set_checked(false);
+            confirm.ask(Callback::new(move |()| complete(true, true)));
+            return;
+        }
+        complete(checked, false);
+    };
+    let open_subtask = Callback::new(move |handle: String| state.show(handle));
+    let subtasks_changed = Callback::new(move |()| state.reload_subtasks());
     let remove_tag = Callback::new(move |tag: TagView| state.save(SaveKind::RemoveTag(tag.id)));
     let add_tag = Callback::new(move |entry: Suggestion| {
         let name = match entry {
@@ -504,6 +685,19 @@ pub fn TaskDialog(
             </Show>
             <Show when=move || state.task.get().is_some() && state.load_error.get().is_none() && !state.loading.get()>
                 <div class="detail-form">
+                    {move || state.parent.get().map(|parent| {
+                        let TaskRef { id, title } = parent;
+                        let shown = title.clone();
+                        view! {
+                            <div class="detail-parent">
+                                <button type="button" class="secondary back-button"
+                                    on:click=move |_| state.show(id.clone())>
+                                    "Back to "{title}
+                                </button>
+                                <p class="muted">"Subtask of "{shown}</p>
+                            </div>
+                        }
+                    })}
                     <label for="detail-title">"Title"</label>
                     <TagTitleInput id="detail-title" list_id="detail-title-list"
                         value=state.title suggest=title_suggest node_ref=title_ref
@@ -512,28 +706,72 @@ pub fn TaskDialog(
                         on_blur=save_title on_enter=save_title/>
                     <label class="detail-done">
                         <input type="checkbox" prop:checked=move || state.completed.get()
-                            on:change=move |ev| on_complete(event_target_checked(&ev))/>
+                            on:change=move |ev| on_complete(event_target(&ev))/>
                         "Completed"
                     </label>
-                    <label for="detail-description">"Description"</label>
-                    <textarea id="detail-description" rows="5" maxlength="2000"
-                        aria-invalid=move || state.description_bad.get().to_string()
-                        prop:value=move || state.description.get()
-                        on:input=move |ev| {
-                            state.description.set(event_target_value(&ev));
-                            state.description_dirty.set(true);
-                        }
-                        on:blur=move |_| {
-                            if state.description_dirty.get_untracked() || state.description_bad.get_untracked() {
-                                state.description_dirty.set(false);
-                                state.save(SaveKind::Description(state.description.get_untracked()));
+                    <div class="description-head">
+                        <label for="detail-description" id="detail-description-label">"Description"</label>
+                        <Show when=show_rendered>
+                            <button type="button" class="secondary description-edit"
+                                aria-label="Edit description"
+                                on:click=move |_| state.edit_description()>"Edit"</button>
+                        </Show>
+                    </div>
+                    <Show when=show_rendered fallback=move || view! {
+                        <textarea id="detail-description" rows="5" maxlength="2000"
+                            placeholder="Description (Markdown)" node_ref=description_ref
+                            aria-invalid=move || state.description_bad.get().to_string()
+                            prop:value=move || state.description.get()
+                            on:focus=move |_| {
+                                state.description_focused.set_value(true);
+                                state.description_editing.set(true);
                             }
-                        }></textarea>
+                            on:input=move |ev| {
+                                state.description.set(event_target_value(&ev));
+                                state.description_dirty.set(true);
+                            }
+                            on:blur=move |_| {
+                                state.description_focused.set_value(false);
+                                if state.description_dirty.get_untracked() || state.description_bad.get_untracked() {
+                                    state.description_dirty.set(false);
+                                    state.save(SaveKind::Description(state.description.get_untracked()));
+                                } else {
+                                    state.description_editing.set(false);
+                                }
+                            }></textarea>
+                    }>
+                        <div class="description-rendered" role="group"
+                            aria-labelledby="detail-description-label"
+                            on:click=move |ev| {
+                                let on_link = event_target::<Element>(&ev)
+                                    .closest("a")
+                                    .ok()
+                                    .flatten()
+                                    .is_some();
+                                if !on_link && !browser::text_selected() {
+                                    state.edit_description();
+                                }
+                            }>
+                            <Markdown source=Signal::derive(move || state.description.get())/>
+                        </div>
+                    </Show>
+                    <Show when=move || state.parent.get().is_none()>
+                        <SubtaskSection task=state.task items=state.subtasks view=view
+                            suggest=subtask_suggest on_open=open_subtask
+                            on_changed=subtasks_changed/>
+                    </Show>
                     <div class="detail-dates">
-                        <DateField label="Due date" name="detail_due" value=state.due today=today
-                            on_pick=Callback::new(move |d| on_date(Some(d), None))
-                            repeat=state.repeat on_repeat=on_repeat
-                            remind=state.remind on_remind=on_repeat/>
+                        // A subtask has no repeat rule (TK009): no Repeat section.
+                        <Show when=move || state.parent.get().is_none() fallback=move || view! {
+                            <DateField label="Due date" name="detail_due" value=state.due today=today
+                                on_pick=Callback::new(move |d| on_date(Some(d), None))
+                                remind=state.remind on_remind=on_repeat/>
+                        }>
+                            <DateField label="Due date" name="detail_due" value=state.due today=today
+                                on_pick=Callback::new(move |d| on_date(Some(d), None))
+                                repeat=state.repeat on_repeat=on_repeat
+                                remind=state.remind on_remind=on_repeat/>
+                        </Show>
                         <DateField label="Start date" name="detail_start" value=state.start today=today
                             on_pick=Callback::new(move |d| on_date(None, Some(d)))/>
                     </div>
@@ -546,6 +784,7 @@ pub fn TaskDialog(
                         <TagPicker list_id="detail-tag-list" input_id="detail-tag-input"
                             create=CreateEntry::Always on_pick=add_tag open=picker_open/>
                     </div>
+                    <PhaseSelects state=state/>
                     <div class="detail-actions">
                         <button type="button" class="secondary"
                             disabled=move || state.template_pending.get()
@@ -578,5 +817,52 @@ pub fn TaskDialog(
                 {move || status_text(&state.status.get())}
             </p>
         </Modal>
+    }
+}
+
+/// One "Phase in <event name>" select per event the task is part of (EV001
+/// phases). The event name is a text node in the label, never an attribute; the
+/// select's id is built from the event handle. A change is shown at once and saved
+/// through the queue (auto-save).
+#[component]
+fn PhaseSelects(state: DetailState) -> impl IntoView {
+    view! {
+        // Keyed by event (not by phase), so a change keeps the select and its focus.
+        <For each=move || state.events.get()
+            key=|event| (event.id.clone(), event.name.clone()) children=move |event| {
+            let TaskEvent { id, name, phase } = event;
+            let select_id = format!("detail-phase-{id}");
+            let initial = Phase::parse(&phase).unwrap_or_default();
+            let shown_id = id.clone();
+            let shown = move || {
+                state.events.with(|events| {
+                    events
+                        .iter()
+                        .find(|e| e.id == shown_id)
+                        .map_or_else(|| initial.as_str().to_owned(), |e| e.phase.clone())
+                })
+            };
+            view! {
+                <div class="detail-phase">
+                    <label for=select_id.clone()>"Phase in "{name}</label>
+                    <select id=select_id prop:value=shown on:change=move |ev| {
+                        let value = event_target_value(&ev);
+                        let Some(chosen) = Phase::parse(&value) else {
+                            return;
+                        };
+                        state.events.update(|events| {
+                            if let Some(e) = events.iter_mut().find(|e| e.id == id) {
+                                e.phase = chosen.as_str().to_owned();
+                            }
+                        });
+                        state.save(SaveKind::Phase(id.clone(), chosen.as_str().to_owned()));
+                    }>
+                        {Phase::ALL.into_iter().map(|p| view! {
+                            <option value=p.as_str() selected=p == initial>{p.label()}</option>
+                        }).collect_view()}
+                    </select>
+                </div>
+            }
+        }/>
     }
 }

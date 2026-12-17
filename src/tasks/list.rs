@@ -1,4 +1,4 @@
-//! Database use case for listing tasks (TK002, VL001, TA002, VL002): the active
+//! Database use case for listing tasks (TK002, VL001, TA002, VL002, TA003): the active
 //! tasks and the tasks completed today of one view, plus the data of the left pane
 //! and of the create form's prefill.
 //!
@@ -11,11 +11,16 @@
 use sqlx::{PgConnection, PgPool};
 
 use super::{
-    api::{EventLink, Prefill, TagView, TaskList, TaskView, ViewLink},
+    api::{EventLink, PhaseDates, Prefill, TagView, TaskList, TaskView, ViewLink},
     error::TaskError,
-    recur_store, tag_store,
+    phase_store, recur_store,
+    subtask_store::{self, Children},
+    tag_store,
     views::View,
 };
+
+/// Most rows a list shows, subtasks included.
+const MAX_ROWS: usize = 500;
 
 /// Builds the SQL of the active-task query for one view predicate. The first
 /// column is today's date in the zone; a `LEFT JOIN` keeps one row (with `NULL`
@@ -92,19 +97,40 @@ macro_rules! event_with {
     };
 }
 
-/// The predicate of an event view: the task has at least one of the event's tags.
-macro_rules! event_predicate {
+/// The condition that the task's tag `g` is the tag `k` or one of its sub tags
+/// (TA003): the same row, or a key that starts with `k`'s key and `/`. Prefix
+/// matching uses `starts_with` (never `LIKE`), so `_` and `%` in names are plain
+/// characters and `#ab` is not under `#a`.
+macro_rules! includes_sub_tags {
     () => {
-        "EXISTS (SELECT 1 FROM event_tags et JOIN task_tags tt ON tt.tag_id = et.tag_id
-                  WHERE et.event_id = e.id AND tt.task_id = t.id)"
+        "(g.id = k.id OR starts_with(g.name_key, k.name_key || '/'))"
     };
 }
 
-/// The predicate of a tag view: the task has the tag named by `$3`.
+/// The predicate of an event view: the task has at least one of the event's tags
+/// or one of their sub tags (TA003).
+macro_rules! event_predicate {
+    () => {
+        concat!(
+            "EXISTS (SELECT 1 FROM event_tags et JOIN tags k ON k.id = et.tag_id,
+                           task_tags tt JOIN tags g ON g.id = tt.tag_id
+                  WHERE et.event_id = e.id AND tt.task_id = t.id AND ",
+            includes_sub_tags!(),
+            ")"
+        )
+    };
+}
+
+/// The predicate of a tag view: the task has the tag named by `$3` or one of its
+/// sub tags (TA003).
 macro_rules! tag_predicate {
     () => {
-        "EXISTS (SELECT 1 FROM task_tags tt JOIN tags g ON g.id = tt.tag_id
-                  WHERE tt.task_id = t.id AND g.public_id = $3::uuid)"
+        concat!(
+            "EXISTS (SELECT 1 FROM task_tags tt JOIN tags g ON g.id = tt.tag_id, tags k
+                  WHERE tt.task_id = t.id AND k.public_id = $3::uuid AND ",
+            includes_sub_tags!(),
+            ")"
+        )
     };
 }
 
@@ -112,15 +138,17 @@ macro_rules! tag_predicate {
 /// with `all` every present condition must hold (each tag is one condition), with
 /// `any` at least one present condition must hold. A condition is present when
 /// the view has tags, a start or due range with at least one end, or a window; a
-/// task without the date of a range or window never matches it.
+/// task without the date of a range or window never matches it. A tag condition
+/// includes the tag's sub tags (TA003).
 macro_rules! custom_predicate {
     () => {
-        "(
+        concat!("(
         (v.match_mode = 'all'
          AND (NOT EXISTS (SELECT 1 FROM view_tags vt WHERE vt.view_id = v.id)
-              OR NOT EXISTS (SELECT 1 FROM view_tags vt WHERE vt.view_id = v.id
-                  AND NOT EXISTS (SELECT 1 FROM task_tags tt
-                                   WHERE tt.task_id = t.id AND tt.tag_id = vt.tag_id)))
+              OR NOT EXISTS (SELECT 1 FROM view_tags vt JOIN tags k ON k.id = vt.tag_id
+                              WHERE vt.view_id = v.id
+                  AND NOT EXISTS (SELECT 1 FROM task_tags tt JOIN tags g ON g.id = tt.tag_id
+                                   WHERE tt.task_id = t.id AND ", includes_sub_tags!(), ")))
          AND ((v.start_from IS NULL AND v.start_to IS NULL)
               OR COALESCE((v.start_from IS NULL OR t.start_date >= v.start_from)
                           AND (v.start_to IS NULL OR t.start_date <= v.start_to), false))
@@ -133,8 +161,9 @@ macro_rules! custom_predicate {
                     ELSE t.start_date BETWEEN c.today AND c.today + v.window_days END, false)))
         OR
         (v.match_mode = 'any'
-         AND (EXISTS (SELECT 1 FROM view_tags vt JOIN task_tags tt ON tt.tag_id = vt.tag_id
-                       WHERE vt.view_id = v.id AND tt.task_id = t.id)
+         AND (EXISTS (SELECT 1 FROM view_tags vt JOIN tags k ON k.id = vt.tag_id,
+                             task_tags tt JOIN tags g ON g.id = tt.tag_id
+                       WHERE vt.view_id = v.id AND tt.task_id = t.id AND ", includes_sub_tags!(), ")
               OR ((v.start_from IS NOT NULL OR v.start_to IS NOT NULL)
                   AND COALESCE((v.start_from IS NULL OR t.start_date >= v.start_from)
                                AND (v.start_to IS NULL OR t.start_date <= v.start_to), false))
@@ -145,7 +174,7 @@ macro_rules! custom_predicate {
                   AND COALESCE(CASE v.window_basis
                         WHEN 'due' THEN t.due_date BETWEEN c.today AND c.today + v.window_days
                         ELSE t.start_date BETWEEN c.today AND c.today + v.window_days END, false))))
-        )"
+        )")
     };
 }
 
@@ -249,6 +278,11 @@ fn to_view(row: TaskRow) -> Option<TaskView> {
         remind_at,
         tags: Vec::new(),
         recurrence: None,
+        phase: None,
+        parent: None,
+        subtasks: Vec::new(),
+        subtasks_done: 0,
+        subtasks_total: 0,
     })
 }
 
@@ -316,6 +350,7 @@ async fn resolve(conn: &mut PgConnection, view: View) -> Result<(View, Prefill),
                     .collect(),
                 due_date: exact_day(due_from, due_to),
                 start_date: exact_day(start_from, start_to),
+                ..Prefill::default()
             };
             Ok((view, prefill))
         }
@@ -337,27 +372,60 @@ async fn resolve(conn: &mut PgConnection, view: View) -> Result<(View, Prefill),
             .bind(id)
             .fetch_all(&mut *conn)
             .await?;
-            // The day before the start, unless that is before the first date
-            // the task model accepts.
-            let before_start: Option<String> = sqlx::query_scalar(
-                "SELECT to_char(start_date - 1, 'YYYY-MM-DD') FROM events
-                  WHERE id = $1 AND start_date - 1 >= DATE '2000-01-01'",
+            // The due date of each phase (EV001 phases): the day before the start,
+            // the start, the start, the day after the end; a day outside the dates
+            // the task model accepts is none.
+            let (before, start, after): (Option<String>, String, Option<String>) = sqlx::query_as(
+                "SELECT CASE WHEN start_date - 1 >= DATE '2000-01-01'
+                                 THEN to_char(start_date - 1, 'YYYY-MM-DD') END,
+                            to_char(start_date, 'YYYY-MM-DD'),
+                            CASE WHEN end_date + 1 <= DATE '2100-12-31'
+                                 THEN to_char(end_date + 1, 'YYYY-MM-DD') END
+                       FROM events WHERE id = $1",
             )
             .bind(id)
-            .fetch_optional(&mut *conn)
+            .fetch_one(&mut *conn)
             .await?;
+            let phase_dates = PhaseDates {
+                before: before.clone(),
+                start_day: Some(start.clone()),
+                during: Some(start),
+                after,
+            };
             let prefill = Prefill {
                 tags: tags
                     .into_iter()
                     .map(|(id, name)| TagView { id, name })
                     .collect(),
-                due_date: before_start,
+                due_date: before,
                 start_date: None,
+                event: Some(handle.clone()),
+                phase_dates: Some(phase_dates),
             };
             Ok((view, prefill))
         }
         _ => Ok((view, Prefill::default())),
     }
+}
+
+/// The sub tags (every level, sorted by key) and the parent of the tag named by
+/// `handle` (TA003): the "Sub tags" line and the "in #parent" link of a tag view.
+/// An unknown handle has neither.
+async fn tag_family(
+    conn: &mut PgConnection,
+    handle: &str,
+) -> Result<(Vec<TagView>, Option<TagView>), TaskError> {
+    let id: Option<i64> = sqlx::query_scalar("SELECT id FROM tags WHERE public_id = $1::uuid")
+        .bind(handle)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some(id) = id else {
+        return Ok((Vec::new(), None));
+    };
+    Ok((
+        tag_store::descendants(conn, id).await?,
+        tag_store::parent(conn, id).await?,
+    ))
 }
 
 /// The answer for a tag or custom view handle that does not exist: Today.
@@ -387,12 +455,60 @@ async fn events(conn: &mut PgConnection) -> Result<Vec<EventLink>, TaskError> {
     Ok(rows.into_iter().map(event_link).collect())
 }
 
+/// Arranges both lists with their subtasks (TK009, [`subtask_store::nest`]): the
+/// active subtasks of every parent in the active list, the subtasks completed today
+/// of every parent in the completed area, the parent of a subtask shown on its own,
+/// and the counts. Each list keeps at most [`MAX_ROWS`] rows, subtasks included.
+async fn with_subtasks(
+    conn: &mut PgConnection,
+    active: Vec<TaskView>,
+    completed: Vec<TaskView>,
+    zone: &str,
+    now: Option<i64>,
+) -> Result<(Vec<TaskView>, Vec<TaskView>), TaskError> {
+    let ids = |rows: &[TaskView]| rows.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
+    let (active_ids, completed_ids) = (ids(&active), ids(&completed));
+    let all: Vec<String> = active_ids.iter().chain(&completed_ids).cloned().collect();
+    let parents = subtask_store::parents_of(conn, &all).await?;
+    let counts = subtask_store::counts(conn, &all).await?;
+    let with_children = |rows: &[String]| {
+        rows.iter()
+            .filter(|id| counts.contains_key(*id))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let active_children = subtask_store::children(
+        conn,
+        &with_children(&active_ids),
+        Children::Active,
+        zone,
+        now,
+    )
+    .await?;
+    let completed_children = subtask_store::children(
+        conn,
+        &with_children(&completed_ids),
+        Children::CompletedToday,
+        zone,
+        now,
+    )
+    .await?;
+    Ok((
+        subtask_store::nest(active, active_children, &parents, &counts, MAX_ROWS),
+        subtask_store::nest(completed, completed_children, &parents, &counts, MAX_ROWS),
+    ))
+}
+
 /// Returns the tasks for `view`: active ones newest first (ties by id,
 /// descending), the ones completed today most recently completed first, and
 /// today's date, all at most 500 rows each; also the canonical view that was
 /// shown (an unknown handle is Today), the custom
-/// views and tags for the pane, each task's tags, and the prefill for the create
-/// form.
+/// views and main tags for the pane, each task's tags, the prefill for the create
+/// form, and in a tag view the tag's sub tags and parent (TA003). In an event view
+/// each active task carries its phase in the event (EV001 phases); the 500-row cap
+/// applies to the whole view, not to each phase. A parent's subtasks are listed
+/// under it and a subtask without its parent in the list carries the parent
+/// (TK009); the cap counts subtasks too.
 ///
 /// Everything runs in one transaction, so all parts use the same instant. An
 /// instance without tasks gets empty lists, not an error.
@@ -425,14 +541,16 @@ pub async fn list(
         .first()
         .map(|row| row.0.clone())
         .ok_or_else(|| TaskError::Internal("list query returned no date row".into()))?;
-    let mut active: Vec<TaskView> = active_rows
+    let active: Vec<TaskView> = active_rows
         .into_iter()
         .filter_map(|(_, id, title, due, start, remind)| to_view((id, title, due, start, remind)))
         .collect();
-    let mut completed: Vec<TaskView> = completed_rows.into_iter().filter_map(to_view).collect();
+    let completed: Vec<TaskView> = completed_rows.into_iter().filter_map(to_view).collect();
+    let (mut active, mut completed) = with_subtasks(&mut tx, active, completed, zone, now).await?;
     let handles: Vec<String> = active
         .iter()
         .chain(&completed)
+        .flat_map(|task| std::iter::once(task).chain(&task.subtasks))
         .map(|task| task.id.clone())
         .collect();
     let tags = tag_store::tags_of_tasks(&mut tx, &handles).await?;
@@ -441,6 +559,20 @@ pub async fn list(
     for task in active.iter_mut().chain(completed.iter_mut()) {
         task.tags = tags.get(&task.id).cloned().unwrap_or_default();
         task.recurrence = rules.get(&task.id).cloned();
+        for sub in &mut task.subtasks {
+            sub.tags = tags.get(&sub.id).cloned().unwrap_or_default();
+        }
+    }
+    // In an event view every active task gets its phase in the event (EV001
+    // phases); the page groups the list (newest first) into the four sections.
+    // Subtasks shown under their parent go with the parent's section.
+    if let View::Event(event) = &view {
+        let ids: Vec<String> = active.iter().map(|task| task.id.clone()).collect();
+        let phases = phase_store::phases_in_event(&mut tx, event, &ids).await?;
+        for task in &mut active {
+            let phase = phases.get(&task.id).copied().unwrap_or_default();
+            task.phase = Some(phase.as_str().to_owned());
+        }
     }
     let views = custom_views(&mut tx).await?;
     let events = events(&mut tx).await?;
@@ -448,7 +580,11 @@ pub async fn list(
         View::Event(handle) => events.iter().find(|e| e.id == *handle).cloned(),
         _ => None,
     };
-    let pane_tags = tag_store::all_tags(&mut tx).await?;
+    let pane_tags = tag_store::main_tags(&mut tx).await?;
+    let (sub_tags, parent_tag) = match &view {
+        View::Tag(handle) => tag_family(&mut tx, handle).await?,
+        _ => (Vec::new(), None),
+    };
     tx.commit().await?;
     if started.elapsed() > std::time::Duration::from_millis(200) {
         leptos::logging::warn!(
@@ -467,5 +603,7 @@ pub async fn list(
         event,
         tags: pane_tags,
         prefill,
+        sub_tags,
+        parent_tag,
     })
 }

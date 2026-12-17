@@ -29,6 +29,7 @@ use crate::tasks::{
     api::{TagView, error_code},
     event_api::{create_event, list_recurring_tasks},
     messages::task_error_message,
+    phases::Phase,
     recurrence::add_days,
     template_api::{EventTemplate, list_templates},
     validation::parse_date,
@@ -41,13 +42,21 @@ fn end_of(start: &str, length: i32) -> Option<String> {
     add_days(start, i64::from(length) - 1).map(|d| d.to_string())
 }
 
-/// "On the start day" or "N days before the start", or "No due date".
-fn days_text(days: Option<i32>) -> String {
-    match days {
-        None => "No due date".to_owned(),
-        Some(0) => "On the start day".to_owned(),
-        Some(1) => "1 day before the start".to_owned(),
-        Some(n) => format!("{n} days before the start"),
+/// The due date of a template line in words, by its phase (EV001 phases): "N days
+/// before the start", "On the start day", "N days after the start" (During),
+/// "N days after the end" (After), or "No due date".
+fn days_text(phase: &str, days: Option<i32>) -> String {
+    let Some(n) = days else {
+        return "No due date".to_owned();
+    };
+    let unit = if n == 1 { "day" } else { "days" };
+    match Phase::parse(phase).unwrap_or_default() {
+        Phase::Before if n == 0 => "On the start day".to_owned(),
+        Phase::Before => format!("{n} {unit} before the start"),
+        Phase::StartDay => "On the start day".to_owned(),
+        Phase::During => format!("During, {n} {unit} after the start"),
+        Phase::After if n == 0 => "The day after the end".to_owned(),
+        Phase::After => format!("{} days after the end", n + 1),
     }
 }
 
@@ -250,7 +259,7 @@ pub fn EventDialog(
                         <p class="muted">"These tasks will be created:"</p>
                         <ul>
                             {t.tasks.into_iter().map(|line| view! {
-                                <li>{line.text}" "<span class="muted">{days_text(line.days_before)}</span></li>
+                                <li>{line.text}" "<span class="muted">{days_text(&line.phase, line.days_before)}</span></li>
                             }).collect_view()}
                         </ul>
                     </div>

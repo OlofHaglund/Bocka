@@ -8,9 +8,10 @@ use leptos::prelude::*;
 
 use super::api::TagView;
 
-/// Adds the tag `name` (as typed, without `#`, at most 30 characters, letters,
-/// digits, `_` and `-`) to the task `task`, creating the tag when none exists
-/// of that name (case insensitive). A tag the task has already changes nothing.
+/// Adds the tag `name` (as typed, without `#`: 1 to 3 segments of letters,
+/// digits, `_` and `-` joined by `/`, at most 30 characters per segment and 60
+/// in all) to the task `task`, creating the tag when none exists of that name
+/// (case insensitive), and its missing parents for a sub tag (TA003). A tag the task has already changes nothing.
 /// Returns the task's tags. Runs the `Origin` guard first.
 #[server]
 pub async fn add_task_tag(task: String, name: String) -> Result<Vec<TagView>, ServerFnError> {

@@ -333,12 +333,22 @@ async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
         "delete_event",
         // TK008, EV002: templates.
         "list_templates",
+        "list_task_choices",
         "create_task_from_template",
         "save_task_template",
         "save_event_template",
         "save_task_as_template",
         "save_event_as_template",
         "delete_template",
+        // EV001 phases.
+        "set_task_event_phase",
+        // TK009 subtasks.
+        "create_subtask",
+        // TK010 connecting a subtask.
+        "set_task_parent",
+        "list_parent_candidates",
+        // TK011 delaying.
+        "delay_task",
     ];
     for p in &paths {
         let name = p

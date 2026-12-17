@@ -12,7 +12,7 @@ A tag is named by a word. Tags are **case insensitive**: `#Work` and `#work` are
 `tasks::tags` (a pure function, no database) finds the tags in the raw title. A **tag token** is:
 
 1. a `#` at the start of the title or directly after whitespace (`char::is_whitespace`), then
-2. a name of **1 to 30 characters**, each one a Unicode letter or digit (`char::is_alphanumeric`), `_` or `-`, then
+2. a name of **1 to 30 characters**, each one a Unicode letter or digit (`char::is_alphanumeric`), `_` or `-` (or, since TA003, up to 3 such segments joined by single `/`, see "Sub tags"), then
 3. whitespace or the end of the title.
 
 Everything else is plain text and stays in the title: a lone `#`, `#` followed by punctuation (`#!`, `##x`), `#` inside a word (`C#`, `a#b`), and a token with other characters attached (`#work,`, `#a.b`, `#work!`). A name longer than 30 characters is the error `tag_long` (nothing is written). More than 10 distinct tags in one title is `tag_count`. The same tag twice in a title (ignoring case) counts once.
@@ -57,6 +57,21 @@ Schema:
 
 A tag is shown as `#` + display name in a text node, in a link to its view in task rows and in the pane (`href` is built from the handle only), and as plain chips in the detail view and in the create form. Tag names are user-written text: conventions apply (no attribute, no `inner_html`, never in a URL). The `Create new tag <name>` line and the autocomplete entries are text nodes too.
 
+## Sub tags (TA003)
+
+A tag name may contain `/` to make a **sub tag**: `#åka-iväg/hemkomst` is a sub tag of `#åka-iväg` (owner). Owner decisions: only main tags are listed in the pane; the view of a tag shows its own tasks and the tasks of all its sub tags, with links to the sub tags above the list. Everything else here was chosen by the team (AS-67 in [known-gaps.md](../known-gaps.md)).
+
+- **Syntax:** a tag name is 1 to **3 segments** separated by single `/`; each segment is 1 to 30 allowed characters (letters, digits, `_`, `-`); the whole name is at most **60 characters**. A token with a leading, trailing or doubled `/` (`#/a`, `#a/`, `#a//b`) is not a tag token and stays plain text, like `#a.b`. A segment over 30 characters or a name over 60 is `tag_long`; a fourth segment is `tag_depth`. The same rules apply to `add_task_tag`, the views and events dialogs, templates and restore (all use the tag rule functions).
+- **The parent** of `a/b/c` is `a/b`, whose parent is `a`. The **main tag** is the first segment. Creating a sub tag (resolve or create) also resolves or creates each missing ancestor, in the same locked transaction; the ancestors are not linked to the task. They count against the 100 tags and the 20 per minute (so a new `#a/b/c` can create 3 tags). Ancestors are found by `name_key`, so `#Work/x` reuses an existing `#work`. Each tag keeps its own display name.
+- **Storage:** `tags.parent_id bigint null references tags(id) deferrable initially deferred` (no cascade: a tag with sub tags cannot be deleted, second layer), set for every sub tag and null for a main tag; the name checks become `char_length(name) between 1 and 60` and `name_key` up to 180; a check that `parent_id is null` exactly when the name has no `/`. New migration (append-only).
+- **Orphan cleanup:** a tag is also kept while it has a sub tag. When a cleanup deletes a sub tag, its parent is checked again in the same transaction (up to the main tag).
+- **Matching:** wherever tasks are matched by a tag (tag views, custom view tag conditions, event tags), the tag **includes its sub tags**: a task matches tag `T` when it has `T` or any tag whose `name_key` starts with `T.name_key || '/'`. The SQL stays fixed text with bound parameters; prefix matching uses `starts_with` (never `LIKE`). Listing a tag view, view or event that includes sub tags is bounded by the 100 tags.
+- **Pane:** the Tags list shows **only main tags** (`parent_id is null`). Autocomplete (`search_tags`) lists every tag, sub tags included (a prefix `åka-iväg/` finds the sub tags).
+- **Tag view:** above the list, a "Sub tags" line with a link to each descendant (`#` + full display name, sorted by `name_key`, text nodes, `href` from the handle). A sub tag's view also has a link to its parent ("in #parent"). No line when there are none.
+- **Rows and chips** show the full name (`#åka-iväg/hemkomst`).
+- **Create-form prefill** in a tag view: the viewed tag itself (unchanged rule).
+- **Backup** (format version 1, unchanged shape): tag names may now contain `/`. Restore checks names with the new rules and **creates missing ancestors** of a sub tag (a hand-edited file may lack them), counted against the 100. A file with sub tags cannot be restored into an older version of the app (GAP-99).
+
 ## Errors
 
-`tag_long` (name over 30 characters), `tag_name` (a name given to `add_task_tag` that is empty or has a character that is not allowed), `tag_count` (over 10 on a task or in a title), `tag_limit` (100 per instance), `tag_rate` (20 per minute), `tag_gone` (a tag handle that is malformed or unknown, with the same result in both cases), and the existing `title_*` codes. Texts go in `tasks/messages.rs`.
+`tag_long` (a segment over 30 characters or a name over 60), `tag_depth` (more than 3 segments, TA003), `tag_name` (a name given to `add_task_tag` that is empty or has a character that is not allowed), `tag_count` (over 10 on a task or in a title), `tag_limit` (100 per instance), `tag_rate` (20 per minute), `tag_gone` (a tag handle that is malformed or unknown, with the same result in both cases), and the existing `title_*` codes. Texts go in `tasks/messages.rs`.

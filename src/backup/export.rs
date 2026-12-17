@@ -96,7 +96,7 @@ async fn read_tags(conn: &mut PgConnection) -> Result<Vec<v1::Tag>, sqlx::Error>
         .collect())
 }
 
-/// One task row: internal id, then the columns in file order.
+/// One task row: internal id, then the columns in file order, the parent's id last.
 type TaskRow = (
     i64,
     String,
@@ -106,6 +106,7 @@ type TaskRow = (
     Option<String>,
     Option<String>,
     String,
+    Option<String>,
     Option<String>,
     Option<String>,
 );
@@ -148,7 +149,8 @@ async fn read_tasks(
         "to_json(completed_at AT TIME ZONE 'UTC') #>> '{}'",
         ", ",
         "to_json(last_completed_at AT TIME ZONE 'UTC') #>> '{}'",
-        " FROM tasks WHERE $1::bigint IS NULL OR id = $1 ORDER BY created_at, public_id"
+        ", (SELECT p.public_id::text FROM tasks p WHERE p.id = tasks.parent_id)",
+        " FROM tasks WHERE $1::bigint IS NULL OR id = $1 ORDER BY tasks.created_at, tasks.public_id"
     ))
     .bind(only)
     .fetch_all(&mut *conn)
@@ -204,7 +206,19 @@ async fn read_tasks(
     Ok(rows
         .into_iter()
         .map(
-            |(id, public_id, title, description, due, start, remind, created, done, last)| {
+            |(
+                id,
+                public_id,
+                title,
+                description,
+                due,
+                start,
+                remind,
+                created,
+                done,
+                last,
+                parent,
+            )| {
                 v1::Task {
                     id: Some(public_id),
                     title: Some(title),
@@ -217,6 +231,7 @@ async fn read_tasks(
                     last_completed_at: last.map(|d| with_zone(&d)),
                     tags: tags.remove(&id).unwrap_or_default(),
                     recurrence: rules.remove(&id),
+                    parent,
                 }
             },
         )
@@ -277,7 +292,8 @@ async fn read_views(conn: &mut PgConnection) -> Result<Vec<v1::View>, sqlx::Erro
         .collect())
 }
 
-/// All events with their tags and the tasks they pause, oldest first.
+/// All events with their tags, the tasks they pause and the stored task phases,
+/// oldest first.
 async fn read_events(conn: &mut PgConnection) -> Result<Vec<v1::Event>, sqlx::Error> {
     let rows: Vec<(i64, String, String, String, String, String)> = sqlx::query_as(concat!(
         "SELECT id, public_id::text, name, to_char(start_date, 'YYYY-MM-DD'),
@@ -299,8 +315,24 @@ async fn read_events(conn: &mut PgConnection) -> Result<Vec<v1::Event>, sqlx::Er
     )
     .fetch_all(&mut *conn)
     .await?;
+    // The stored phases (EV001 phases; no row is `before`), task by creation.
+    let phase_rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT p.event_id, t.public_id::text, p.phase
+           FROM event_task_phases p JOIN tasks t ON t.id = p.task_id
+          ORDER BY t.created_at, t.public_id",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
     let mut tags = group(tag_links);
     let mut pauses = group(pause_links);
+    let mut phases: HashMap<i64, Vec<v1::EventPhase>> = HashMap::new();
+    for (event, task, phase) in phase_rows {
+        phases.entry(event).or_default().push(v1::EventPhase {
+            task: Some(task),
+            // `before` is the default and left out, like a file without phases.
+            phase: (phase != "before").then_some(phase),
+        });
+    }
     Ok(rows
         .into_iter()
         .map(|(id, public_id, name, start, end, created)| v1::Event {
@@ -310,6 +342,7 @@ async fn read_events(conn: &mut PgConnection) -> Result<Vec<v1::Event>, sqlx::Er
             end_date: Some(end),
             tags: tags.remove(&id).unwrap_or_default(),
             pauses: pauses.remove(&id).unwrap_or_default(),
+            phases: phases.remove(&id).unwrap_or_default(),
             created_at: Some(with_zone(&created)),
         })
         .collect())
@@ -421,8 +454,8 @@ async fn read_event_templates(
     )
     .fetch_all(&mut *conn)
     .await?;
-    let line_rows: Vec<(i64, String, Option<i32>)> = sqlx::query_as(
-        "SELECT template_id, text, days_before FROM event_template_tasks
+    let line_rows: Vec<(i64, String, Option<i32>, String)> = sqlx::query_as(
+        "SELECT template_id, text, days_before, phase FROM event_template_tasks
           ORDER BY template_id, position",
     )
     .fetch_all(&mut *conn)
@@ -430,10 +463,12 @@ async fn read_event_templates(
     let mut tags = group(tag_links);
     let mut pauses = group(pause_links);
     let mut lines: HashMap<i64, Vec<v1::TemplateTask>> = HashMap::new();
-    for (owner, text, days) in line_rows {
+    for (owner, text, days, phase) in line_rows {
         lines.entry(owner).or_default().push(v1::TemplateTask {
             text: Some(text),
             days_before: days.map(i64::from),
+            // `before` is the default and left out, like a file without phases.
+            phase: (phase != "before").then_some(phase),
         });
     }
     Ok(rows

@@ -17,12 +17,12 @@ use super::{
 use crate::tasks::{
     event_api::CreateEvent,
     template_api::{
-        CreateTaskFromTemplate, DeleteTemplate, ListTemplates, SaveEventAsTemplate,
-        SaveEventTemplate, SaveTaskAsTemplate, SaveTaskTemplate,
+        CreateTaskFromTemplate, DeleteTemplate, ListTaskChoices, ListTemplates,
+        SaveEventAsTemplate, SaveEventTemplate, SaveTaskAsTemplate, SaveTaskTemplate,
     },
     template_store as ts,
     templates::{EventTemplateForm, TaskTemplateForm},
-    tests::{NOW, UNKNOWN, add, insert_tag},
+    tests::{NOW, UNKNOWN, add, insert_tag, link},
 };
 
 /// [`world`] plus every template table and the events.
@@ -260,6 +260,42 @@ async fn list_templates_needs_a_session(pool: PgPool) {
     ] {
         assert!(!r.body.contains(leak), "{leak}: {}", r.body);
     }
+}
+
+/// EV002-A6: `list_task_choices` is 401 without a valid session, with no task
+/// text in the answer. With one it returns only `id` and `text` per task, a
+/// hostile title as plain JSON data. Nothing is written.
+#[sqlx::test]
+async fn list_task_choices_needs_a_session_and_only_reads(pool: PgPool) {
+    let hostile = "TOPSECRET <img src=x onerror=alert(1)></script>";
+    let (id, task) = add(&pool, hostile, Some("2026-12-01"), None).await;
+    let (tag, _) = insert_tag(&pool, "HIDDENTAG").await;
+    link(&pool, id, tag).await;
+    let cookies = invalid_cookies(&pool).await;
+    let token = login(&pool).await;
+    let before = tpl_world(&pool).await;
+    let router = super::app(&pool);
+    for cookie in cookies {
+        let mut call = Call::post(ListTaskChoices::PATH, "").json();
+        call.origin = None;
+        if let Some(c) = &cookie {
+            call = call.cookie(c.clone());
+        }
+        let r = send(&router, call).await;
+        assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{cookie:?}");
+        assert_eq!(r.body, "ServerError|unauthenticated");
+    }
+    let r = send(&router, read(ListTaskChoices::PATH, &token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.headers[header::CONTENT_TYPE], "application/json");
+    assert_eq!(r.headers[header::CACHE_CONTROL], "private, no-store");
+    let body: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+    // Equality also rules out any further key.
+    assert_eq!(
+        body,
+        serde_json::json!([{ "id": task, "text": format!("{hostile} #HIDDENTAG") }])
+    );
+    assert_eq!(tpl_world(&pool).await, before);
 }
 
 /// TK008 "Using a task template": the form action creates the task and redirects

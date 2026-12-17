@@ -27,7 +27,21 @@ Optional text for details (TK005). Plain text, may have several lines. Applied i
 3. More than **2000 characters** (Unicode scalar values, after step 1): error `description_long`.
 4. Contains a control character (Cc) other than newline (`\n`) and tab, or any format character (Cf): error `description_chars` (NUL is a Cc character, which Postgres cannot store).
 
-It is stored as typed and shown only as text: in a `<textarea>` (set as the element's content or property, never as an attribute) and, if ever shown read-only, in an element with `white-space: pre-wrap`. No Markdown, no HTML, no automatic links. It is **not** part of the task list payload (rows do not show it); only the detail view loads it. It is never logged (length only).
+It is stored as typed (the Markdown source) and edited as plain text in a `<textarea>` (set as the element's content or property, never as an attribute). When it is **not being edited** it is shown rendered as Markdown (TK005, below). It is **not** part of the task list payload (rows do not show it); only the detail view loads it. It is never logged (length only).
+
+### Markdown (TK005)
+
+The owner writes the description in Markdown and sees it rendered when it is not being edited (owner decision). Everything else in this section was chosen by the team (AS-66 in [known-gaps.md](../known-gaps.md)).
+
+- **Parser:** `pulldown-cmark` (CommonMark, pure Rust, compiled for both targets), in a module `src/pages/markdown.rs` (or `src/tasks/markdown.rs` if the server needs it). Extensions on: strikethrough, task-list markers (shown as disabled checkboxes, not clickable), tables. Off: footnotes, math, heading attributes, smart punctuation, metadata blocks.
+- **Testable in two steps:** a pure function (no Leptos, both targets) turns the source into a small typed tree (`enum MdNode { Element { tag: MdTag, children }, Text(String), Link { href, children }, ... }` with `MdTag` a closed enum of the allowed elements), and a component turns that tree into Leptos elements. The rules below are applied in the first step, so they are unit-tested without a browser.
+- **No HTML from text, ever:** the parser's events are turned into **Leptos elements built in code** (`<p>`, `<h1>`–`<h6>` shown as `<h3>`–`<h6>` so they stay below the dialog title, `<em>`, `<strong>`, `<del>`, `<code>`, `<pre><code>`, `<blockquote>`, `<ul>`, `<ol start>` (start as a number), `<li>`, `<hr>`, `<br>`, `<table>`/`<thead>`/`<tbody>`/`<tr>`/`<th>`/`<td>`, `<a>`), and every piece of text becomes a text node. `inner_html` is never used. **Raw HTML** in the source (`Html`/`InlineHtml` events) is shown as literal text.
+- **Links:** only `http:`, `https:` and `mailto:` URLs (scheme checked case-insensitively after trimming, on the parser's destination) become links, with `target="_blank"` and `rel="noopener noreferrer nofollow"` and `referrerpolicy="no-referrer"`. Any other destination (`javascript:`, `data:`, `vbscript:`, relative, empty) is rendered as its link text only, no element. Autolinks (`<https://…>`) follow the same rule; bare URLs in text are not turned into links. The link URL is the only user-written text placed in an attribute (the `href`), a deliberate exception to "Showing user-written text" in [conventions.md](conventions.md), limited to those schemes; the link title attribute is dropped.
+- **Images** are not loaded: `![alt](url)` is shown as its alt text (with the link rule above if the URL is allowed). The CSP (`img-src 'self' data:`) is the second layer.
+- **Limits:** the source is at most 2000 characters, so nesting is bounded; the renderer caps nesting at 20 levels (deeper content is shown flat as text) so a crafted list cannot overflow the browser stack.
+- **Where it is shown:** only in the task detail dialog. With a description, the dialog shows the rendered block (class `description-rendered`) and an **Edit** button (`aria-label="Edit description"`). Clicking Edit (the keyboard path), or clicking the rendered block outside a link (a mouse shortcut; the block itself is not focusable), switches to the `<textarea>` with the caret at the end. Leaving the text area saves (auto-save, unchanged) and shows the rendered result of the **saved** value; a failed save stays in edit mode with the error. With no description the empty `<textarea>` is shown, as before (placeholder "Description (Markdown)").
+- **Styling:** in `style/main.css` only (no inline styles); long words and URLs wrap (`overflow-wrap: anywhere`), code blocks scroll horizontally, tables scroll inside the dialog.
+- **Backup, templates:** unchanged; the source text is what is stored, exported and copied into templates.
 
 ## Dates (due date, start date)
 
@@ -57,9 +71,20 @@ All fields can be edited on active and on completed tasks: title (with tags), de
 - **Not limited by a rate limit** (GAP-56): each call changes one row and adds no rows. Tag creation has its own limit ([tags.md](tags.md)).
 - Editing does not count against any task limit (it creates no task).
 
+## Delaying (TK011)
+
+The context menu of an active task ([deleting.md](deleting.md)) has **"Delay to tomorrow"** and **"Delay to…"**. The second opens a dialog with the month calendar; choosing a day delays the task at once. The rest was chosen by the team (AS-73 in [known-gaps.md](../known-gaps.md)).
+
+- Server function `delay_task(task, to)` (dialog function; Origin guard, session, instance lock). `to` is a date, or the word `tomorrow`, which the server counts in the owner's zone. It returns the new due date.
+- The new day must be after today **and** after the current due date, otherwise `delay_date`. "Delay to tomorrow" is left out of the menu for a task due tomorrow or later, and the calendar disables the days that are not allowed.
+- The **start date** moves by the same number of days. A task without a due date gets one and keeps its start date; a start after the new day is `date_order`.
+- A **repeating task**: only this occurrence moves. The rule and its anchor are unchanged (unlike editing the date in the detail view, which starts the rule afresh), so after the next check it goes on as planned.
+- A reminder fires again on the new day. Tags, event phases and subtasks are not changed. A checked task is `delay_done`.
+- Afterwards a banner says "Delayed to <date>." for 10 seconds with "Open task", because the task often leaves the view. There is no Undo.
+
 ## Completion
 
-`completed_at` is null for an active task and the moment of checking for a completed one. Checking sets it to the database clock; checking an already completed task keeps the original value. Unchecking sets it back to null. The rules for the checkbox are in [TK003](../user-stories/TK003-Check-Tasks.md); which completed tasks are shown is in [views.md](views.md).
+`completed_at` is null for an active task and the moment of checking for a completed one. Checking sets it to the database clock; checking an already completed task keeps the original value. Unchecking sets it back to null. The rules for the checkbox are in [TK003](../user-stories/TK003-Check-Tasks.md); which completed tasks are shown is in [views.md](views.md). A parent with open subtasks is checked only after "Are all subtasks done?" (TK009, [subtasks.md](subtasks.md) "Checking"; otherwise `subtask_open`).
 
 ## Limits (per instance)
 
@@ -78,4 +103,5 @@ Table `tasks(id bigint identity pk, title text not null check (char_length(title
 - `UNIQUE INDEX tasks_public_id_idx ON tasks (public_id)`.
 - Checks: `due_date between '2000-01-01' and '2100-12-31'`, the same for `start_date`, and `start_date <= due_date` when both are set (second layer behind the application rules).
 - Index `(created_at desc, id desc)` serves every list query (at most 2000 rows).
+- `parent_id bigint null references tasks(id) on delete cascade` (TK009): the parent of a subtask, with an index; the rules (one level, not its own parent, 50 per parent, no repeat rule on a subtask) are in [subtasks.md](subtasks.md), with a check constraint and triggers as the second layer.
 - There is no owner column and no owner filter; the tag and view tables are in [tags.md](tags.md) and [views.md](views.md).

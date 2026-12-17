@@ -3,7 +3,12 @@
 //! dialogs: the task detail view (TK004), the create-view dialog (VL002) and the
 //! create-event dialog (EV001), plus the context menu, the undo banner and the
 //! confirmation dialog of deleting (TK007, VL003), and the templates button of the
-//! create form and "Save as template" on events (TK008, EV002).
+//! create form and "Save as template" on events (TK008, EV002), and the question
+//! "Are all subtasks done?" before a parent with open subtasks is checked (TK009),
+//! and connecting a task to another by dragging (TK010: drag state, the drop
+//! zone, the banner with Undo, and the "Make subtask of…" dialog).
+//! An event view shows its tasks in four phase sections with "Add task" each, and the create
+//! form gets a Phase select (EV001 phases).
 //!
 //! On mobile (at most 700px, AS-64) the pane is behind the hamburger
 //! (`design/Home-Screen.md` "Mobile") and the create form behind the round "+"
@@ -21,12 +26,15 @@ use leptos_router::hooks::use_query_map;
 
 use super::{
     browser,
+    connecting::{Connecting, DropZone, MoveNotice, ParentPicker},
     context_menu::{ContextMenu, MenuRequest, MenuState, MenuTarget},
     date_picker::{DateField, RepeatState, next_day, short_date},
+    delaying::{DelayDialog, DelayNotice, Delaying},
     deleting::{ConfirmDeleteView, Deleting, UndoBanner},
     event_dialog::EventDialog,
     left_pane::{LeftPane, MenuButton},
     reminders::ReminderPopup,
+    subtasks::{ConfirmSubtasks, SubtaskConfirm},
     tag_chips::TagChips,
     tag_suggest::{Suggest, TagTitleInput},
     task_dialog::{DetailState, TaskDialog},
@@ -36,8 +44,9 @@ use super::{
 };
 use crate::auth::messages::error_message;
 use crate::tasks::{
-    api::{CreateTask, Prefill, SetTaskCompleted, TagView, TaskList, list_tasks},
+    api::{CreateTask, Prefill, SetTaskCompleted, TagView, TaskList, TaskView, list_tasks},
     messages::{task_error_message, task_notice_message},
+    phases::Phase,
     recurrence::RecurText,
     template_api::CreateTaskFromTemplate,
     views::View,
@@ -59,6 +68,9 @@ struct Draft {
     repeat: RepeatState,
     /// The reminder time `HH:MM`, empty for none.
     remind: RwSignal<String>,
+    /// The phase chosen in an event view (EV001 phases); kept after a create so
+    /// several tasks can be added to one section, reset when the view changes.
+    phase: RwSignal<Phase>,
 }
 
 impl Draft {
@@ -71,6 +83,7 @@ impl Draft {
             removed_tags: RwSignal::new(Vec::new()),
             repeat: RepeatState::new(),
             remind: RwSignal::new(String::new()),
+            phase: RwSignal::new(Phase::Before),
         }
     }
 
@@ -141,11 +154,19 @@ pub fn HomePage() -> impl IntoView {
         let now = view.get();
         if previous.is_some_and(|p| p != now) {
             draft.reset_dates_and_tags();
+            draft.phase.set(Phase::Before);
         }
         now
     });
     let menu = MenuState::new();
+    // "Are all subtasks done?" (TK009), asked by the rows and the detail view.
+    let subtask_confirm = SubtaskConfirm::new();
+    provide_context(subtask_confirm);
     let deleting = Deleting::new(refresh);
+    // Connecting by dragging (TK010), reached by the rows through the context.
+    let connecting = Connecting::new(refresh);
+    let delaying = Delaying::new(refresh);
+    provide_context(connecting);
     let saving = TemplateSaving::new();
     let save_event_template = Callback::new(move |event: String| saving.save_event(event));
     let on_menu = Callback::new(move |request: MenuRequest| menu.open(request));
@@ -175,6 +196,8 @@ pub fn HomePage() -> impl IntoView {
                             {move || query.read().get("error").map(|code| view! {
                                 <p class="error-banner" role="alert">{task_error_message(&code)}</p>
                             })}
+                            <MoveNotice state=connecting/>
+                            <DelayNotice state=delaying today=today open_task=open_task/>
                             <TaskLists list=list create=create from_template=from_template check=check
                                 draft=draft create_open=create_open open_task=open_task on_menu=on_menu
                                 on_save_event=save_event_template/>
@@ -197,8 +220,15 @@ pub fn HomePage() -> impl IntoView {
                 if let MenuTarget::Event { id, .. } = target {
                     saving.save_event(id);
                 }
-            })/>
+            })
+            on_make_subtask=Callback::new(move |task| connecting.pick_parent(task))
+            on_make_independent=Callback::new(move |task| connecting.make_independent(task))
+            on_tomorrow=Callback::new(move |offer| delaying.to_tomorrow(offer))
+            on_delay=Callback::new(move |offer| delaying.choose_day(offer))/>
+        <DelayDialog state=delaying today=today/>
+        <ParentPicker state=connecting/>
         <ConfirmDeleteView deleting=deleting current=shown_view/>
+        <ConfirmSubtasks state=subtask_confirm/>
         <UndoBanner deleting=deleting/>
         <TemplateSavedBanner state=saving/>
     }
@@ -255,6 +285,8 @@ fn TaskLists(
         completed,
         prefill,
         event,
+        sub_tags,
+        parent_tag,
         ..
     } = list;
     let parsed = View::parse(&view);
@@ -271,8 +303,11 @@ fn TaskLists(
         },
         _ => prefill,
     };
-    // The event view marks tasks that are not due before the start (EV001).
-    let event_start = event.as_ref().map(|e| e.start_date.clone());
+    // The event view groups the tasks by phase and marks the ones whose due date
+    // does not fit their phase (EV001 phases).
+    let event_period = event
+        .as_ref()
+        .map(|e| (e.start_date.clone(), e.end_date.clone()));
     let header = event.map(|e| {
         let dates = format!(
             "{} – {}",
@@ -293,8 +328,10 @@ fn TaskLists(
             </header>
         }
     });
+    let family = tag_family(sub_tags, parent_tag);
     view! {
         {header}
+        {family}
         <div id=CREATE_AREA_ID class="create-area" class:open=move || create_open.get()
             on:keydown=move |ev| {
                 if ev.key() == "Escape" && create_open.get_untracked() {
@@ -306,28 +343,129 @@ fn TaskLists(
             <CreateForm create=create from_template=from_template view=view.clone() prefill=prefill
                 today=today.clone() draft=draft/>
         </div>
-        {if active.is_empty() {
-            view! { <p class="muted">"No tasks yet."</p> }.into_any()
-        } else {
-            view! {
+        {use_context::<Connecting>().map(|state| view! { <DropZone state=state/> })}
+        {match event_period.clone() {
+            Some(period) => view! {
+                <PhaseSections tasks=active period=period view=view.clone() today=today.clone()
+                    draft=draft create_open=create_open check=check open_task=open_task
+                    on_menu=on_menu/>
+            }.into_any(),
+            None if active.is_empty() => view! { <p class="muted">"No tasks yet."</p> }.into_any(),
+            None => view! {
                 <ol class="task-list">
                     <TaskRows tasks=active checked=false view=view.clone() today=today.clone()
-                        event_start=event_start check=check open_task=open_task
+                        event_period=None check=check open_task=open_task
                         on_menu=on_menu/>
                 </ol>
-            }.into_any()
+            }.into_any(),
         }}
         {(!completed.is_empty()).then(|| view! {
             <section class="completed-area" aria-labelledby="completed-heading">
                 <h2 id="completed-heading">"Completed today"</h2>
                 <ol class="task-list">
                     <TaskRows tasks=completed checked=true view=view.clone() today=today.clone()
-                        event_start=None check=check open_task=open_task
+                        event_period=None check=check open_task=open_task
                         on_menu=on_menu/>
                 </ol>
             </section>
         })}
     }
+}
+
+/// The active tasks of an event view in four sections in phase order (EV001
+/// phases, `design/events.md` "The event view"): each has a heading, an "Add task"
+/// button that chooses the phase in the create form (and shows the form on
+/// mobile, with the focus in the title field), and its tasks newest first, or
+/// "No tasks." `period` is the event's start and end for the due-date marker.
+#[component]
+fn PhaseSections(
+    tasks: Vec<TaskView>,
+    period: (String, String),
+    view: String,
+    today: String,
+    draft: Draft,
+    create_open: RwSignal<bool>,
+    check: ServerAction<SetTaskCompleted>,
+    open_task: Callback<String>,
+    on_menu: Callback<MenuRequest>,
+) -> impl IntoView {
+    Phase::ALL
+        .into_iter()
+        .map(|phase| {
+            let in_phase: Vec<TaskView> = tasks
+                .iter()
+                .filter(|task| {
+                    task.phase
+                        .as_deref()
+                        .and_then(Phase::parse)
+                        .unwrap_or_default()
+                        == phase
+                })
+                .cloned()
+                .collect();
+            let heading_id = format!("phase-{}", phase.as_str());
+            let labelled_by = heading_id.clone();
+            let list = if in_phase.is_empty() {
+                view! { <p class="muted">"No tasks."</p> }.into_any()
+            } else {
+                view! {
+                    <ol class="task-list">
+                        <TaskRows tasks=in_phase checked=false view=view.clone()
+                            today=today.clone() event_period=Some(period.clone()) check=check
+                            open_task=open_task on_menu=on_menu/>
+                    </ol>
+                }
+                .into_any()
+            };
+            view! {
+                <section class="phase-section" aria-labelledby=labelled_by>
+                    <div class="phase-head">
+                        <h3 id=heading_id>{phase.label()}</h3>
+                        <button type="button" class="secondary phase-add"
+                            on:click=move |_| {
+                                draft.phase.set(phase);
+                                create_open.set(true);
+                                browser::focus_id("title");
+                            }>
+                            "Add task"<span class="visually-hidden">" – "{phase.label()}</span>
+                        </button>
+                    </div>
+                    {list}
+                </section>
+            }
+        })
+        .collect_view()
+}
+
+/// The links above the list of a tag view (TA003, `design/tags.md` "Sub tags"):
+/// "in #parent" for a sub tag and a "Sub tags" line with a link to each sub tag
+/// (every level, in the order given). Names are text nodes; each `href` is built
+/// from the tag handle only. Nothing when there is neither.
+fn tag_family(sub_tags: Vec<TagView>, parent: Option<TagView>) -> Option<impl IntoView> {
+    if sub_tags.is_empty() && parent.is_none() {
+        return None;
+    }
+    let link = |tag: TagView| {
+        let href = format!("/?view=tag:{}", tag.id);
+        let text = format!("#{}", tag.name);
+        view! { <a class="task-tag" href=href>{text}</a> }
+    };
+    let parent = parent.map(|tag| {
+        view! { <p class="tag-parent">"in "{link(tag)}</p> }
+    });
+    let subs = (!sub_tags.is_empty()).then(|| {
+        let links = sub_tags
+            .into_iter()
+            .map(|tag| view! { <li>{link(tag)}</li> })
+            .collect_view();
+        view! {
+            <nav class="sub-tags" aria-label="Sub tags">
+                <span class="muted">"Sub tags"</span>
+                <ul>{links}</ul>
+            </nav>
+        }
+    });
+    Some(view! { <div class="tag-family">{parent}{subs}</div> })
 }
 
 /// The create form (`design/TK001-create-task.md`): the title field with a calendar
@@ -373,12 +511,20 @@ fn CreateForm(
         tags,
         due_date,
         start_date,
+        event,
+        phase_dates,
     } = prefill;
+    // In an event view the prefilled due date follows the chosen phase until the
+    // owner picks a date (EV001 phases).
+    let in_event = phase_dates.is_some();
     let due = Signal::derive(move || {
-        draft
-            .due
-            .get()
-            .unwrap_or_else(|| due_date.clone().unwrap_or_default())
+        draft.due.get().unwrap_or_else(|| {
+            match &phase_dates {
+                Some(dates) => dates.of(draft.phase.get()),
+                None => due_date.clone(),
+            }
+            .unwrap_or_default()
+        })
     });
     let start = Signal::derive(move || {
         draft
@@ -432,6 +578,7 @@ fn CreateForm(
                 on_remove=Callback::new(move |tag: TagView| {
                     draft.removed_tags.update(|removed| removed.push(tag.id));
                 })/>
+            {in_event.then(|| view! { <PhaseSelect draft=draft event=event.clone().unwrap_or_default()/> })}
             <div id="date-popover" class="date-popover" hidden=move || !open.get()
                 node_ref=popover_ref on:keydown=on_escape>
                 <DateField label="Due date" name="due_date" value=due today=today
@@ -441,6 +588,32 @@ fn CreateForm(
                     on_pick=Callback::new(move |date| draft.start.set(Some(date)))/>
             </div>
         </ActionForm>
+    }
+}
+
+/// The Phase select of the create form in an event view (EV001 phases), with the
+/// event's handle in a hidden field: both go with `create_task`, which writes the
+/// phase when the new task is part of the event. Changing the phase moves the
+/// prefilled due date, unless the owner has picked one.
+#[component]
+fn PhaseSelect(draft: Draft, event: String) -> impl IntoView {
+    view! {
+        <input type="hidden" name="event" value=event/>
+        <div class="create-phase">
+            <label for="create-phase">"Phase"</label>
+            <select id="create-phase" name="phase"
+                prop:value=move || draft.phase.get().as_str()
+                on:change=move |ev| {
+                    if let Some(phase) = Phase::parse(&event_target_value(&ev)) {
+                        draft.phase.set(phase);
+                    }
+                }>
+                {Phase::ALL.into_iter().map(|phase| view! {
+                    <option value=phase.as_str()
+                        selected=move || draft.phase.get() == phase>{phase.label()}</option>
+                }).collect_view()}
+            </select>
+        </div>
     }
 }
 

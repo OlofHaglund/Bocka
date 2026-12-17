@@ -16,6 +16,8 @@ use crate::tasks::{
     custom_views::NewView,
     error::TaskError,
     service::lock_instance,
+    tag_store::ensure_parent,
+    tags::ancestor_names,
     template_store::{insert_event_template_links, insert_template_rule},
 };
 
@@ -96,22 +98,28 @@ async fn delete_all(conn: &mut PgConnection) -> Result<(), TaskError> {
     Ok(())
 }
 
-/// Inserts the tags with their ids; returns public id to internal id.
+/// Inserts the tags with their ids; returns public id to internal id. Main tags
+/// go first, so a sub tag finds its parent; a parent missing from the file is
+/// created with a new id and the sub tag's spelling (TA003; counted by the check).
 async fn insert_tags(
     conn: &mut PgConnection,
     checked: &Checked,
 ) -> Result<HashMap<String, i64>, TaskError> {
     let mut ids = HashMap::new();
-    for tag in &checked.tags {
+    let mut tags: Vec<_> = checked.tags.iter().collect();
+    tags.sort_by_key(|tag| ancestor_names(&tag.name).len());
+    for tag in tags {
+        let parent = ensure_parent(conn, &tag.name, None).await?;
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO tags (public_id, name, name_key, created_at)
-             VALUES ($1::text::uuid, $2, $3,
-                     COALESCE($4::text::timestamptz, clock_timestamp()))
+            "INSERT INTO tags (public_id, name, name_key, parent_id, created_at)
+             VALUES ($1::text::uuid, $2, $3, $4,
+                     COALESCE($5::text::timestamptz, clock_timestamp()))
              RETURNING id",
         )
         .bind(&tag.id)
         .bind(&tag.name)
         .bind(&tag.key)
+        .bind(parent)
         .bind(&tag.created_at)
         .fetch_one(&mut *conn)
         .await?;
@@ -120,7 +128,8 @@ async fn insert_tags(
     Ok(ids)
 }
 
-/// Inserts the tasks with their tags and rules; returns public id to internal id.
+/// Inserts the tasks with their tags and rules, then their parents (TK009);
+/// returns public id to internal id.
 async fn insert_tasks(
     conn: &mut PgConnection,
     checked: &Checked,
@@ -143,7 +152,31 @@ async fn insert_tasks(
         .await?;
         ids.insert(task.id.clone(), id);
     }
+    link_parents(conn, &checked.tasks, &ids).await?;
     Ok(ids)
+}
+
+/// Sets the parent of every subtask (TK009) once all tasks are in, so a subtask may
+/// come before its parent in the file. The rules were checked on the whole file.
+pub(crate) async fn link_parents(
+    conn: &mut PgConnection,
+    tasks: &[CheckedTask],
+    ids: &HashMap<String, i64>,
+) -> Result<(), TaskError> {
+    let (children, parents): (Vec<i64>, Vec<i64>) = tasks
+        .iter()
+        .filter_map(|task| Some((ids[&task.id], ids[task.parent.as_ref()?])))
+        .unzip();
+    sqlx::query(
+        "UPDATE tasks t SET parent_id = l.p
+           FROM unnest($1::bigint[], $2::bigint[]) AS l(c, p)
+          WHERE t.id = l.c",
+    )
+    .bind(&children)
+    .bind(&parents)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Inserts one task row and returns its internal id. `reminded_for` stays empty
@@ -249,7 +282,7 @@ async fn insert_views(
     Ok(())
 }
 
-/// Inserts the events with their tags and pauses.
+/// Inserts the events with their tags, pauses and task phases (EV001 phases).
 async fn insert_events(
     conn: &mut PgConnection,
     checked: &Checked,
@@ -287,6 +320,17 @@ async fn insert_events(
         )
         .bind(id)
         .bind(&tasks)
+        .execute(&mut *conn)
+        .await?;
+        let phase_tasks: Vec<i64> = item.phases.iter().map(|(t, _)| task_ids[t]).collect();
+        let phases: Vec<&str> = item.phases.iter().map(|(_, p)| p.as_str()).collect();
+        sqlx::query(
+            "INSERT INTO event_task_phases (event_id, task_id, phase)
+             SELECT $1, t, p FROM unnest($2::bigint[], $3::text[]) AS l(t, p)",
+        )
+        .bind(id)
+        .bind(&phase_tasks)
+        .bind(&phases)
         .execute(&mut *conn)
         .await?;
     }

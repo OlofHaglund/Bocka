@@ -35,8 +35,9 @@ pub fn task_error_message(code: &str) -> &'static str {
         "unauthenticated" => "Your session has ended. Log in again.",
         "description_long" => "The description must be at most 2000 characters.",
         "description_chars" => "The description must not contain control or invisible characters.",
-        "tag_long" => "A tag name must be at most 30 characters.",
-        "tag_name" => "A tag name has letters, digits, _ and - only.",
+        "tag_long" => "A tag name must be at most 30 characters per level and 60 in all.",
+        "tag_depth" => "A tag can have at most 3 levels, like #a/b/c.",
+        "tag_name" => "A tag name has letters, digits, _ and - only, with / between levels.",
         "tag_count" => "A task can have at most 10 tags.",
         "tag_limit" => "You have reached the limit of 100 tags.",
         "tag_rate" => "Too many new tags. Wait a minute and try again.",
@@ -53,8 +54,26 @@ pub fn task_error_message(code: &str) -> &'static str {
         "view_rate" => "Too many new views. Wait a minute and try again.",
         "event_tags" => "Choose at least one tag for the event.",
         "event_pauses" => "An event can pause at most 50 tasks.",
+        "event_gone" => "That event could not be found.",
+        "event_not_member" => {
+            "That task is not part of the event. Add one of the event's tags first."
+        }
+        "event_phase" => "Choose Before, On the start day, During or After.",
+        "subtask_depth" => {
+            "A subtask cannot have subtasks of its own, and a task with subtasks cannot become a subtask."
+        }
+        "subtask_self" => "A task cannot be its own subtask.",
+        "subtask_limit" => "A task can have at most 50 subtasks.",
+        "subtask_recur" => "A subtask cannot repeat, and a repeating task cannot become a subtask.",
+        "subtask_open" => {
+            "This task has open subtasks. Check it again and choose to complete all subtasks."
+        }
+        "delay_date" => "Choose a day after today and after the current due date.",
+        "delay_done" => "That task is already checked.",
         "template_gone" => "That template could not be found.",
-        "template_offset" => "Enter the number of days as a whole number from 0 to 365.",
+        "template_offset" => {
+            "Enter the number of days as a whole number from 0 to 365 (During: less than the length; On the start day: 0 or empty)."
+        }
         "template_length" => "An event template must last from 1 to 366 days.",
         "template_name_taken" => "You already have an event template with that name.",
         "template_tasks" => "An event template can have at most 50 tasks.",

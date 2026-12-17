@@ -7,11 +7,14 @@
 //! (detail view, title, description, dates), [`list`] (the `list_tasks` function and
 //! headers), [`pages`] (server-rendered HTML), [`overdue`] (the overdue marker),
 //! [`mobile`] (hamburger, "+" button, date popover markup and their
-//! stylesheet), [`tags`] (tags and tag views) and [`views`] (custom views).
+//! stylesheet), [`pwa`] (the installed app), [`tags`] (tags and tag views) and
+//! [`views`] (custom views).
 
 mod appearance;
 mod check;
+mod connect;
 mod create;
+mod delay;
 mod delete;
 mod edit;
 mod events;
@@ -19,7 +22,11 @@ mod list;
 mod mobile;
 mod overdue;
 mod pages;
+mod phases;
+mod pwa;
 mod recurrence;
+mod sub_tags;
+mod subtasks;
 mod tags;
 mod templates;
 mod views;

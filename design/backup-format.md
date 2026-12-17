@@ -52,6 +52,10 @@ versions of the app.
         "month": null, "day": null, "anchor": "2026-11-16",
         "active": true, "prev_due_date": null, "prev_start_date": null
       }
+    },
+    {
+      "id": "uuid", "title": "Buy bags", "…": "…",
+      "recurrence": null, "parent": "task uuid"
     }
   ],
   "views": [
@@ -66,11 +70,21 @@ versions of the app.
     {
       "id": "uuid", "name": "Vacation", "start_date": "2026-12-20",
       "end_date": "2027-01-02", "tags": ["tag uuid"],
-      "pauses": ["task uuid"], "created_at": "…"
+      "pauses": ["task uuid"],
+      "phases": [{ "task": "task uuid", "phase": "during" }],
+      "created_at": "…"
     }
   ]
 }
 ```
+
+An event's `phases` (EV001 phases, [events.md](events.md) "Phases") is an
+optional list added within version 1: the tasks whose phase in the event is not
+`before`, each with `task` (a task of the file, `backup_refs` otherwise; listed
+once) and `phase` (`start_day`, `during` or `after`; `before` is accepted and
+means no row; another word is `backup_values`). The export leaves it out when
+empty; a file without it restores every task as `before`. Whether the task is
+part of the event is not checked (such a row has no effect, as in the app).
 
 `task_templates` and `event_templates` (TK008, EV002, [templates.md](templates.md))
 are optional lists added within version 1: a file without them restores with no
@@ -78,7 +92,25 @@ templates, and the export leaves a list out when it is empty. A task template's
 `recurrence` is a rule without `anchor` and history; its weekly days are only in
 `weekdays` (an empty list for other kinds). An event template's `pauses` lists only
 tasks that still have an active rule; `tasks` keeps the order of the lines and
-`days_before` is `null` for a line without a due date.
+`days_before` is `null` for a line without a due date. A line's optional `phase`
+(EV001 phases: `before`, `start_day`, `during`, `after`; missing means `before`,
+another word is `backup_values`) says what `days_before` counts: days before the
+start, 0 on the start day (or `null`), days after the start (less than
+`length_days`), days after the end (0 = the day after the end); a number out of
+range for the phase is `template_offset`. The export leaves `phase` out for
+`before`.
+
+A task's `parent` (TK009, [subtasks.md](subtasks.md)) is an optional field added
+within version 1: the id of the task's parent when it is a subtask. The export
+leaves it out for a task without a parent; a file without it restores every
+task as a task of its own. The parent may come before or after the subtask in
+the file. The subtask rules are checked by the app's own rule functions on the
+whole file, in file order, with the position of the subtask: the parent must be
+a task of the file (`backup_refs`, also for a malformed id), not the task itself
+(`subtask_self`), not a subtask itself (`subtask_depth`, which also refuses every
+cycle), the subtask must have no subtasks of its own (`subtask_depth`) and no
+`recurrence` (`subtask_recur`), and a parent has at most 50 subtasks (the 51st is
+`subtask_limit`).
 
 `recurrence` is `null` for a task without a rule. A weekly rule on several
 weekdays also has `"weekdays": [1, 3, 5]` (ascending, 1 Monday to 7 Sunday), and
@@ -91,9 +123,10 @@ keeps the instance's zone).
 
 All rules of the app apply to every record, as if it were created through the
 UI: title, description, dates and their range and order, recurrence
-(including `anchor` within the date range), reminder time, tag names and case
-uniqueness, view and event names and their uniqueness, view conditions,
-event period, the limits (2000 tasks, 500 active, 100 tags, 10 tags per task
+(including `anchor` within the date range), reminder time, tag names (sub
+tags with `/` included, TA003) and case uniqueness, view and event names and their uniqueness, view conditions,
+event period, the limits (2000 tasks, 500 active, 100 tags counting the missing
+parents of sub tags that the restore creates (TA003), 10 tags per task
 or view, 20 views and events together, 50 pauses per event), and the template
 rules of the template dialogs (text, offsets 0–365, length 1–366, at most 50 task
 lines, event template names unique ignoring case, 100 task templates and 20 event
@@ -103,7 +136,7 @@ templates; codes `template_*`). Also:
   (`backup_version`); the file must be valid UTF-8 JSON with an object at the
   top (`backup_json`).
 - Every `id` is a UUID and unique within its list (`backup_ids`); every
-  reference (`tags`, `pauses`) names a record in the file (`backup_refs`);
+  reference (`tags`, `pauses`, `parent`) names a record in the file (`backup_refs`);
   pauses (of events and event templates) name tasks with an active rule.
 - Instants are RFC 3339; `completed_at` and `created_at` may not be in the
   future by more than a day (`backup_values`).

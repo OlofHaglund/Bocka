@@ -1,36 +1,51 @@
 //! The rows of the task lists (TK002, TK003, TK004, TA002): checkbox, title
 //! button, tags, repeat description and dates. Used for the active list and the completed area.
+//! With subtasks (TK009): a parent's subtasks in a nested list inside its row, the
+//! "2/5" count, the "in: <parent>" note of a subtask shown without its parent, and
+//! the "Are all subtasks done?" question before a parent with open subtasks is
+//! checked. With connecting by dragging (TK010): the drag handle of an active row
+//! and the row as a drop target ([`super::connecting`]).
 
-use leptos::{form::ActionForm, prelude::*};
+use std::time::Duration;
+
+use leptos::{form::ActionForm, prelude::*, web_sys::Element};
 
 use super::{
-    context_menu::{MenuRequest, MenuTarget},
+    browser,
+    connecting::{Connecting, Dragged, Target},
+    context_menu::{DelayOffer, MenuRequest, MenuTarget},
     date_picker::short_date,
+    subtasks::SubtaskConfirm,
 };
-use crate::tasks::api::{SetTaskCompleted, TagView, TaskView};
+use crate::tasks::{
+    api::{SetTaskCompleted, TagView, TaskRef, TaskView},
+    phases::{Phase, marker},
+};
 
 /// The rows of one list, keyed by the whole task. A row must never be reused for
 /// another task: the browser keeps a clicked checkbox ticked, whatever the new
 /// task's state is, so the next task would appear checked. Keying by the whole
 /// task (not only its handle) also rebuilds a row whose title, dates or tags
 /// changed. `view` is the canonical view value for the redirect, `open_task` opens
-/// the detail view with a task handle.
+/// the detail view with a task handle. `parent_id` is set for the nested list of
+/// a parent's subtasks: the parent's handle (TK010, for dragging).
 #[component]
 pub fn TaskRows(
     tasks: Vec<TaskView>,
     checked: bool,
     view: String,
     today: String,
-    event_start: Option<String>,
+    event_period: Option<(String, String)>,
     check: ServerAction<SetTaskCompleted>,
     open_task: Callback<String>,
     on_menu: Callback<MenuRequest>,
+    #[prop(optional)] parent_id: Option<String>,
 ) -> impl IntoView {
     view! {
         <For each=move || tasks.clone() key=|task| task.clone() children=move |task| view! {
             <TaskRow task=task checked=checked view=view.clone() today=today.clone()
-                event_start=event_start.clone() check=check open_task=open_task
-                on_menu=on_menu/>
+                event_period=event_period.clone() check=check open_task=open_task
+                on_menu=on_menu parent_id=parent_id.clone()/>
         }/>
     }
 }
@@ -43,21 +58,39 @@ pub fn TaskRows(
 /// button, whose id is built from the task handle. The checkbox form also sends the
 /// due date the row shows (`due_date`), which a recurring task needs to be
 /// checked only once. A recurring task shows a repeat icon with a short
-/// description built from its rule. `event_start` is set in an event view and
-/// adds the marker for tasks that are not due before the start. An active row
+/// description built from its rule. `event_period` (start and end) is set in an
+/// event view and adds the marker for a task whose due date does not fit its phase
+/// in the event, or that has none (EV001 phases). An active row
 /// (`checked` false) due before `today` (the owner's zone, from the list) is
 /// overdue: its date gets the class `overdue` (red) and a visually hidden
 /// " (overdue)" (`design/views.md`, TK002-A7).
+///
+/// Subtasks (TK009, `design/subtasks.md` "Showing subtasks in lists"): a parent
+/// shows "done/all" (accessible text "2 of 5 subtasks done") and its subtasks in a
+/// `<ul>` inside its `<li>`; a subtask shown without its parent has the note
+/// "in: <parent title>", a button that opens the parent (the title as a text
+/// node). Checking a parent with open subtasks does not submit: the box is
+/// unticked and the page's [`SubtaskConfirm`] asks "Are all subtasks done?"; Yes
+/// sends the check with `complete_subtasks`.
+///
+/// Connecting (TK010, `design/subtasks.md` "Connecting by dragging"), on the home
+/// page's active rows only (`checked` false and a [`Connecting`] in context): the
+/// row starts with a [`DragHandle`] and, while
+/// a task is dragged gets the class `drop-target` when a drop on it is allowed
+/// as far as the page knows (not itself, not a subtask, not its current parent,
+/// not a parent with 50 subtasks; nothing for a dragged parent or repeating task).
+/// A drop is handled by the innermost row only (`dragover` and `drop` stop there).
 #[component]
 fn TaskRow(
     task: TaskView,
     checked: bool,
     view: String,
     today: String,
-    event_start: Option<String>,
+    event_period: Option<(String, String)>,
     check: ServerAction<SetTaskCompleted>,
     open_task: Callback<String>,
     on_menu: Callback<MenuRequest>,
+    parent_id: Option<String>,
 ) -> impl IntoView {
     let TaskView {
         id,
@@ -67,14 +100,49 @@ fn TaskRow(
         remind_at,
         tags,
         recurrence,
+        phase,
+        parent,
+        subtasks,
+        subtasks_done,
+        subtasks_total,
     } = task;
+    let connecting = use_context::<Connecting>().filter(|_| !checked);
+    let is_subtask = parent.is_some() || parent_id.is_some();
+    let target = Target::new(id.clone(), is_subtask, subtasks_total);
+    let dragged = Dragged {
+        id: id.clone(),
+        parent: parent_id.or_else(|| parent.as_ref().map(|p| p.id.clone())),
+        movable: subtasks_total == 0 && recurrence.is_none(),
+    };
+    if let Some(state) = connecting {
+        state.register(id.clone(), title.clone());
+    }
+    let drag_handle = connecting.map(|state| view! { <DragHandle state=state dragged=dragged/> });
+    let (target_class, target_over, target_drop) = (target.clone(), target.clone(), target);
+    let hover_id = id.clone();
     let shown_due = due_date.clone().unwrap_or_default();
-    // In an event view: "No due date", or "Due after the event starts" when the
-    // due date is on or after the start (fixed texts; nothing is moved).
-    let event_marker = event_start.and_then(|start| match due_date.as_deref() {
-        None => Some("No due date"),
-        Some(due) if due >= start.as_str() => Some("Due after the event starts"),
-        Some(_) => None,
+    let has_open_subtasks = !checked && subtasks_done < subtasks_total;
+    let confirm = use_context::<SubtaskConfirm>();
+    let confirm_check = {
+        let (task, view, due) = (id.clone(), view.clone(), shown_due.clone());
+        move || {
+            let (task, view, due) = (task.clone(), view.clone(), due.clone());
+            Callback::new(move |()| {
+                check.dispatch(SetTaskCompleted {
+                    task: task.clone(),
+                    completed: true,
+                    view: view.clone(),
+                    due_date: Some(due.clone()),
+                    complete_subtasks: Some(true),
+                });
+            })
+        }
+    };
+    // In an event view: "No due date", or "Due date outside this phase" when the
+    // due date does not fit the task's phase (fixed texts; nothing is moved).
+    let event_marker = event_period.and_then(|(start, end)| {
+        let phase = phase.as_deref().and_then(Phase::parse).unwrap_or_default();
+        marker(phase, due_date.as_deref(), &start, &end)
     });
     let moved_on_today = checked && recurrence.is_some();
     let repeat_text = recurrence.and_then(|spec| spec.describe());
@@ -85,6 +153,7 @@ fn TaskRow(
     let overdue = !checked
         && !today.is_empty()
         && due_date.as_deref().is_some_and(|due| due < today.as_str());
+    let delay = (!checked).then(|| DelayOffer::new(id.clone(), due_date.clone(), &today));
     let due_date = due_date.map(|due| short_date(&due, &today));
     // A recurring task checked today is in the active list and in the completed
     // area at once; the ids must differ.
@@ -94,13 +163,39 @@ fn TaskRow(
         format!("task-title-{id}")
     };
     let handle = id.clone();
-    let (mouse_target, key_target) = (
-        MenuTarget::Task { id: id.clone() },
-        MenuTarget::Task { id: id.clone() },
-    );
+    let (view_for_subtasks, today_for_subtasks) = (view.clone(), today.clone());
+    let nested_parent = id.clone();
+    let menu_target = MenuTarget::Task {
+        id: id.clone(),
+        subtask: is_subtask,
+        delay,
+    };
+    let (mouse_target, key_target) = (menu_target.clone(), menu_target);
     view! {
         <li data-menu=""
+            class:drop-target=move || connecting.is_some_and(|state| state.accepts(&target_class))
+            class:drop-hover=move || connecting.is_some_and(|state| state.hovered() == hover_id)
+            on:dragover=move |ev| {
+                if let Some(state) = connecting {
+                    ev.stop_propagation();
+                    if state.accepts_untracked(&target_over) {
+                        browser::allow_drop(&ev);
+                    }
+                }
+            }
+            on:drop=move |ev| {
+                if let Some(state) = connecting {
+                    ev.prevent_default();
+                    ev.stop_propagation();
+                    if state.accepts_untracked(&target_drop) {
+                        state.drop_on(target_drop.id.clone());
+                    } else {
+                        state.cancel();
+                    }
+                }
+            }
             on:contextmenu=move |ev| on_menu.run(MenuRequest::from_mouse(&ev, mouse_target.clone()))>
+            {drag_handle}
             <ActionForm action=check attr:class="task-check">
                 <input type="hidden" name="task" value=id/>
                 <input type="hidden" name="completed" value=(!checked).to_string()/>
@@ -108,7 +203,13 @@ fn TaskRow(
                 <input type="hidden" name="due_date" value=shown_due/>
                 <input type="checkbox" checked=checked aria-labelledby=title_id.clone()
                     on:change=move |ev| {
-                        if let Some(form) = event_target::<leptos::web_sys::HtmlInputElement>(&ev).form() {
+                        let input = event_target::<leptos::web_sys::HtmlInputElement>(&ev);
+                        if has_open_subtasks && let Some(confirm) = confirm {
+                            input.set_checked(false);
+                            confirm.ask(confirm_check());
+                            return;
+                        }
+                        if let Some(form) = input.form() {
                             let _ = form.request_submit();
                         }
                     }/>
@@ -123,6 +224,15 @@ fn TaskRow(
                 </button>
             </ActionForm>
             <span class="task-meta">
+                {parent.map(|parent| view! { <ParentNote parent=parent open_task=open_task/> })}
+                {(subtasks_total > 0).then(|| view! {
+                    <span class="subtask-count">
+                        <span aria-hidden="true">{format!("{subtasks_done}/{subtasks_total}")}</span>
+                        <span class="visually-hidden">
+                            {format!("{subtasks_done} of {subtasks_total} subtasks done")}
+                        </span>
+                    </span>
+                })}
                 <TaskTags tags=tags/>
                 {starts_later.map(|s| view! { <span class="muted">"starts " {s}</span> })}
                 {repeat_text.map(|text| view! {
@@ -161,7 +271,140 @@ fn TaskRow(
                 })}
                 {event_marker.map(|m| view! { <span class="event-marker">{m}</span> })}
             </span>
+            {(!subtasks.is_empty()).then(|| view! {
+                <ul class="subtask-list">
+                    <TaskRows tasks=subtasks checked=checked view=view_for_subtasks
+                        today=today_for_subtasks event_period=None check=check
+                        open_task=open_task on_menu=on_menu parent_id=nested_parent/>
+                </ul>
+            }.into_any())}
         </li>
+    }
+    // Type-erased: the row contains rows (its subtasks).
+    .into_any()
+}
+
+/// How long a finger must rest on the handle before a touch drag starts.
+const LONG_PRESS: Duration = Duration::from_millis(500);
+/// How far (pixels) a finger may move during the long press before it no longer
+/// counts as one.
+const PRESS_SLOP: i32 = 8;
+
+/// The drag handle of a row (TK010): a grip icon at the left, `aria-hidden` and
+/// not focusable (the context menu is the keyboard path). The only place a drag
+/// starts, so the checkbox, the title and the tag links never start one.
+///
+/// Mouse: HTML drag and drop (`draggable`), with the whole row as the drag image;
+/// the drag state is set just after `dragstart` (changing the page during it
+/// would cancel the drag in some browsers). Touch: a long press of
+/// [`LONG_PRESS`] with pointer events starts the drag; the stylesheet gives only
+/// the handle `touch-action: none`, so the list still scrolls everywhere else;
+/// moving the finger shows the target under it (`drop-hover`), lifting it drops
+/// there (a row that is a valid target, or the zone), anywhere else cancels. A
+/// touch never starts an HTML drag, and the handle opens no context menu.
+#[component]
+fn DragHandle(state: Connecting, dragged: Dragged) -> impl IntoView {
+    let touch = StoredValue::new(false);
+    let touch_drag = StoredValue::new(false);
+    let origin = StoredValue::new((0, 0));
+    let timer = StoredValue::new(None::<TimeoutHandle>);
+    let clear_timer = move || {
+        if let Some(handle) = timer.try_update_value(Option::take).flatten() {
+            handle.clear();
+        }
+    };
+    let (for_mouse, for_touch) = (dragged.clone(), dragged);
+    view! {
+        <span class="drag-handle" draggable="true" aria-hidden="true"
+            on:contextmenu=|ev| {
+                ev.prevent_default();
+                ev.stop_propagation();
+            }
+            on:dragstart=move |ev| {
+                ev.stop_propagation();
+                if touch.get_value() {
+                    ev.prevent_default();
+                    return;
+                }
+                if let Some(row) = event_target::<Element>(&ev).closest("li").ok().flatten() {
+                    browser::drag_start(&ev, &row);
+                }
+                let dragged = for_mouse.clone();
+                set_timeout(move || state.start(dragged), Duration::ZERO);
+            }
+            on:dragend=move |_| state.cancel()
+            on:pointerdown=move |ev| {
+                let is_touch = ev.pointer_type() == "touch";
+                touch.set_value(is_touch);
+                if !is_touch {
+                    return;
+                }
+                clear_timer();
+                origin.set_value((ev.client_x(), ev.client_y()));
+                let dragged = for_touch.clone();
+                let handle = set_timeout_with_handle(
+                    move || {
+                        timer.try_set_value(None);
+                        if touch_drag.try_set_value(true).is_none() {
+                            state.start(dragged);
+                        }
+                    },
+                    LONG_PRESS,
+                );
+                timer.set_value(handle.ok());
+            }
+            on:pointermove=move |ev| {
+                if touch_drag.get_value() {
+                    ev.prevent_default();
+                    state.set_hover(browser::drop_target_at(ev.client_x(), ev.client_y()));
+                } else if timer.with_value(Option::is_some) {
+                    let (x, y) = origin.get_value();
+                    if (ev.client_x() - x).abs() > PRESS_SLOP || (ev.client_y() - y).abs() > PRESS_SLOP {
+                        clear_timer();
+                    }
+                }
+            }
+            on:pointerup=move |ev| {
+                clear_timer();
+                if !touch_drag.get_value() {
+                    return;
+                }
+                touch_drag.set_value(false);
+                match browser::drop_target_at(ev.client_x(), ev.client_y()).as_str() {
+                    "zone" => state.drop_on_zone(),
+                    "" => state.cancel(),
+                    parent => state.drop_on(parent.to_owned()),
+                }
+            }
+            on:pointercancel=move |_| {
+                clear_timer();
+                if touch_drag.get_value() {
+                    touch_drag.set_value(false);
+                    state.cancel();
+                }
+            }>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
+                <circle cx="9" cy="6" r="1.6"/>
+                <circle cx="15" cy="6" r="1.6"/>
+                <circle cx="9" cy="12" r="1.6"/>
+                <circle cx="15" cy="12" r="1.6"/>
+                <circle cx="9" cy="18" r="1.6"/>
+                <circle cx="15" cy="18" r="1.6"/>
+            </svg>
+        </span>
+    }
+}
+
+/// The note of a subtask shown without its parent: "in: <parent title>", a button
+/// that opens the parent's detail view. The title is a text node.
+#[component]
+fn ParentNote(parent: TaskRef, open_task: Callback<String>) -> impl IntoView {
+    let TaskRef { id, title } = parent;
+    view! {
+        <button type="button" class="task-parent secondary"
+            on:click=move |_| open_task.run(id.clone())>
+            "in: "{title}
+        </button>
     }
 }
 

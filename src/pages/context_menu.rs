@@ -2,7 +2,9 @@
 //! `design/deleting.md`, "Context menu").
 //!
 //! One menu per page, drawn at the pointer (or at the element, for the keyboard)
-//! with the item "Delete" (and "Save as template" on an event, EV002). It opens on `contextmenu` (right-click, and long-press
+//! with the item "Delete" (and "Save as template" on an event, EV002; "Make
+//! subtask of…" on a task and "Make independent" on a subtask, TK010; "Delay to
+//! tomorrow" and "Delay to…" on an active task, TK011). It opens on `contextmenu` (right-click, and long-press
 //! on touch through a small browser helper) and on the `ContextMenu` key or
 //! `Shift+F10` on the focused link or row title. `role="menu"` with
 //! `role="menuitem"`; focus moves into it; Up and Down move, Escape closes and
@@ -19,6 +21,28 @@ use leptos::{
 
 use super::browser;
 
+/// What "Delay to tomorrow" and "Delay to…" need to know about a task (TK011).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DelayOffer {
+    /// The task's handle.
+    pub id: String,
+    /// The due date (`YYYY-MM-DD`), empty without one.
+    pub due: String,
+    /// False when the task is due tomorrow or later already: "Delay to tomorrow"
+    /// is then left out.
+    pub tomorrow: bool,
+}
+
+impl DelayOffer {
+    /// The offer for the task `id` due on `due`, with `today` from the list.
+    pub fn new(id: String, due: Option<String>, today: &str) -> Self {
+        let due = due.unwrap_or_default();
+        // Canonical dates, so text order is date order.
+        let tomorrow = due.as_str() <= today;
+        Self { id, due, tomorrow }
+    }
+}
+
 /// What the menu was opened on. Names are user text; they are only ever shown as
 /// text nodes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +51,10 @@ pub enum MenuTarget {
     Task {
         /// The task's handle.
         id: String,
+        /// The task is a subtask (it gets "Make independent", TK010).
+        subtask: bool,
+        /// How the task can be delayed (TK011); `None` for a completed row.
+        delay: Option<DelayOffer>,
     },
     /// A custom view in the pane.
     View {
@@ -162,12 +190,21 @@ pub fn MenuPopup(
 
 /// The menu itself: nothing while closed. "Delete" closes the menu and calls
 /// `on_delete` with the target. With `on_template`, an event also gets "Save as
-/// template" before "Delete" (EV002), which closes the menu and calls it.
+/// template" before "Delete" (EV002), which closes the menu and calls it. With
+/// `on_make_subtask`, a task gets "Make subtask of…", and with
+/// `on_make_independent` a subtask also gets "Make independent" (TK010, the
+/// keyboard path of dragging); both close the menu and call their callback with
+/// the task's handle. With `on_tomorrow` and `on_delay`, an active task first gets
+/// "Delay to tomorrow" (when it is due before that) and "Delay to…" (TK011).
 #[component]
 pub fn ContextMenu(
     state: MenuState,
     on_delete: Callback<MenuTarget>,
     #[prop(optional)] on_template: Option<Callback<MenuTarget>>,
+    #[prop(optional)] on_make_subtask: Option<Callback<String>>,
+    #[prop(optional)] on_make_independent: Option<Callback<String>>,
+    #[prop(optional)] on_tomorrow: Option<Callback<DelayOffer>>,
+    #[prop(optional)] on_delay: Option<Callback<DelayOffer>>,
 ) -> impl IntoView {
     Effect::new(move |_| browser::install_long_press());
     Effect::new(move |_| {
@@ -191,9 +228,52 @@ pub fn ContextMenu(
                         </li>
                     }
                 });
+            let (task, subtask, offer) = match &target {
+                MenuTarget::Task { id, subtask, delay } => {
+                    (Some(id.clone()), *subtask, delay.clone())
+                }
+                _ => (None, false, None),
+            };
+            let delay_item = move |label: &'static str, callback: Callback<DelayOffer>, offer: DelayOffer| {
+                view! {
+                    <li role="none">
+                        <button type="button" role="menuitem" on:click=move |_| {
+                            state.close(false);
+                            callback.run(offer.clone());
+                        }>{label}</button>
+                    </li>
+                }
+            };
+            let tomorrow = on_tomorrow
+                .zip(offer.clone().filter(|offer| offer.tomorrow))
+                .map(|(callback, offer)| delay_item("Delay to tomorrow", callback, offer));
+            let delay = on_delay
+                .zip(offer)
+                .map(|(callback, offer)| delay_item("Delay to…", callback, offer));
+            let item = move |label: &'static str, callback: Callback<String>, id: String| {
+                view! {
+                    <li role="none">
+                        <button type="button" role="menuitem" on:click=move |_| {
+                            state.close(false);
+                            callback.run(id.clone());
+                        }>{label}</button>
+                    </li>
+                }
+            };
+            let make_subtask = on_make_subtask
+                .zip(task.clone())
+                .map(|(callback, id)| item("Make subtask of…", callback, id));
+            let make_independent = on_make_independent
+                .filter(|_| subtask)
+                .zip(task)
+                .map(|(callback, id)| item("Make independent", callback, id));
             view! {
                 <MenuPopup label="Actions" on_close=Callback::new(move |restore| state.close(restore))>
                     {save}
+                    {tomorrow}
+                    {delay}
+                    {make_subtask}
+                    {make_independent}
                     <li role="none">
                         <button type="button" role="menuitem" on:click=move |_| {
                             state.close(false);

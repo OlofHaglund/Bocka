@@ -75,8 +75,8 @@ different valid value. The cookie rules are unchanged.
 - **Service worker** (`public/sw.js`, plain JavaScript): on `push`, shows a
   notification with the title as text (`showNotification(title, {body})`, no
   HTML, no actions, no remote icons) and posts the same data to open pages; on
-  `notificationclick`, focuses or opens `/`. It caches nothing and makes no
-  requests.
+  `notificationclick`, focuses or opens `/`. The same file serves the offline
+  page ([pwa.md](pwa.md)); it stores no reminder or task text.
 
 ## In-app popup
 

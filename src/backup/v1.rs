@@ -92,6 +92,10 @@ pub struct Task {
     pub tags: Vec<String>,
     /// The repeat rule, `null` for none.
     pub recurrence: Option<Recurrence>,
+    /// Id of the parent task when this task is a subtask (TK009); optional, left
+    /// out of the file for a task without a parent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
 
 /// A repeat rule with its stored state.
@@ -170,8 +174,22 @@ pub struct Event {
     /// Ids of the recurring tasks the event pauses.
     #[serde(deserialize_with = "list")]
     pub pauses: Vec<String>,
+    /// The phases of tasks in the event other than `before` (EV001 phases);
+    /// optional, left out of the file when empty (a task not listed is `before`).
+    #[serde(deserialize_with = "list", skip_serializing_if = "Vec::is_empty")]
+    pub phases: Vec<EventPhase>,
     /// Creation instant.
     pub created_at: Option<String>,
+}
+
+/// The phase of one task in an event (EV001 phases).
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EventPhase {
+    /// Id of the task (a task of the file).
+    pub task: Option<String>,
+    /// `before`, `start_day`, `during` or `after`.
+    pub phase: Option<String>,
 }
 
 /// A task template (TK008).
@@ -244,6 +262,11 @@ pub struct EventTemplate {
 pub struct TemplateTask {
     /// The text with its `#tag` words.
     pub text: Option<String>,
-    /// Days before the event's start for the due date, `null` for none.
+    /// The line's number of days for its phase (days before the start, 0 on the
+    /// start day, days after the start, days after the end), `null` for none.
     pub days_before: Option<i64>,
+    /// The phase of the created task (EV001 phases); optional, missing means
+    /// `before`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
 }

@@ -4,7 +4,7 @@
 
 use axum::{
     extract::{Request, State},
-    http::{Method, header},
+    http::{Method, StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Redirect, Response},
 };
@@ -17,12 +17,17 @@ pub use super::session::Authenticated;
 /// Resolves the session and inserts `Option<Authenticated>` into the request
 /// extensions. Redirects page `GET`s by setup and login state (see
 /// [`page_redirect`]) and re-sends the cookie when the expiry slid. Static files
-/// under `/pkg/` skip all of it.
+/// under `/pkg/` skip all of it. A path with dot segments is 404 at once: the
+/// page renderer resolves them, so `/icons/../settings` would pass the rules below
+/// as one path and be rendered as another (APP008-A4). Browsers never send them.
 pub async fn session_layer(
     State(state): State<AuthState>,
     mut req: Request,
     next: Next,
 ) -> Response {
+    if has_dot_segments(req.uri().path()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     if req.uri().path().starts_with("/pkg/") {
         return next.run(req).await;
     }
@@ -47,6 +52,14 @@ pub async fn session_layer(
     }
     refresh_cookie(&mut response, token.as_deref(), auth.as_ref());
     response
+}
+
+/// True when a segment of `path` is `.` or `..`, also percent-encoded.
+fn has_dot_segments(path: &str) -> bool {
+    path.to_ascii_lowercase()
+        .replace("%2e", ".")
+        .split('/')
+        .any(|segment| matches!(segment, "." | ".."))
 }
 
 /// Marks a response as owner-only: no shared cache or proxy may store it and the
@@ -100,7 +113,8 @@ async fn is_set_up(state: &AuthState) -> bool {
 
 /// Where a page `GET` must be redirected, if anywhere (the route table in
 /// `design/login-screen.md`). Before setup every page goes to `/setup`, except
-/// `/setup` itself, `/healthz`, `/sw.js`, `/pkg/` and `/api/`. After setup `/setup` and
+/// `/setup` itself, `/healthz`, the static files of the installed app (`/sw.js`, the
+/// manifest, the offline page, `/icons/`; APP008), `/pkg/` and `/api/`. After setup `/setup` and
 /// `/login` lead away when they are not needed, `/`, `/settings`, `/templates` and `/password` need a login,
 /// and `/password` leads on to `/settings` (AU007, APP003).
 pub fn page_redirect(
@@ -113,7 +127,15 @@ pub fn page_redirect(
         return None;
     }
     if !set_up {
-        let exempt = matches!(path, "/setup" | "/healthz" | "/sw.js")
+        let exempt = matches!(
+            path,
+            "/setup"
+                | "/healthz"
+                | "/sw.js"
+                | "/manifest.webmanifest"
+                | "/offline.html"
+                | "/offline.css"
+        ) || path.starts_with("/icons/")
             || path.starts_with("/pkg/")
             || path.starts_with("/api/");
         return (!exempt).then_some("/setup");

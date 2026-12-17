@@ -44,6 +44,19 @@ impl Theme {
         }
     }
 
+    /// The colours of the title bar around the installed app (`theme-color`,
+    /// APP008) when the system is light and when it is dark: the page background
+    /// (`--bg` in `style/main.css`) of the theme shown then.
+    pub fn bar_colours(self) -> (&'static str, &'static str) {
+        const LIGHT: &str = "#f5f5f7";
+        const DARK: &str = "#131316";
+        match self {
+            Self::System => (LIGHT, DARK),
+            Self::Light => (LIGHT, LIGHT),
+            Self::Dark => (DARK, DARK),
+        }
+    }
+
     /// Maps text to a theme: exactly `system`, `light` or `dark`; anything else
     /// (empty, other case, hostile or very long text) is [`Theme::System`].
     pub fn parse(raw: &str) -> Self {

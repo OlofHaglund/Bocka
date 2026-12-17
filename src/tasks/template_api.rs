@@ -4,8 +4,8 @@
 //! `create_task_from_template` is a form action like `create_task`: it redirects
 //! back to the view, with `&notice=from_template` on success or `&error=<code>`
 //! on failure. The others are dialog functions: they return the saved values or an
-//! error that carries only an error code (see [`super::api`]). `list_templates` is
-//! read-only; every other function runs the `Origin` guard and checks the session
+//! error that carries only an error code (see [`super::api`]). `list_templates` and
+//! `list_task_choices` are read-only; every other function runs the `Origin` guard and checks the session
 //! before it reads or writes anything. Using an event template is part of
 //! `create_event` ([`super::event_api`]).
 
@@ -44,8 +44,12 @@ pub struct TaskTemplate {
 pub struct TemplateTask {
     /// The text with its `#tag` words; render as text only.
     pub text: String,
-    /// Days before the event's start for the due date; `None`: no due date.
+    /// The line's number of days for its phase (days before the start, 0 on the
+    /// start day, days after the start, days after the end); `None`: no due date.
     pub days_before: Option<i32>,
+    /// The phase of the created task in the event: `before`, `start_day`,
+    /// `during` or `after` (EV001 phases).
+    pub phase: String,
 }
 
 /// An event template as sent to the browser.
@@ -74,6 +78,28 @@ pub struct TemplateList {
     pub tasks: Vec<TaskTemplate>,
     /// Event templates, by name ignoring case.
     pub events: Vec<EventTemplate>,
+}
+
+/// An active task offered by the "Choose tasks" dialog of the event template
+/// dialog, with the text a task line gets from it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskChoice {
+    /// The task's handle (`public_id`, a UUID), only to tell the choices apart.
+    pub id: String,
+    /// The title with ` #tag` for each of the task's tags; render as text only.
+    pub text: String,
+}
+
+/// Returns the active tasks (subtasks included), newest first, that can be copied
+/// into the task lines of an event template. Read-only, so no `Origin` check;
+/// without a session this is status 401 and nothing is read.
+#[server]
+pub async fn list_task_choices() -> Result<Vec<TaskChoice>, ServerFnError> {
+    use crate::tasks::{http, template_store};
+    let caller = http::read_caller().await?;
+    template_store::task_choices(&caller.state.pool)
+        .await
+        .map_err(http::reject)
 }
 
 /// Returns all templates. Read-only, so no `Origin` check; without a session this
@@ -163,8 +189,10 @@ pub async fn save_task_template(
 /// with that handle, all fields replaced (`template_gone` when unknown).
 /// `length_days` is the length in days, `tags` 1 to 10 tag handles and `pauses` up
 /// to 50 recurring task handles (separated by spaces). `tasks` holds the task
-/// lines, separated by a line feed; each line is the days before the start
-/// (empty: no due date), a tab, and the text with `#tag` words. Returns the saved
+/// lines, separated by a line feed; each line is an optional phase word
+/// (`before`, `start_day`, `during`, `after`; missing means `before`) and a tab,
+/// then the line's days for that phase (empty: no due date), a tab, and the text
+/// with `#tag` words (design/templates.md). Returns the saved
 /// template. Runs the `Origin` guard first.
 #[server]
 pub async fn save_event_template(

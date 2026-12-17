@@ -4,8 +4,10 @@
 
 As a user I often have reoccuring events. I would like to be able to create a template that I can use to create new events.
 
+Update: I would also like to select tasks I already have when I add tasks to an event template.
+
 ### Decisions
-Design in [templates.md](../design/templates.md). Owner decisions: a template holds the event (length, tags, paused tasks) and a list of tasks that are created with due dates relative to the event's start; using it asks for the start date; templates are made with "Save as template" from an event and created, edited and deleted on the Templates page (TK008).
+Design in [templates.md](../design/templates.md). Owner decisions: a template holds the event (length, tags, paused tasks) and a list of tasks that are created with due dates relative to the event's start; using it asks for the start date; templates are made with "Save as template" from an event and created, edited and deleted on the Templates page (TK008); "select tasks" picks from the existing active tasks and copies their title and tags into new task lines.
 
 ## Abuse Cases
 
@@ -46,6 +48,13 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Abuse path:** 1) A paused task in the template was deleted or lost its rule. 2) The template is used months later.
 - **Impact:** M. **Likelihood:** L.
 
+### EV002-A6 Reading tasks through the task chooser
+- **Actor:** Anonymous client; hostile stored task text.
+- **Target asset:** Task titles and tags; page integrity.
+- **Goal:** Read all active tasks without logging in, or run script when the chooser lists a hostile title.
+- **Abuse path:** 1) Call `list_task_choices` without a session. 2) Create a task with HTML in its title and open the chooser.
+- **Impact:** M. **Likelihood:** L.
+
 ## Mitigations
 
 | Abuse case | Preventive | Detective |
@@ -55,6 +64,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A3 | The event, view, tag, task and offset rule functions at save, at use and in the restore checker; database `CHECK`s; text nodes only. | Tests for each hostile value at save, use and restore. |
 | A4 | UUID handles looked up by `public_id`; malformed and unknown give the same code; tags and pauses sent with the dialog are checked as in EV001 (`tag_gone`, `task_gone`). | Tests with malformed, unknown and cross-type handles. |
 | A5 | Pauses are references with `ON DELETE CASCADE`; tasks without an active rule are left out when the dialog is filled; the dialog shows the checklist so the owner sees what will be paused before Create. | Tests: deleted and rule-less tasks are not in the filled checklist; the event's pauses equal what was sent. |
+| A6 | `list_task_choices` requires a session and only reads; texts are shown as text nodes only; a copied line passes the same rules as a typed one at save. | Tests: no session gives 401 and no data; a copied text is stored through the normal rules. |
 
 ### Validation checks (tests)
 - Save: valid template round-trips through `list_templates`; each rule gives its code and writes nothing (name empty, 51 characters, Cc/Cf, duplicate name in another case, length 0 and 367, no tag and 11 tags, unknown tag, 51 pauses, non-recurring task, 51 task lines, a line with a bad text, days −1 and 366).
@@ -65,6 +75,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - Deleting a task removes it from the template's pauses; deleting a tag used by a template is prevented from the orphan cleanup.
 - Handles: malformed, unknown, task, view and event handles all give `template_gone` for use, edit and delete.
 - Limits: the 21st event template is `template_limit`; the rate is shared with task templates.
+- Choose tasks: `list_task_choices` returns the active tasks newest first (subtasks included, completed ones not) with the title and ` #tag` per tag, only `id` and `text`; it writes nothing; 401 with no data without a session; a returned text saved as a line is accepted unchanged.
 - CSRF and session for every writing function.
 - Rendering: the create-event dialog has the Template select; the event's context menu and the event view header have "Save as template"; hostile names are escaped.
 - Backup: event templates with tags, pauses and lines are exported and restored with their ids; a backup without `event_templates` restores with none; a template naming an unknown tag or task in a backup is refused.

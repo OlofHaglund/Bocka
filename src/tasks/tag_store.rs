@@ -14,7 +14,7 @@ use super::{
     api::TagView,
     error::TaskError,
     service::{find_task, lock_instance},
-    tags::{TAG_MAX, TAGS_PER_TASK, TagError, is_tag_char, name_key, validate_tag_name},
+    tags::{TAGS_PER_TASK, TagError, ancestor_names, is_tag_prefix, name_key, validate_tag_name},
     validation::parse_handle,
 };
 
@@ -59,10 +59,73 @@ async fn resolve_handles(
     Ok(ids)
 }
 
-/// Creates the tags `names` (none of them exists yet) and returns
-/// their ids. Checks the limit and the creation rate for all of them
-/// first. The insert tolerates a concurrent duplicate (`ON CONFLICT DO NOTHING`
-/// and a second select), though the instance lock already serialises writers.
+/// The number of tags that creating `names` would add: the names and their
+/// ancestors (TA003) whose keys do not exist yet, each key counted once.
+pub(crate) async fn count_new(conn: &mut PgConnection, names: &[&str]) -> Result<i64, TaskError> {
+    let mut keys: Vec<String> = Vec::new();
+    for name in names {
+        for part in ancestor_names(name).into_iter().chain([*name]) {
+            let key = name_key(part);
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    let existing: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM tags WHERE name_key = ANY($1::text[])")
+            .bind(&keys)
+            .fetch_one(&mut *conn)
+            .await?;
+    Ok(keys.len() as i64 - existing)
+}
+
+/// The id of the parent of the tag `name`, creating each missing ancestor first
+/// (TA003): `a/b/c` resolves or creates `a`, then `a/b`, found by `name_key` (so
+/// an existing `A` is reused and keeps its display name). `None` for a main tag.
+/// Checks no limit: the caller counts the new tags first ([`count_new`]). Runs in
+/// the caller's locked transaction. `now` is the creation time of new ancestors
+/// (`None`: the database clock).
+pub(crate) async fn ensure_parent(
+    conn: &mut PgConnection,
+    name: &str,
+    now: Option<i64>,
+) -> Result<Option<i64>, TaskError> {
+    let mut parent: Option<i64> = None;
+    for ancestor in ancestor_names(name) {
+        let key = name_key(ancestor);
+        let found: Option<i64> = sqlx::query_scalar("SELECT id FROM tags WHERE name_key = $1")
+            .bind(&key)
+            .fetch_optional(&mut *conn)
+            .await?;
+        let id = match found {
+            Some(id) => id,
+            None => {
+                sqlx::query_scalar(
+                    "INSERT INTO tags (name, name_key, parent_id, created_at)
+                     VALUES ($1, $2, $3,
+                             COALESCE(to_timestamp($4::bigint::float8), clock_timestamp()))
+                     RETURNING id",
+                )
+                .bind(ancestor)
+                .bind(&key)
+                .bind(parent)
+                .bind(now)
+                .fetch_one(&mut *conn)
+                .await?
+            }
+        };
+        parent = Some(id);
+    }
+    Ok(parent)
+}
+
+/// Creates the tags `names` (none of them exists yet) with their missing
+/// ancestors (TA003), and returns the ids of `names` in order. Checks the limit
+/// and the creation rate for all new tags, ancestors included, first. Names are
+/// created main tags first, so a name that is also an ancestor of another keeps
+/// its own spelling. The insert tolerates a concurrent duplicate (`ON CONFLICT DO
+/// NOTHING` and a second select), though the instance lock already serialises
+/// writers.
 async fn create_tags(
     conn: &mut PgConnection,
     names: &[String],
@@ -78,7 +141,8 @@ async fn create_tags(
     .bind(now)
     .fetch_one(&mut *conn)
     .await?;
-    let new = names.len() as i64;
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let new = count_new(conn, &refs).await?;
     if total + new > MAX_TAGS {
         leptos::logging::warn!("tag limit reached");
         return Err(TagError::Limit.into());
@@ -87,21 +151,26 @@ async fn create_tags(
         leptos::logging::warn!("tag rate limit hit");
         return Err(TagError::Rate.into());
     }
-    let mut ids = Vec::with_capacity(names.len());
-    for name in names {
+    let mut order: Vec<usize> = (0..names.len()).collect();
+    order.sort_by_key(|&i| ancestor_names(&names[i]).len());
+    let mut ids = vec![0; names.len()];
+    for i in order {
+        let name = &names[i];
         let key = name_key(name);
+        let parent = ensure_parent(conn, name, now).await?;
         let inserted: Option<i64> = sqlx::query_scalar(
-            "INSERT INTO tags (name, name_key, created_at)
-             VALUES ($1, $2, COALESCE(to_timestamp($3::bigint::float8), clock_timestamp()))
+            "INSERT INTO tags (name, name_key, parent_id, created_at)
+             VALUES ($1, $2, $3, COALESCE(to_timestamp($4::bigint::float8), clock_timestamp()))
              ON CONFLICT (name_key) DO NOTHING
              RETURNING id",
         )
         .bind(name)
         .bind(&key)
+        .bind(parent)
         .bind(now)
         .fetch_optional(&mut *conn)
         .await?;
-        let id = match inserted {
+        ids[i] = match inserted {
             Some(id) => id,
             None => {
                 sqlx::query_scalar("SELECT id FROM tags WHERE name_key = $1")
@@ -110,7 +179,6 @@ async fn create_tags(
                     .await?
             }
         };
-        ids.push(id);
     }
     Ok(ids)
 }
@@ -225,34 +293,78 @@ pub(super) async fn tags_of_tasks(
     Ok(map)
 }
 
-/// All tags (at most 100), sorted by lowercase name: the pane's
-/// Tags list.
-pub(super) async fn all_tags(conn: &mut PgConnection) -> Result<Vec<TagView>, TaskError> {
-    let rows: Vec<TagRow> =
-        sqlx::query_as("SELECT public_id::text, name FROM tags ORDER BY name_key, id LIMIT 100")
-            .fetch_all(&mut *conn)
-            .await?;
+/// The main tags (no parent, TA003; at most 100), sorted by lowercase name: the
+/// pane's Tags list. Sub tags are reached from their main tag's view.
+pub(super) async fn main_tags(conn: &mut PgConnection) -> Result<Vec<TagView>, TaskError> {
+    let rows: Vec<TagRow> = sqlx::query_as(
+        "SELECT public_id::text, name FROM tags WHERE parent_id IS NULL
+          ORDER BY name_key, id LIMIT 100",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
     Ok(rows.into_iter().map(tag_view).collect())
 }
 
+/// The sub tags of the tag `tag_id` at every level (TA003), sorted by
+/// lowercase name: the "Sub tags" line of a tag view. Matched by the key prefix
+/// `name_key || '/'` with `starts_with` (never `LIKE`).
+pub(super) async fn descendants(
+    conn: &mut PgConnection,
+    tag_id: i64,
+) -> Result<Vec<TagView>, TaskError> {
+    let rows: Vec<TagRow> = sqlx::query_as(
+        "SELECT s.public_id::text, s.name
+           FROM tags g JOIN tags s ON starts_with(s.name_key, g.name_key || '/')
+          WHERE g.id = $1
+          ORDER BY s.name_key, s.id LIMIT 100",
+    )
+    .bind(tag_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(rows.into_iter().map(tag_view).collect())
+}
+
+/// The parent of the tag `tag_id` (TA003), `None` for a main tag.
+pub(super) async fn parent(
+    conn: &mut PgConnection,
+    tag_id: i64,
+) -> Result<Option<TagView>, TaskError> {
+    let row: Option<TagRow> = sqlx::query_as(
+        "SELECT p.public_id::text, p.name
+           FROM tags g JOIN tags p ON p.id = g.parent_id
+          WHERE g.id = $1",
+    )
+    .bind(tag_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.map(tag_view))
+}
+
 /// Deletes the tag when no task, custom view, event or event template uses it any
-/// more, so unused tags do not count toward the 100. Runs in the caller's
-/// transaction.
+/// more and it has no sub tag (TA003), so unused tags do not count toward the
+/// 100. When a sub tag is deleted, its parent is checked the same way, up to the
+/// main tag. Runs in the caller's transaction.
 pub(super) async fn delete_if_unused(
     conn: &mut PgConnection,
     tag_id: i64,
 ) -> Result<(), TaskError> {
-    sqlx::query(
-        "DELETE FROM tags g
-          WHERE g.id = $1
-            AND NOT EXISTS (SELECT 1 FROM task_tags tt WHERE tt.tag_id = g.id)
-            AND NOT EXISTS (SELECT 1 FROM view_tags vt WHERE vt.tag_id = g.id)
-            AND NOT EXISTS (SELECT 1 FROM event_tags et WHERE et.tag_id = g.id)
-            AND NOT EXISTS (SELECT 1 FROM event_template_tags tt WHERE tt.tag_id = g.id)",
-    )
-    .bind(tag_id)
-    .execute(&mut *conn)
-    .await?;
+    let mut next = Some(tag_id);
+    while let Some(id) = next {
+        let deleted: Option<Option<i64>> = sqlx::query_scalar(
+            "DELETE FROM tags g
+              WHERE g.id = $1
+                AND NOT EXISTS (SELECT 1 FROM task_tags tt WHERE tt.tag_id = g.id)
+                AND NOT EXISTS (SELECT 1 FROM view_tags vt WHERE vt.tag_id = g.id)
+                AND NOT EXISTS (SELECT 1 FROM event_tags et WHERE et.tag_id = g.id)
+                AND NOT EXISTS (SELECT 1 FROM event_template_tags tt WHERE tt.tag_id = g.id)
+                AND NOT EXISTS (SELECT 1 FROM tags s WHERE s.parent_id = g.id)
+          RETURNING g.parent_id",
+        )
+        .bind(id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        next = deleted.flatten();
+    }
     Ok(())
 }
 
@@ -301,14 +413,14 @@ pub async fn remove_task_tag(
     Ok(tags)
 }
 
-/// Autocomplete: at most [`SEARCH_LIMIT`] tags whose lowercase key
-/// starts with the lowercased `prefix`, ordered by key. The match is
-/// `starts_with(name_key, $1)`, never `LIKE`, because `_` is a legal name
-/// character. A prefix of more than 30 characters, or with a character that
-/// cannot be in a tag name, returns an empty list without a query. An empty
-/// prefix returns the first tags. The prefix is not logged.
+/// Autocomplete: at most [`SEARCH_LIMIT`] tags, sub tags included (TA003), whose
+/// lowercase key starts with the lowercased `prefix`, ordered by key. The match
+/// is `starts_with(name_key, $1)`, never `LIKE`, because `_` is a legal name
+/// character. A prefix of more than 60 characters, or with a character that
+/// cannot be in a tag name (other than `/`), returns an empty list without a
+/// query. An empty prefix returns the first tags. The prefix is not logged.
 pub async fn search_tags(pool: &PgPool, prefix: &str) -> Result<Vec<TagView>, TaskError> {
-    if prefix.chars().take(TAG_MAX + 1).count() > TAG_MAX || !prefix.chars().all(is_tag_char) {
+    if !is_tag_prefix(prefix) {
         return Ok(Vec::new());
     }
     let rows: Vec<TagRow> = sqlx::query_as(

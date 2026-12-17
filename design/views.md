@@ -18,7 +18,7 @@ Dates below are days in the time zone of the `tz` cookie. Order inside every vie
 | Today | `today` | due date is today or earlier (overdue) and start date is today or earlier or not set |
 | Tomorrow | `tomorrow` | due date is tomorrow and start date is tomorrow or earlier or not set |
 | All | `all` | every active task, also with a future start date and also with no dates |
-| Tag | `tag:<uuid>` | every active task that has this tag (all dates, no start-date rule) |
+| Tag | `tag:<uuid>` | every active task that has this tag or one of its sub tags (all dates, no start-date rule; TA003, tags.md) |
 | Custom | `custom:<uuid>` | every active task that matches the view's conditions (below) |
 
 A task with no due date is shown only in All, in tag views, and in custom views whose conditions it meets.
