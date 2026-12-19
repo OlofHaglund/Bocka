@@ -454,10 +454,18 @@ pub(super) fn contrast(a: &str, b: &str) -> f64 {
 }
 
 /// APP007-A2: text colours have a contrast of at least 4.5:1 on the surfaces they
-/// sit on, in both sets.
+/// sit on, in both sets. The hover rules of the left pane use the token tested here.
 #[test]
 fn text_tokens_have_enough_contrast_in_both_sets() {
     let css = css();
+    for selector in [".pane-list a:hover", ".left-pane .settings-icon:hover"] {
+        let rule = css.split(&format!("\n{selector} {{")).nth(1);
+        let rule = rule.and_then(|rest| rest.split('}').next());
+        assert!(
+            rule.is_some_and(|r| r.contains("background: var(--pane-hover);")),
+            "{selector}: {rule:?}"
+        );
+    }
     for (set, selector) in [("light", ":root {"), ("dark", ":root[data-theme=\"dark\"]")] {
         let t = tokens_of(&css, selector);
         let get = |name: &str| {
@@ -474,6 +482,9 @@ fn text_tokens_have_enough_contrast_in_both_sets() {
             ("--muted", "--surface"),
             ("--primary", "--bg"),
             ("--primary", "--surface"),
+            ("--text", "--pane-hover"),
+            ("--muted", "--pane-hover"),
+            ("--primary", "--pane-hover"),
             ("--on-primary", "--primary"),
             ("--on-primary", "--primary-hover"),
             ("--error", "--error-bg"),

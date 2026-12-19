@@ -8,6 +8,7 @@
   --bg: #f5f5f7;
   --surface: #ffffff;
   --border: #d0d0d7;
+  --pane-hover: #dcdce2;
   --text: #1d1d1f;
   --muted: #5f5f6a;
   --primary: #2457c5;
@@ -26,6 +27,7 @@
     --bg: #131316;
     --surface: #1d1d22;
     --border: #34343d;
+    --pane-hover: #34343d;
     --text: #ececf1;
     --muted: #a9a9b8;
     --primary: #8cb0ff;
@@ -44,6 +46,7 @@
   --bg: #131316;
   --surface: #1d1d22;
   --border: #34343d;
+  --pane-hover: #34343d;
   --text: #ececf1;
   --muted: #a9a9b8;
   --primary: #8cb0ff;
@@ -173,7 +176,7 @@ button.secondary:hover { color: var(--on-primary); background: var(--primary-hov
   text-decoration: none;
   border-radius: 4px;
 }
-.pane-list a:hover { background: var(--border); }
+.pane-list a:hover { background: var(--pane-hover); }
 .pane-list a[aria-current="page"] { font-weight: 600; background: var(--surface); border: 1px solid var(--border); }
 .left-pane {
   display: flex;
@@ -191,7 +194,7 @@ button.secondary:hover { color: var(--on-primary); background: var(--primary-hov
   color: var(--muted);
   border-radius: 4px;
 }
-.left-pane .settings-icon:hover { color: var(--primary); background: var(--border); }
+.left-pane .settings-icon:hover { color: var(--primary); background: var(--pane-hover); }
 .left-pane .settings-icon[aria-current="page"] { color: var(--primary); background: var(--surface); border: 1px solid var(--border); padding: calc(0.5rem - 1px); }
 button.secondary:disabled { color: var(--muted); border-color: var(--border); }
 button.secondary:disabled:hover { color: var(--muted); background: transparent; }
