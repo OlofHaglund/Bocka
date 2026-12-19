@@ -9,6 +9,7 @@ use sqlx::{PgConnection, PgPool};
 use super::{
     api::TagView,
     error::TaskError,
+    event_pause,
     service::lock_instance,
     tag_api::{TagUsage, TagUser, TagUserKind},
     tag_store::{delete_if_unused, descendants, resolve_handles},
@@ -285,6 +286,13 @@ pub async fn delete_tag(
             .map(|user| user.id.as_str())
             .collect()
     };
+    let paused: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT p.task_id FROM event_pauses p JOIN events e ON e.id = p.event_id
+          WHERE e.public_id = ANY($1::uuid[])",
+    )
+    .bind(handles(TagUserKind::Event))
+    .fetch_all(&mut *tx)
+    .await?;
     for (statement, kind) in [
         (
             "DELETE FROM views WHERE public_id = ANY($1::uuid[])",
@@ -304,6 +312,8 @@ pub async fn delete_tag(
             .execute(&mut *tx)
             .await?;
     }
+    // Tasks that a deleted event had moved go back, as in `delete_event`.
+    event_pause::settle(&mut tx, &paused, None, None).await?;
     for statement in [
         "DELETE FROM task_tags WHERE tag_id = ANY($1::bigint[])",
         "DELETE FROM view_tags WHERE tag_id = ANY($1::bigint[])",

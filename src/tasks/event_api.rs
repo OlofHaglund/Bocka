@@ -6,7 +6,7 @@
 
 use leptos::prelude::*;
 
-use super::api::{EventLink, RecurringTask, TaskDetail};
+use super::api::{EventDetail, EventLink, RecurringTask, TaskDetail};
 
 /// Creates an event for the signed-in user. All parameters are text so that
 /// parsing and every error code stay under the server's control: `start_date` and
@@ -35,6 +35,46 @@ pub async fn create_event(
         pauses: &pauses,
     };
     event_store::create_event_from(&caller.state.pool, &form, template.as_deref(), None)
+        .await
+        .map_err(http::reject)
+}
+
+/// The event `event` (a handle) with its tags and paused tasks, for the edit dialog.
+/// Anything that is not an event is `view_gone`. Read-only; needs a session.
+#[server]
+pub async fn get_event(event: String) -> Result<EventDetail, ServerFnError> {
+    use crate::tasks::{event_store, http};
+    let caller = http::read_caller().await?;
+    event_store::get_event(&caller.state.pool, &event)
+        .await
+        .map_err(http::reject)
+}
+
+/// Replaces the name, period, tags and paused tasks of the event `event` (a handle).
+/// The other parameters, rules and error codes are those of [`create_event`], without
+/// its limits on the number of events. Paused tasks move out of the new period, and
+/// tasks the event moved before go back when it no longer pauses them. Anything that is
+/// not an event is `view_gone`; on any error nothing is written. Runs the `Origin`
+/// guard first. Returns the event as saved.
+#[server]
+pub async fn update_event(
+    event: String,
+    name: String,
+    start_date: String,
+    end_date: String,
+    tags: String,
+    pauses: String,
+) -> Result<EventLink, ServerFnError> {
+    use crate::tasks::{event_store, events::EventForm, http};
+    let caller = http::begin_api().await?;
+    let form = EventForm {
+        name: &name,
+        start: &start_date,
+        end: &end_date,
+        tags: &tags,
+        pauses: &pauses,
+    };
+    event_store::update_event(&caller.state.pool, &event, &form, None)
         .await
         .map_err(http::reject)
 }

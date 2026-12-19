@@ -46,11 +46,11 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A1 | Origin guard and session; POST only. | Origin rejections logged. |
 | A2 | `delete_view` deletes only from `views` by handle, `delete_event` only from `events`; default views are not stored and have no handle; anything else is `view_gone`. | Tests with every wrong kind of handle. |
 | A3 | Names only as text nodes in the menu and the dialog (conventions). | Test with a hostile name. |
-| A4 | Deleting an event changes no task; it only stops future skipping. | Test that task dates are unchanged. |
+| A4 | Only tasks that the event itself moved go back, to the date they would have had; a date the owner changed stays ([events.md](../design/events.md) "Pausing"). | The number of moved tasks is logged; tests for moved, changed and other tasks. |
 
 ### Validation checks (tests)
 - Deleting a custom view or an event removes it and its tag links (and pauses); its URL then shows Today; it is gone from the pane; the views limit has room again.
-- Tasks, including tasks paused by a deleted event, keep their dates; a later check no longer skips the event's period.
+- Tasks keep their dates, except those the deleted event had moved, which go back (EV003); a later check no longer skips the event's period.
 - `today`, `tomorrow`, `all`, tag, task and unknown handles give `view_gone` and delete nothing; a view handle given to `delete_event` and an event handle to `delete_view` too.
 - Foreign, `null` or missing `Origin`, or no session: nothing deleted.
 - The pane has the context-menu hooks only on custom views and events; a hostile view name is escaped in the markup.

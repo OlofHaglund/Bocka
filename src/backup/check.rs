@@ -62,6 +62,8 @@ pub struct CheckedRule {
     pub prev_due: Option<CalDate>,
     /// Start date before the latest check.
     pub prev_start: Option<CalDate>,
+    /// The due date without pauses and the one a pause moved the task to.
+    pub moved: Option<(CalDate, CalDate)>,
     /// The last day of the rule; `None` repeats forever.
     pub until: Option<CalDate>,
 }
@@ -508,7 +510,16 @@ fn check_recurrence(
     if !active && !completed {
         return Err(values());
     }
+    let moved = match (
+        date(rule.unpaused_due_date.as_deref())?,
+        date(rule.moved_due_date.as_deref())?,
+    ) {
+        (Some(unpaused), Some(moved)) => Some((unpaused, moved)),
+        (None, None) => None,
+        _ => return Err(values()),
+    };
     Ok(CheckedRule {
+        moved,
         rule: parsed,
         anchor,
         active,

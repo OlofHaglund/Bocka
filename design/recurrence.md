@@ -105,7 +105,7 @@ the ranges and the per-kind parameter rules.
 
 `task_recurrence(task_id bigint primary key references tasks(id) on delete
 cascade, kind text not null, n int, unit text, weekday text, month int, day
-int, anchor date not null, prev_due_date date, prev_start_date date, until date)` with
+int, anchor date not null, prev_due_date date, prev_start_date date, until date, unpaused_due_date date, moved_due_date date)` with
 `CHECK`s per kind, and `tasks.last_completed_at timestamptz` (null for
 non-recurring tasks). Occurrence arithmetic is pure Rust (`chrono`) in a
 module shared with the browser (`tasks/recurrence.rs`), so the dialog can

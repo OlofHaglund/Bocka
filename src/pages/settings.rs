@@ -16,7 +16,7 @@ use super::{
     UsernameField, browser, clear_on_answer,
     context_menu::{ContextMenu, MenuState, MenuTarget},
     deleting::{ConfirmDeleteView, Deleting},
-    event_dialog::EventDialog,
+    event_dialog::{EventDialog, EventDialogState},
     left_pane::{LeftPane, MenuButton, PANE_ID},
     notifications::NotificationsSection,
     pinning::{PinError, Pinning},
@@ -242,7 +242,7 @@ pub fn SettingsPage() -> impl IntoView {
     let saving = TemplateSaving::new();
     let view_dialog = ViewDialogState::new(refresh);
     let tag_dialog = TagDialogState::new(refresh);
-    let event_dialog_open = RwSignal::new(false);
+    let event_dialog = EventDialogState::new(refresh);
     let menu_open = RwSignal::new(false);
     let js = browser::hydrated();
     // Today's date for the dialogs, copied from the pane's list in an effect, so
@@ -260,7 +260,7 @@ pub fn SettingsPage() -> impl IntoView {
                     <LeftPane current=None menu_open=menu_open pinned=list.pinned views=list.views events=list.events
                         tags=list.tags today=list.today
                         on_create_view=Callback::new(move |()| view_dialog.create())
-                        on_create_event=Callback::new(move |()| event_dialog_open.set(true))
+                        on_create_event=Callback::new(move |()| event_dialog.create())
                         on_menu=Callback::new(move |request| menu.open(request))/>
                 })}
             </Transition>
@@ -278,10 +278,11 @@ pub fn SettingsPage() -> impl IntoView {
             </div>
         </div>
         <ViewDialog state=view_dialog today=today/>
-        <EventDialog open=event_dialog_open today=today/>
+        <EventDialog state=event_dialog today=today/>
         <ContextMenu state=menu on_delete=Callback::new(move |target| deleting.request(target))
             on_pin=Callback::new(move |target| pinning.toggle(target))
             on_edit_view=Callback::new(move |view| view_dialog.edit(view))
+            on_edit_event=Callback::new(move |event| event_dialog.edit(event))
             on_rename_tag=Callback::new(move |tag| tag_dialog.rename(tag))
             on_delete_tag=Callback::new(move |tag| tag_dialog.delete(tag))
             on_template=Callback::new(move |target| {

@@ -79,6 +79,23 @@ pub struct EventLink {
     pub paused: i64,
 }
 
+/// An event with its tags and paused tasks, for the edit dialog (EV003).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventDetail {
+    /// The event's handle.
+    pub id: String,
+    /// The event's name; render as text only.
+    pub name: String,
+    /// First day, `YYYY-MM-DD`.
+    pub start_date: String,
+    /// Last day, `YYYY-MM-DD`.
+    pub end_date: String,
+    /// The event's tags, sorted by name ignoring case.
+    pub tags: Vec<TagView>,
+    /// Handles of the active recurring tasks it pauses.
+    pub pauses: Vec<String>,
+}
+
 /// One entry of "Pinned Views" in the pane (VL004).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PinnedItem {

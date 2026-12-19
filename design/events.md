@@ -2,7 +2,7 @@
 
 An event is a special view (EV001), for example a vacation. It has a name, a
 start date, an end date, tags, and recurring tasks that are paused while it
-lasts. Assumptions and gaps: AS-49, AS-51, GAP-71 in
+lasts. Assumptions and gaps: AS-49, AS-51 in
 [known-gaps.md](../known-gaps.md). Views in general are in [views.md](views.md),
 recurrence in [recurrence.md](recurrence.md).
 
@@ -118,9 +118,32 @@ team (AS-68 in [known-gaps.md](../known-gaps.md)).
   already inside the period is moved to its first occurrence after the end
   (for `after_done`: the day after the end), in the same transaction. Its
   start date keeps its distance. Nothing else is changed.
+- **Moving back** (owner decision, EV003). A task remembers the due date it would
+  have without pauses (`task_recurrence.unpaused_due_date`) and the date it was moved
+  to (`moved_due_date`); written when an event moves it and when a check skips a
+  period. When an event's period or paused tasks change, or the event is deleted, the
+  tasks concerned are placed again:
+  - back on the remembered date, or, when that day has passed, on the first date of
+    the rule from today on (`after_done`: today), so a task never comes back overdue;
+  - still skipping every period that pauses the task now, and never to a later date
+    than it has, unless that date is paused;
+  - only while the task is still due on the date it was moved to. A date the owner
+    changed, a delay, a new rule or a later check wins: the task stays;
+  - a task that was not moved only moves if it is due inside the period of the event
+    that is being saved.
+  Undoing a check gives the old dates back but not the remembered date.
 - A task can be paused by several events; all their periods are skipped.
 - Removing the rule from a task (TK004) keeps the pause rows but they no
   longer have an effect.
+
+## Editing an event
+
+EV003. "Edit" in the context menu of an event opens the create dialog with the heading "Edit Event", the stored values and a Save button; the Template select is hidden. No auto-save.
+
+- `get_event(event)` (read-only) returns the name, dates, tags and the active recurring tasks it pauses. Save is disabled until it has loaded.
+- `update_event(event, …)` takes the fields of `create_event` except the template, with the same rules and error codes but not the limits on creating. The link, pin, creation time and task phases stay. The phase of a task that no longer has one of the event's tags is kept without effect, as when the task loses the tag.
+- Due dates of tasks that are not paused do not change when the event moves; the marker shows the ones that no longer fit. Tasks made from a template are not made again.
+- Tags that nothing uses any more are deleted. Anything that is not an event is `view_gone`.
 
 ## Storage
 

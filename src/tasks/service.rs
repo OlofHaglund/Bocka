@@ -15,11 +15,12 @@ use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use super::{
     custom_views::{ViewError, parse_tag_handles},
     error::TaskError,
-    phase_store,
+    event_pause, phase_store,
     phases::Phase,
     recur_store,
     recurrence::{
-        Pause, RecurFields, Rule, next_due_until, parse_recurrence, parse_until, shifted_start,
+        Pause, RecurFields, Rule, next_due, next_due_until, parse_recurrence, parse_until,
+        shifted_start,
     },
     subtask_store,
     subtasks::check_completion,
@@ -566,6 +567,9 @@ async fn advance_recurring(
             .bind(state.start.as_deref())
             .execute(&mut **tx)
             .await?;
+            // Without the pauses the next date may have been an earlier one.
+            let unpaused = next_due(stored.rule, stored.anchor, current, today, &[]);
+            event_pause::remember(tx, state.id, unpaused.unwrap_or(next), next).await?;
             Ok(Advanced::MovedOn)
         }
         None => {

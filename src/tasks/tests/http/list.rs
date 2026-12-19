@@ -356,6 +356,9 @@ async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
         // VL005 editing a view.
         "get_view",
         "update_view",
+        // EV003 editing an event.
+        "get_event",
+        "update_event",
         // TA004 renaming and deleting a tag.
         "get_tag_usage",
         "rename_tag",
@@ -366,7 +369,7 @@ async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
             .trim_start_matches("/api/")
             .trim_end_matches(|c: char| c.is_ascii_digit());
         assert!(!name.contains("setting"), "unexpected server function {p}");
-        if ["task", "tag", "view", "pin"]
+        if ["task", "tag", "view", "pin", "event"]
             .iter()
             .any(|k| name.contains(k))
         {

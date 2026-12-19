@@ -658,11 +658,10 @@ async fn create_event_dialog_has_its_controls(pool: PgPool) {
     let token = login(&pool).await;
     let page = send(&super::app(&pool), Call::get("/").session(&token)).await;
     let html = markup(&page.body);
-    let start = html
-        .find("<dialog aria-label=\"Create new Event\"")
-        .expect("dialog");
+    let start = html.find("<dialog aria-label=\"Event\"").expect("dialog");
     let dialog = html[start..].split("</dialog>").next().unwrap();
     for needle in [
+        "Create new Event",
         "name=\"event_name\"",
         "name=\"event_start\"",
         "name=\"event_end\"",

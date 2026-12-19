@@ -1073,9 +1073,7 @@ async fn create_event_dialog_has_the_template_select(pool: PgPool) {
     let token = login(&pool).await;
     let r = send(&super::app(&pool), Call::get("/").session(&token)).await;
     let html = markup(&r.body);
-    let start = html
-        .find("<dialog aria-label=\"Create new Event\"")
-        .expect("dialog");
+    let start = html.find("<dialog aria-label=\"Event\"").expect("dialog");
     let dialog = html[start..].split("</dialog>").next().unwrap();
     let select = tag_with(dialog, "id=\"event-template\"").expect("template select");
     assert!(select.starts_with("select"), "{select}");

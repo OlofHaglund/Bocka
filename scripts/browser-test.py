@@ -1250,12 +1250,12 @@ def edit_view(t):
         b.choose("Edit")
         b.wait("the dialog has loaded", "button('Save', dialog()) && !button('Save', dialog()).disabled")
 
-    with t.step("Edit is in the menu of custom views only"):
+    with t.step("Edit is in the menu of custom views and events only"):
         targets = {"view": "paneLink('Before')", "event": "paneEvent('Some event')",
                    "tag": "paneLink('#vone')", "task": "titleOf(active('Task one'))"}
         for kind, target in targets.items():
             b.right_click(f"the {kind}", target)
-            if b.js("!!menuItem('Edit')") != (kind == "view"):
+            if b.js("!!menuItem('Edit')") != (kind in ("view", "event")):
                 raise CheckFailed(f"the menu of a {kind}: {b.js('menuItems().map(text)')}")
             b.press(ESCAPE)
             b.wait("the menu is closed", "!document.querySelector('.context-menu')")
@@ -1299,6 +1299,156 @@ def edit_view(t):
         b.wait_equal("the fields", VIEW_EMPTY, VIEW_FIELDS)
         b.expect("there is no error", "!all('.error-banner', dialog()).some(seen)")
         t.close_dialog()
+
+
+# What the event dialog shows: heading, name, tags, dates, the ticked tasks, whether
+# the Template select is there, and the button.
+EVENT_FIELDS = """dialog() && [
+    text(dialog().querySelector('h2')),
+    document.getElementById('event-name').value,
+    all('.chip', dialog()).map((chip) => text(chip.querySelector('span'))),
+    ...['event_start', 'event_end'].map((name) => dialog().querySelector(`[name=${name}]`).value),
+    all('.event-pauses label', dialog()).filter((el) => el.querySelector('input').checked)
+        .map((el) => text(el.querySelector('span'))),
+    seen(document.getElementById('event-template')),
+    text(dialog().querySelector('[type=submit]')),
+]"""
+EVENT_EMPTY = ["Create new Event", "", [], "", "", [], True, "Create"]
+
+
+def event(t):
+    """Creating and editing an event, and its paused task moving out and back (EV001, EV003)."""
+    b = t.b
+    t.in_new_tag("away", "Not repeating")
+    tag_view = b.js("location.search")
+    due = "text(active('Take out the trash')?.querySelector('.task-due'))"
+
+    def pick(field, date):
+        """Picks a day in the calendar of the open dialog."""
+        b.click(f"the {field} button", f"document.getElementById('{field}_button')")
+        day = "dialog().querySelector(`.calendar-day[aria-label=\"${a}\"]`)"
+        b.wait("the calendar", "dialog().querySelector('.calendar')")
+        if not b.js(day, date.isoformat()):
+            b.click("the next month", "dialog().querySelector('.calendar [aria-label=\"Next month\"]')")
+        b.click(f"the day {date}", day, date.isoformat())
+        b.wait("the calendar is closed", "!dialog().querySelector('.calendar')")
+
+    def tick():
+        b.click("the paused task", "all('.event-pauses label', dialog())"
+                ".find((el) => text(el).startsWith('Take out the trash')).querySelector('input')")
+
+    def open_edit(name):
+        b.right_click(f"the event {name} in the pane", "paneEvent(a)", name)
+        b.choose("Edit")
+        b.wait("the dialog has loaded", "button('Save', dialog()) && !button('Save', dialog()).disabled")
+
+    def save():
+        b.click("Save", "button('Save', dialog())")
+        b.wait("the dialog is closed", "!dialog()")
+
+    def due_is(date, what):
+        """The date in the row now, and after a reload."""
+        for _ in range(2):
+            b.wait_equal(what, date, due)
+            b.reload()
+
+    b.type("the create field", "document.getElementById('title')", "Take out the trash")
+    b.click("the calendar button", "document.getElementById('date-popover-button')")
+    b.click("the due date field", "document.getElementById('due_date_button')")
+    today = datetime.date.fromisoformat(
+        b.wait("today in the calendar", "document.querySelector('.calendar-day.today')?.ariaLabel"))
+    b.click("today", "document.querySelector('.calendar-day.today')")
+    b.wait("the calendar is closed", "!document.querySelector('.calendar')")
+    b.click("Weekly", "all('option', document.getElementById('due_date_repeat_kind')).find((el) => text(el) === 'Weekly')")
+    b.type("the create field", "document.getElementById('title')", ENTER)
+    old = b.wait("the due date of the new row", due)
+    end, week = today + datetime.timedelta(days=2), today + datetime.timedelta(days=7)
+    moved = week.isoformat() if week.year != today.year else week.isoformat()[5:]
+    stored = ["Edit Event", "Trip", ["#away"], today.isoformat(), end.isoformat(),
+              ["Take out the trash"], False, "Save"]
+
+    with t.step("creating an event moves the paused task to its first date after it"):
+        b.click("Create new Event", "button('Create new Event')")
+        b.wait_equal("the fields", EVENT_EMPTY, EVENT_FIELDS)
+        b.type("the name", "document.getElementById('event-name')", "Trip")
+        pick("event_start", today)
+        pick("event_end", end)
+        b.click("the + button", "dialog().querySelector('.tag-add')")
+        b.type("the tag field", "document.getElementById('event-tag-input')", "awa")
+        b.wait_equal("the tags to choose", ["#away"], "options('event-tag-list')")
+        b.press(DOWN)
+        b.press(ENTER)
+        b.wait_equal("the chosen tag", 1, "all('.chip', dialog()).length")
+        tick()
+        b.click("Create", "button('Create', dialog())")
+        b.wait_path("/[?]view=event:[0-9a-f-]{36}")
+        b.go("/" + tag_view)
+        due_is(moved, "the moved due date")
+    with t.step("Edit opens the dialog with everything that is stored and no Template"):
+        open_edit("Trip")
+        b.wait_equal("the fields", stored, EVENT_FIELDS)
+    with t.step("an event that starts later lets the task go back to its old date"):
+        t.replace_text("the name", "event-name", "Short trip")
+        pick("event_start", today + datetime.timedelta(days=1))
+        save()
+        b.wait("the new name is in the pane", "paneEvent('Short trip') && !paneEvent('Trip')")
+        b.expect("the address is the same", "location.search === a", tag_view)
+        due_is(old, "the old due date")
+    stored[1], stored[3] = "Short trip", (today + datetime.timedelta(days=1)).isoformat()
+    with t.step("a wrong date shows the error and keeps the input; nothing is saved"):
+        open_edit("Short trip")
+        pick("event_start", today + datetime.timedelta(days=3))
+        b.click("Save", "button('Save', dialog())")
+        b.wait("the error", "all('.error-banner', dialog()).some((el) => seen(el) && text(el))")
+        wrong = [*stored[:3], (today + datetime.timedelta(days=3)).isoformat(), *stored[4:]]
+        b.wait_equal("the fields", wrong, EVENT_FIELDS)
+        t.close_dialog()
+        open_edit("Short trip")
+        b.wait_equal("the stored fields", stored, EVENT_FIELDS)
+        b.expect("there is no error", "!all('.error-banner', dialog()).some(seen)")
+    with t.step("starting today again it moves the task out, without the pause the task is back"):
+        pick("event_start", today)
+        save()
+        due_is(moved, "the moved due date")
+        open_edit("Short trip")
+        tick()
+        save()
+        due_is(old, "the old due date")
+    stored[3] = today.isoformat()
+    with t.step("Create new Event is empty after an edit, with the Template select"):
+        open_edit("Short trip")
+        b.wait_equal("the fields", [*stored[:5], [], *stored[6:]], EVENT_FIELDS)
+        t.close_dialog()
+        b.click("Create new Event", "button('Create new Event')")
+        b.wait_equal("the fields", EVENT_EMPTY, EVENT_FIELDS)
+        b.expect("there is no error", "!all('.error-banner', dialog()).some(seen)")
+        t.close_dialog()
+    with t.step("a chosen template does not get into an edit, nor the edit into a new event"):
+        b.right_click("the event in the pane", "paneEvent('Short trip')")
+        b.choose("Save as template")
+        b.wait("the banner", "text(document.querySelector('.template-banner')).startsWith('Saved as template')")
+        b.click("Create new Event", "button('Create new Event')")
+        b.click("the template", "all('option', document.getElementById('event-template')).find((el) => text(el) === 'Short trip')")
+        b.wait_equal("the name of the template", "Short trip", "value('event-name')")
+        t.replace_text("the name", "event-name", "Another")
+        t.close_dialog()
+        open_edit("Short trip")
+        tick()
+        b.wait_equal("the fields", stored, EVENT_FIELDS)
+        save()
+        due_is(moved, "the moved due date")
+        b.click("Create new Event", "button('Create new Event')")
+        b.wait_equal("the fields", EVENT_EMPTY, EVENT_FIELDS)
+        # The templates load after the dialog opened; nothing may be filled in then.
+        b.wait("the templates", "all('option', document.getElementById('event-template')).length === 2")
+        b.expect("the fields are still empty", f"JSON.stringify({EVENT_FIELDS}) === JSON.stringify(a)", EVENT_EMPTY)
+        t.close_dialog()
+    with t.step("deleting the event lets its moved task go back"):
+        b.right_click("the event in the pane", "paneEvent('Short trip')")
+        b.choose("Delete")
+        b.click("Delete", "button('Delete', dialog())")
+        b.wait("the event is gone", "!dialog() && !paneEvent('Short trip')")
+        due_is(old, "the old due date")
 
 
 def rename_tag(t):
@@ -1593,7 +1743,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, repeat, edit, tags, menu, views, edit_view, rename_tag, delete_tag, subtasks, mobile, theme, password, logout]
+SCENARIOS = [create, check, repeat, edit, tags, menu, views, edit_view, event, rename_tag, delete_tag, subtasks, mobile, theme, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------

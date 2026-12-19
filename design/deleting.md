@@ -19,7 +19,7 @@ deleted (with a confirmation dialog); the three default views cannot.
 - The menu (`role="menu"`, items `role="menuitem"`) has "Delete" last (for a tag it opens the dialog of [tags.md](tags.md) "Renaming and deleting", with "Rename" before it). Before it,
   an active task has "Delay to tomorrow" and "Delay to…" (TK011,
   [task-model.md](task-model.md)), a task "Make subtask of…" and a subtask
-  "Make independent" (TK010), a custom view "Edit" (VL005), and an event "Save
+  "Make independent" (TK010), a custom view "Edit" (VL005), an event "Edit" (EV003), and an event "Save
   as template" (EV002).
   Focus moves into it; Up/Down, Enter, Escape (closes and returns focus) and
   a click outside work. Only one menu is open at a time.
@@ -65,8 +65,8 @@ deleted (with a confirmation dialog); the three default views cannot.
   handle: `view_gone`.
 - Deleting removes the view (or event) and its tag links (and pauses and
   task phases).
-  Tasks are not changed: tasks already moved past an event stay where they
-  are; future occurrences are no longer skipped. Tags that are now unused
+  Future occurrences are no longer skipped, and tasks the event had moved go
+  back ([events.md](events.md) "Pausing"); other tasks are not changed. Tags that are now unused
   are cleaned up as usual.
 - This frees room under the 20 views-and-events limit.
 - If the deleted view is the one shown, the page goes to Today.

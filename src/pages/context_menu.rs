@@ -3,7 +3,7 @@
 //!
 //! One menu per page, drawn at the pointer (or at the element, for the keyboard)
 //! with the item "Delete" ("Pin" or "Unpin" on a custom view, event or
-//! tag, VL004; "Edit" on a custom view, VL005; "Rename" and "Delete" on a tag, TA004; "Save as template" on an event, EV002; "Make
+//! tag, VL004; "Edit" on a custom view, VL005, and an event, EV003; "Rename" and "Delete" on a tag, TA004; "Save as template" on an event, EV002; "Make
 //! subtask of…" on a task and "Make independent" on a subtask, TK010; "Delay to
 //! tomorrow" and "Delay to…" on an active task, TK011). It opens on `contextmenu` (right-click, and long-press
 //! on touch through a small browser helper) and on the `ContextMenu` key or
@@ -222,7 +222,8 @@ pub fn MenuPopup(
 /// the task's handle. With `on_tomorrow` and `on_delay`, an active task first gets
 /// "Delay to tomorrow" (when it is due before that) and "Delay to…" (TK011). With
 /// `on_pin`, a custom view, event or tag first gets "Pin" or "Unpin" (VL004), and with
-/// `on_edit_view` a custom view then "Edit" (VL005, called with its handle). A tag
+/// `on_edit_view` a custom view then "Edit" (VL005, called with its handle), as an event
+/// does with `on_edit_event` (EV003). A tag
 /// gets "Rename" with `on_rename_tag` and "Delete" with `on_delete_tag` (TA004, called
 /// with its handle), never `on_delete`.
 #[component]
@@ -231,6 +232,7 @@ pub fn ContextMenu(
     on_delete: Callback<MenuTarget>,
     #[prop(optional)] on_pin: Option<Callback<MenuTarget>>,
     #[prop(optional)] on_edit_view: Option<Callback<String>>,
+    #[prop(optional)] on_edit_event: Option<Callback<String>>,
     #[prop(optional)] on_rename_tag: Option<Callback<String>>,
     #[prop(optional)] on_delete_tag: Option<Callback<String>>,
     #[prop(optional)] on_template: Option<Callback<MenuTarget>>,
@@ -304,10 +306,12 @@ pub fn ContextMenu(
                     </li>
                 }
             };
-            let edit_view = on_edit_view.and_then(|callback| match &target {
-                MenuTarget::View { id, .. } => Some(item("Edit", callback, id.clone())),
+            let edit = match &target {
+                MenuTarget::View { id, .. } => on_edit_view.map(|callback| (callback, id)),
+                MenuTarget::Event { id, .. } => on_edit_event.map(|callback| (callback, id)),
                 _ => None,
-            });
+            }
+            .map(|(callback, id)| item("Edit", callback, id.clone()));
             let tag = match &target {
                 MenuTarget::Tag { id, .. } => Some(id.clone()),
                 _ => None,
@@ -336,7 +340,7 @@ pub fn ContextMenu(
             view! {
                 <MenuPopup label="Actions" on_close=Callback::new(move |restore| state.close(restore))>
                     {pin}
-                    {edit_view}
+                    {edit}
                     {rename_tag}
                     {save}
                     {tomorrow}

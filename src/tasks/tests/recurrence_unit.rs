@@ -7,7 +7,8 @@ use std::time::Instant;
 use crate::tasks::{
     recurrence::{
         Pause, RecurError, RecurFields, RecurSpec, RecurText, Rule, Unit, Weekdays, next_due,
-        next_due_until, parse_recurrence, parse_until, shifted_start, weekday_of,
+        next_due_until, parse_recurrence, parse_until, settled_due, shifted_start, skip_pauses,
+        weekday_of,
     },
     validation::{CalDate, DATE_MAX},
 };
@@ -1107,4 +1108,149 @@ fn the_last_day_survives_the_dto_and_the_picker_fields() {
     assert_eq!(bad.until, "");
     bad.until = "2027-06-31".to_owned();
     assert_eq!(bad.to_spec(), None);
+}
+
+/// Day `day` of November 2026 (31 is 12-01); the 9th is a Monday.
+fn nov(day: u32) -> CalDate {
+    match day {
+        1..=30 => d(2026, 11, day),
+        _ => d(2026, 12, day - 30),
+    }
+}
+
+/// The pause from `from` to `to` in November 2026.
+fn pause(from: u32, to: u32) -> Pause {
+    Pause {
+        from: nov(from),
+        to: nov(to),
+    }
+}
+
+/// EV003 (`design/events.md` "Pausing"): where a task goes when its pauses changed.
+#[test]
+fn settled_due_goes_back_as_far_as_the_pauses_allow() {
+    let monday = weekly("1");
+    let after = Rule::AfterDone {
+        n: 3,
+        unit: Unit::Day,
+    };
+    // The rule, due now, the date without pauses, today, the pauses, the result.
+    type Case<'a> = (Rule, u32, Option<u32>, u32, &'a [Pause], CalDate);
+    let cases: [Case<'_>; 22] = [
+        // Never moved: stays, whatever today is, unless it is inside a pause.
+        (monday, 16, None, 8, &[], nov(16)),
+        (monday, 16, None, 25, &[], nov(16)),
+        (monday, 16, None, 8, &[pause(9, 15), pause(17, 30)], nov(16)),
+        (monday, 16, None, 8, &[pause(16, 16)], nov(23)),
+        (after, 16, None, 8, &[pause(10, 20)], nov(21)),
+        // Moved: the old date, or what the pauses leave.
+        (monday, 16, Some(9), 8, &[], nov(9)),
+        (monday, 30, Some(9), 8, &[pause(9, 15)], nov(16)),
+        (
+            monday,
+            30,
+            Some(9),
+            8,
+            &[pause(16, 22), pause(9, 15)],
+            nov(23),
+        ),
+        (monday, 30, Some(9), 8, &[pause(10, 29)], nov(9)),
+        (after, 16, Some(12), 8, &[], nov(12)),
+        (after, 21, Some(12), 8, &[pause(12, 13)], nov(14)),
+        // The old date is today, or has passed.
+        (monday, 30, Some(9), 9, &[], nov(9)),
+        (monday, 30, Some(9), 10, &[], nov(16)),
+        (monday, 30, Some(9), 16, &[], nov(16)),
+        (monday, 30, Some(9), 10, &[pause(16, 17)], nov(23)),
+        (after, 21, Some(12), 13, &[], nov(13)),
+        (after, 21, Some(12), 13, &[pause(13, 14)], nov(15)),
+        // Never later than now, also when it is overdue itself ...
+        (monday, 16, Some(9), 20, &[], nov(16)),
+        (after, 16, Some(12), 20, &[], nov(16)),
+        (monday, 16, Some(9), 8, &[pause(9, 15)], nov(16)),
+        // ... unless its date is paused.
+        (monday, 16, Some(9), 8, &[pause(9, 22)], nov(23)),
+        (monday, 16, Some(9), 20, &[pause(16, 23)], nov(30)),
+    ];
+    for (i, (rule, due, unpaused, today, pauses, want)) in cases.into_iter().enumerate() {
+        let got = settled_due(
+            rule,
+            nov(9),
+            nov(due),
+            unpaused.map(nov),
+            nov(today),
+            pauses,
+        );
+        assert_eq!(t(got), want.to_string(), "case {i}");
+    }
+}
+
+/// EV003: no date after the pause (2100-12-31): `None`; without a pause on its date the
+/// task stays instead.
+#[test]
+fn settled_due_at_the_end_of_the_calendar() {
+    let monday = weekly("1");
+    let (due, old) = (d(2100, 12, 27), d(2100, 12, 20));
+    let to_the_end = |from| [Pause { from, to: DATE_MAX }];
+    for unpaused in [None, Some(old)] {
+        let got = settled_due(monday, old, due, unpaused, old, &to_the_end(old));
+        assert_eq!(t(got), "ended", "{unpaused:?}");
+    }
+    let today = d(2100, 12, 28);
+    for pauses in [vec![], to_the_end(today).to_vec()] {
+        let got = settled_due(monday, old, due, Some(old), today, &pauses);
+        assert_eq!(got, Some(due));
+    }
+    let before = d(2100, 12, 21);
+    let got = settled_due(monday, old, due, Some(old), before, &to_the_end(before));
+    assert_eq!(t(got), "ended");
+}
+
+/// EV003 for every kind of rule, old and new pauses and days: the result is never
+/// paused, never overdue unless the task stays, never later unless its date is paused;
+/// without pauses the old date comes back, doing it twice changes nothing, and putting
+/// the old pauses back gives the old result.
+#[test]
+fn settled_due_holds_its_promises_for_every_rule() {
+    let inside =
+        |date: CalDate, pauses: &[Pause]| pauses.iter().any(|p| p.from <= date && date <= p.to);
+    let sets = [
+        vec![],
+        vec![pause(9, 9)],
+        vec![pause(9, 22)],
+        vec![pause(1, 15)],
+        vec![pause(16, 31)],
+        vec![pause(9, 12), pause(13, 18)],
+        vec![pause(14, 25), pause(9, 10)],
+        vec![pause(9, 20), pause(12, 28)],
+        vec![Pause {
+            from: nov(9),
+            to: d(2028, 3, 1),
+        }],
+    ];
+    let first = nov(9);
+    for rule in sample_rules() {
+        for old in &sets {
+            let due = skip_pauses(rule, first, first, old).unwrap();
+            for new in &sets {
+                for today in [nov(1), nov(9), nov(10), nov(17), nov(31), d(2027, 5, 3)] {
+                    let what = format!("{rule:?} {old:?} {new:?} {today}");
+                    let settle = |due, pauses: &[Pause]| {
+                        settled_due(rule, first, due, Some(first), today, pauses).unwrap()
+                    };
+                    let got = settle(due, new);
+                    assert!(!inside(got, new), "{what}: {got} is paused");
+                    assert!(got == due || got >= today, "{what}: {got} is overdue");
+                    assert!(got <= due || inside(due, new), "{what}: {got} is later");
+                    assert_eq!(settle(got, new), got, "{what}: twice");
+                    if today <= first {
+                        if new.is_empty() {
+                            assert_eq!(got, first, "{what}");
+                        }
+                        assert_eq!(settle(got, old), due, "{what}: and back");
+                    }
+                }
+            }
+        }
+    }
 }

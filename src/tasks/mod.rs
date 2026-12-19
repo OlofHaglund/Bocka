@@ -46,6 +46,8 @@ pub mod edit;
 #[cfg(feature = "ssr")]
 pub mod error;
 #[cfg(feature = "ssr")]
+pub mod event_pause;
+#[cfg(feature = "ssr")]
 pub mod event_store;
 #[cfg(feature = "ssr")]
 pub mod events;

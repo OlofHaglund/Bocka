@@ -113,7 +113,7 @@ pub async fn save(
          ON CONFLICT (task_id) DO UPDATE
             SET kind = $2, n = $3, unit = $4, weekday = $5, month = $6, day = $7,
                 anchor = $8::text::date, until = $9::text::date, prev_due_date = NULL, prev_start_date = NULL,
-                active = true",
+                unpaused_due_date = NULL, moved_due_date = NULL, active = true",
     )
     .bind(task_id)
     .bind(&spec.kind)

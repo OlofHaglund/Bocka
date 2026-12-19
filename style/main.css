@@ -666,6 +666,7 @@ button.danger:hover { color: var(--error-bg); background: var(--error); }
 .template-actions button, .templates-page section > button { width: auto; margin: 0; }
 .template-lines ul { margin: 0.25rem 0 0; padding-left: 1.25rem; }
 .template-lines li { overflow-wrap: anywhere; }
+.view-form .event-template-field:not([hidden]) { display: flex; flex-direction: column; gap: 0.5rem; }
 .view-form .template-lines { display: flex; flex-direction: column; align-items: stretch; gap: 0.5rem; }
 .template-line-list { display: flex; flex-direction: column; gap: 0.5rem; margin: 0; padding-left: 1.5rem; }
 .template-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }

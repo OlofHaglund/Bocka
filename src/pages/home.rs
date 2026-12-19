@@ -31,7 +31,7 @@ use super::{
     date_picker::{DateField, RepeatState, next_day, short_date},
     delaying::{DelayDialog, DelayNotice, Delaying},
     deleting::{ConfirmDeleteView, Deleting, UndoBanner},
-    event_dialog::EventDialog,
+    event_dialog::{EventDialog, EventDialogState},
     left_pane::{LeftPane, MenuButton},
     notifications::renew_on_server,
     pinning::{PinError, Pinning},
@@ -140,7 +140,7 @@ pub fn HomePage() -> impl IntoView {
     let detail = DetailState::new(refresh);
     let view_dialog = ViewDialogState::new(refresh);
     let tag_dialog = TagDialogState::new(refresh);
-    let event_dialog_open = RwSignal::new(false);
+    let event_dialog = EventDialogState::new(refresh);
     // Hydrated only: the zone cookie (GAP-42), and an empty form after a create
     // that did not end in an error.
     #[cfg(feature = "hydrate")]
@@ -179,7 +179,7 @@ pub fn HomePage() -> impl IntoView {
     let on_menu = Callback::new(move |request: MenuRequest| menu.open(request));
     let open_task = Callback::new(move |handle: String| detail.show(handle));
     let open_view_dialog = Callback::new(move |()| view_dialog.create());
-    let open_event_dialog = Callback::new(move |()| event_dialog_open.set(true));
+    let open_event_dialog = Callback::new(move |()| event_dialog.create());
     let menu_open = RwSignal::new(false);
     let create_open = RwSignal::new(false);
     let js = browser::hydrated();
@@ -230,10 +230,11 @@ pub fn HomePage() -> impl IntoView {
         <TaskDialog state=detail view=shown_view today=today
             on_delete=Callback::new(move |task: String| deleting.delete_task(task))/>
         <ViewDialog state=view_dialog today=today/>
-        <EventDialog open=event_dialog_open today=today/>
+        <EventDialog state=event_dialog today=today/>
         <ContextMenu state=menu on_delete=Callback::new(move |target| deleting.request(target))
             on_pin=Callback::new(move |target| pinning.toggle(target))
             on_edit_view=Callback::new(move |view| view_dialog.edit(view))
+            on_edit_event=Callback::new(move |event| event_dialog.edit(event))
             on_rename_tag=Callback::new(move |tag| tag_dialog.rename(tag))
             on_delete_tag=Callback::new(move |tag| tag_dialog.delete(tag))
             on_template=Callback::new(move |target| {

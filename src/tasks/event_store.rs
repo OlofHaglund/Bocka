@@ -1,5 +1,5 @@
-//! Database use cases for events (EV001, `design/events.md`): creating one and the
-//! checklist of recurring tasks. Showing an event is in [`super::list`], the
+//! Database use cases for events (EV001, EV003, `design/events.md`): creating, reading,
+//! changing and deleting one, and the checklist of recurring tasks. Showing an event is in [`super::list`], the
 //! pauses are read by [`super::service`] when a recurring task is checked.
 //!
 //! All SQL is fixed text with bound parameters.
@@ -7,15 +7,16 @@
 use sqlx::{PgConnection, PgPool};
 
 use super::{
-    api::{EventLink, RecurringTask},
+    api::{EventDetail, EventLink, RecurringTask, TagView},
     custom_views::ViewError,
     error::TaskError,
-    events::{EventForm, NewEvent, validate_event},
+    event_pause,
+    events::{EventForm, MAX_EVENT_PAUSES, NewEvent, validate_event},
     recur_store,
-    recurrence::{Pause, after_pause, shifted_start, skip_pauses},
-    service::{lock_instance, pause_windows},
+    service::lock_instance,
+    tag_store::delete_if_unused,
     template_store,
-    validation::{CalDate, parse_date},
+    validation::parse_handle,
     view_store::{check_limits, name_in_use, resolve_tags, view_gone},
 };
 
@@ -43,7 +44,7 @@ pub async fn create_event(
 /// the shared limits are checked ([`check_limits`]), the name must be free among
 /// views and events (`view_name_taken`), then the event, its tags and its pauses
 /// are inserted, and every selected task whose due date is inside the period
-/// moves to its first occurrence after the end ([`move_out_of_period`]). Last, one
+/// moves to its first occurrence after the end ([`event_pause::settle`]). Last, one
 /// task per line of the template is created with the event's tags (the ones sent
 /// with the form), a due date from the line's phase and days and the line's phase
 /// in the event ([`template_store::create_line_task`]); a task or tag limit fails the whole
@@ -90,7 +91,18 @@ pub async fn create_event_from(
     .bind(&task_ids)
     .execute(&mut *tx)
     .await?;
-    let moved = move_out_of_period(&mut tx, &task_ids, &new).await?;
+    // Only tasks due inside this period move; a date the owner put inside another
+    // event's period is left alone.
+    let inside: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM tasks
+          WHERE id = ANY($1::bigint[]) AND due_date BETWEEN $2::text::date AND $3::text::date",
+    )
+    .bind(&task_ids)
+    .bind(new.start.to_string())
+    .bind(new.end.to_string())
+    .fetch_all(&mut *tx)
+    .await?;
+    let moved = event_pause::settle(&mut tx, &inside, Some((new.start, new.end)), now).await?;
     let event_tags = new.tags.join(" ");
     for line in &lines {
         let event = (event_id, new.start, new.end);
@@ -167,62 +179,6 @@ async fn insert_event(
     }
 }
 
-/// A selected task as read for the move: id, due date, start date (text).
-type MoveRow = (i64, Option<String>, Option<String>);
-
-/// Moves every selected task whose due date is inside the event's period to its
-/// first occurrence after the end (`AfterDone`: the day after the end), skipping
-/// the periods of other events too; the start date keeps its distance. A task
-/// with no such date (past 2100-12-31) is left as it is. Nothing else changes.
-/// Runs after the pauses are inserted, in the creating transaction. Returns how
-/// many tasks moved.
-async fn move_out_of_period(
-    conn: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    task_ids: &[i64],
-    new: &NewEvent,
-) -> Result<usize, TaskError> {
-    let rows: Vec<MoveRow> = sqlx::query_as(
-        "SELECT id, to_char(due_date, 'YYYY-MM-DD'), to_char(start_date, 'YYYY-MM-DD')
-           FROM tasks
-          WHERE id = ANY($1::bigint[]) AND due_date BETWEEN $2::text::date AND $3::text::date",
-    )
-    .bind(task_ids)
-    .bind(new.start.to_string())
-    .bind(new.end.to_string())
-    .fetch_all(&mut **conn)
-    .await?;
-    let mut moved = 0;
-    for (id, due, start) in rows {
-        let (Some(stored), Some(due)) = (recur_store::load(conn, id).await?, date_of(due)) else {
-            continue;
-        };
-        let pauses: Vec<Pause> = pause_windows(conn, id).await?;
-        let next = after_pause(stored.rule, stored.anchor, new.end)
-            .and_then(|date| skip_pauses(stored.rule, stored.anchor, date, &pauses));
-        let Some(next) = next else {
-            leptos::logging::warn!("task not moved: no date after the event");
-            continue;
-        };
-        sqlx::query(
-            "UPDATE tasks SET due_date = $2::text::date, start_date = $3::text::date,
-                    updated_at = clock_timestamp()
-              WHERE id = $1",
-        )
-        .bind(id)
-        .bind(next.to_string())
-        .bind(shifted_start(due, date_of(start), next).map(|d| d.to_string()))
-        .execute(&mut **conn)
-        .await?;
-        moved += 1;
-    }
-    Ok(moved)
-}
-
-/// A stored date text as a date.
-fn date_of(text: Option<String>) -> Option<CalDate> {
-    text.and_then(|d| parse_date(&d).ok().flatten())
-}
-
 /// The active recurring tasks, newest first (at most 500, the active task limit),
 /// with the description of their rule, for the event dialog's checklist.
 pub async fn recurring_tasks(pool: &PgPool) -> Result<Vec<RecurringTask>, TaskError> {
@@ -246,13 +202,209 @@ pub async fn recurring_tasks(pool: &PgPool) -> Result<Vec<RecurringTask>, TaskEr
         .collect())
 }
 
+/// The event named by `handle` with its tags and the active recurring tasks it pauses
+/// (EV003), for the edit dialog. A malformed or unknown handle, and the handle of a
+/// view, tag or task, is [`TaskError::ViewGone`].
+pub async fn get_event(pool: &PgPool, handle: &str) -> Result<EventDetail, TaskError> {
+    let Some(handle) = parse_handle(handle) else {
+        return Err(view_gone());
+    };
+    let mut tx = pool.begin().await?;
+    // One snapshot, so a save in between cannot give old dates with new tags.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let row: Option<(i64, String, String, String)> = sqlx::query_as(
+        "SELECT id, name, to_char(start_date, 'YYYY-MM-DD'), to_char(end_date, 'YYYY-MM-DD')
+           FROM events WHERE public_id = $1::uuid",
+    )
+    .bind(&handle)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((id, name, start_date, end_date)) = row else {
+        return Err(view_gone());
+    };
+    let tags: Vec<(String, String)> = sqlx::query_as(
+        "SELECT g.public_id::text, g.name
+           FROM event_tags et JOIN tags g ON g.id = et.tag_id
+          WHERE et.event_id = $1
+          ORDER BY g.name_key, g.id",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let paused = event_pause::paused_tasks(&mut tx, id).await?;
+    let pauses: Vec<String> = sqlx::query_scalar(
+        "SELECT public_id::text FROM tasks WHERE id = ANY($1::bigint[]) ORDER BY id",
+    )
+    .bind(&paused)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(EventDetail {
+        id: handle,
+        name,
+        start_date,
+        end_date,
+        tags: tags
+            .into_iter()
+            .map(|(id, name)| TagView { id, name })
+            .collect(),
+        pauses,
+    })
+}
+
+/// Validates the form, then replaces the name, period, tags and paused tasks of the
+/// event named by `handle` (EV003).
+///
+/// Validation first, as for a create. Then, in one transaction that locks the instance
+/// row: the event is found ([`TaskError::ViewGone`]), the tags (`tag_gone`) and the
+/// active recurring tasks (`task_gone`) are resolved, a name that a view or another
+/// event has is `view_name_taken`, and everything is replaced. Pauses of tasks that are
+/// completed or do not repeat now are not in the dialog and stay, as long as the event
+/// then has at most [`MAX_EVENT_PAUSES`]. When the period or
+/// the pauses changed, the tasks concerned get the date that fits
+/// ([`event_pause::settle`]). Tags nothing uses any more are deleted. The handle,
+/// creation time, pin and the phases of the tasks stay. On any error nothing is
+/// written. `now` is the clock (`None`: the database clock).
+pub async fn update_event(
+    pool: &PgPool,
+    handle: &str,
+    form: &EventForm<'_>,
+    now: Option<i64>,
+) -> Result<EventLink, TaskError> {
+    let new = validate_event(form).inspect_err(|e| {
+        leptos::logging::warn!(
+            "event change rejected: code={} name_length={}",
+            e.code(),
+            form.name.chars().count()
+        );
+    })?;
+    let Some(handle) = parse_handle(handle) else {
+        return Err(view_gone());
+    };
+    let mut tx = pool.begin().await?;
+    lock_instance(&mut tx).await?;
+    let found: Option<(i64, String, bool)> = sqlx::query_as(
+        "SELECT id, name_key, start_date = $2::text::date AND end_date = $3::text::date
+           FROM events WHERE public_id = $1::uuid",
+    )
+    .bind(&handle)
+    .bind(new.start.to_string())
+    .bind(new.end.to_string())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((id, old_key, same_period)) = found else {
+        return Err(view_gone());
+    };
+    let tag_ids = resolve_tags(&mut tx, &new.tags).await?;
+    let task_ids = resolve_recurring(&mut tx, &new.pauses).await?;
+    if new.name_key != old_key && name_in_use(&mut tx, &new.name_key).await? {
+        leptos::logging::warn!("event name taken");
+        return Err(ViewError::NameTaken.into());
+    }
+    let before = event_pause::paused_tasks(&mut tx, id).await?;
+    sqlx::query(
+        "UPDATE events SET name = $2, name_key = $3, start_date = $4::text::date,
+                end_date = $5::text::date
+          WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&new.name)
+    .bind(&new.name_key)
+    .bind(new.start.to_string())
+    .bind(new.end.to_string())
+    .execute(&mut *tx)
+    .await?;
+    let removed_tags: Vec<i64> = sqlx::query_scalar(
+        "DELETE FROM event_tags WHERE event_id = $1 AND tag_id <> ALL($2::bigint[])
+         RETURNING tag_id",
+    )
+    .bind(id)
+    .bind(&tag_ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO event_tags (event_id, tag_id)
+         SELECT $1, t FROM unnest($2::bigint[]) AS t ON CONFLICT DO NOTHING",
+    )
+    .bind(id)
+    .bind(&tag_ids)
+    .execute(&mut *tx)
+    .await?;
+    let released: Vec<i64> = before
+        .iter()
+        .copied()
+        .filter(|task| !task_ids.contains(task))
+        .collect();
+    sqlx::query("DELETE FROM event_pauses WHERE event_id = $1 AND task_id = ANY($2::bigint[])")
+        .bind(id)
+        .bind(&released)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO event_pauses (event_id, task_id)
+         SELECT $1, t FROM unnest($2::bigint[]) AS t ON CONFLICT DO NOTHING",
+    )
+    .bind(id)
+    .bind(&task_ids)
+    .execute(&mut *tx)
+    .await?;
+    // Pauses of finished tasks stay while there is room: unchecking such a task must not
+    // take the event over its limit.
+    sqlx::query(
+        "DELETE FROM event_pauses
+          WHERE event_id = $1 AND task_id IN (
+                SELECT task_id FROM event_pauses WHERE event_id = $1
+                 ORDER BY task_id = ANY($2::bigint[]) DESC, task_id DESC OFFSET $3)",
+    )
+    .bind(id)
+    .bind(&task_ids)
+    .bind(MAX_EVENT_PAUSES as i64)
+    .execute(&mut *tx)
+    .await?;
+    let mut concerned = released;
+    concerned.extend(
+        task_ids
+            .iter()
+            .filter(|task| !same_period || !before.contains(task)),
+    );
+    let moved = event_pause::settle(&mut tx, &concerned, Some((new.start, new.end)), now).await?;
+    for tag in removed_tags {
+        delete_if_unused(&mut tx, tag).await?;
+    }
+    tx.commit().await?;
+    leptos::logging::log!(
+        "event changed: name_length={} tags={} pauses={} moved={moved}",
+        new.name.chars().count(),
+        tag_ids.len(),
+        task_ids.len()
+    );
+    Ok(EventLink {
+        id: handle,
+        name: new.name,
+        start_date: new.start.to_string(),
+        end_date: new.end.to_string(),
+        paused: task_ids.len() as i64,
+    })
+}
+
 /// Deletes the event named by `handle` (VL003). A malformed or unknown handle, and
 /// the handle of a view, tag or task, is [`TaskError::ViewGone`] with nothing
 /// written. Its tag links and pauses go with it (cascade); unused tags are cleaned
-/// up. Tasks are not changed: dates already moved past the event stay, and later
-/// checks no longer skip its period.
+/// up. Later checks no longer skip its period, and a task that the event moved goes
+/// back ([`event_pause::settle`]); other tasks are not changed.
 pub async fn delete_event(pool: &PgPool, handle: &str) -> Result<(), TaskError> {
-    let Some(handle) = crate::tasks::validation::parse_handle(handle) else {
+    delete_event_at(pool, handle, None).await
+}
+
+/// [`delete_event`] with the clock `now` (`None`: the database clock).
+pub async fn delete_event_at(
+    pool: &PgPool,
+    handle: &str,
+    now: Option<i64>,
+) -> Result<(), TaskError> {
+    let Some(handle) = parse_handle(handle) else {
         return Err(view_gone());
     };
     let mut tx = pool.begin().await?;
@@ -268,14 +420,16 @@ pub async fn delete_event(pool: &PgPool, handle: &str) -> Result<(), TaskError> 
         .bind(id)
         .fetch_all(&mut *tx)
         .await?;
+    let paused = event_pause::paused_tasks(&mut tx, id).await?;
     sqlx::query("DELETE FROM events WHERE id = $1")
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    let moved = event_pause::settle(&mut tx, &paused, None, now).await?;
     for tag in tags {
-        super::tag_store::delete_if_unused(&mut tx, tag).await?;
+        delete_if_unused(&mut tx, tag).await?;
     }
     tx.commit().await?;
-    leptos::logging::log!("event deleted");
+    leptos::logging::log!("event deleted: moved={moved}");
     Ok(())
 }

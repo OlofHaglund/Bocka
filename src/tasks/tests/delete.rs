@@ -16,7 +16,7 @@ use crate::{
         custom_views::ViewForm,
         delete::{UNDO_SECS, delete_task, purge_expired, undo_delete_task},
         error::TaskError,
-        event_store::{create_event, delete_event},
+        event_store::{create_event, delete_event, delete_event_at},
         events::EventForm,
         recurrence::RecurFields,
         service::{NewTask, create as create_task, set_completed},
@@ -835,10 +835,11 @@ async fn delete_event_removes_it_its_links_and_pauses(pool: PgPool) {
     assert_eq!(code(&delete_event(&pool, &ev).await), "view_gone");
 }
 
-/// VL003-A4: deleting an event changes no task date, and a later check no longer
-/// skips the event's period (compare `checking_a_paused_task_skips_the_period`).
+/// VL003-A4: deleting an event moves only the task back that the event had moved
+/// (EV003; more in `edit_event.rs`), and a later check no longer skips the event's
+/// period (compare `checking_a_paused_task_skips_the_period`).
 #[sqlx::test]
-async fn deleting_an_event_keeps_dates_and_stops_skipping(pool: PgPool) {
+async fn deleting_an_event_moves_its_tasks_back_and_stops_skipping(pool: PgPool) {
     let (_, kept) = recurring(&pool, "kept", "2026-11-09").await;
     let (_, control) = recurring(&pool, "control", "2026-11-09").await;
     let (_, inside) = recurring(&pool, "inside", "2026-11-16").await;
@@ -855,21 +856,11 @@ async fn deleting_an_event_keeps_dates_and_stops_skipping(pool: PgPool) {
     // The creation moved `inside` after the period; `kept` is due before it.
     let moved = due_of(&pool, &inside).await;
     assert_eq!(moved.as_deref(), Some("2026-11-23"));
-    let before = dump(&pool).await;
-    let tasks_before: Vec<(Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT due_date::text, start_date::text FROM tasks ORDER BY id")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    delete_event(&pool, &ev).await.unwrap();
-    let tasks_after: Vec<(Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT due_date::text, start_date::text FROM tasks ORDER BY id")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    assert_eq!(tasks_after, tasks_before, "task dates unchanged");
-    assert_ne!(dump(&pool).await, before);
-    assert_eq!(due_of(&pool, &inside).await, moved);
+    delete_event_at(&pool, &ev, Some(NOW)).await.unwrap();
+    assert_eq!(due_of(&pool, &inside).await.as_deref(), Some("2026-11-16"));
+    for h in [&kept, &control] {
+        assert_eq!(due_of(&pool, h).await.as_deref(), Some("2026-11-09"));
+    }
     for h in [&kept, &control] {
         set_completed(&pool, h, true, "2026-11-09", "UTC", Some(NOW))
             .await

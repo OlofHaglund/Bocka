@@ -128,6 +128,13 @@ pub struct Recurrence {
     pub prev_due_date: Option<String>,
     /// Start date before the latest check (for undo).
     pub prev_start_date: Option<String>,
+    /// The due date without the events that pause the task, when one moved it;
+    /// optional, with `moved_due_date`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unpaused_due_date: Option<String>,
+    /// The due date such an event moved the task to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_due_date: Option<String>,
     /// The last day of the rule; left out for one that repeats forever.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,

@@ -773,6 +773,38 @@ pub fn skip_pauses(
     (next <= DATE_MAX).then_some(next)
 }
 
+/// The due date of a repeating task after the events that pause it changed (EV003).
+///
+/// `due` is its due date now and `unpaused` the date it would have without pauses, when
+/// a pause moved it here. Without `unpaused` the task only moves if it is due inside one
+/// of the `pauses`: to its first date after it. With it the task goes back to `unpaused`,
+/// or, when that day has passed, to its first date from `today` on; again skipping the
+/// `pauses`, and never to a later date than `due` unless `due` is paused. `None`: there
+/// is no date after the pause (2100-12-31).
+pub fn settled_due(
+    rule: Rule,
+    anchor: CalDate,
+    due: CalDate,
+    unpaused: Option<CalDate>,
+    today: CalDate,
+    pauses: &[Pause],
+) -> Option<CalDate> {
+    let Some(unpaused) = unpaused else {
+        return skip_pauses(rule, anchor, due, pauses);
+    };
+    let from = match rule {
+        _ if unpaused >= today => Some(unpaused),
+        Rule::AfterDone { .. } => Some(today),
+        _ => add_days(today, -1).and_then(|day| occurrence_after(rule, anchor, day)),
+    };
+    let paused = pauses.iter().any(|p| p.from <= due && due <= p.to);
+    match from.and_then(|from| skip_pauses(rule, anchor, from, pauses)) {
+        Some(next) if next < due || paused => Some(next),
+        None if paused => None,
+        _ => Some(due),
+    }
+}
+
 /// The start date that goes with a new due date: the same number of days before
 /// it as before the old one. `None` when there is no start date or the result
 /// does not fit.

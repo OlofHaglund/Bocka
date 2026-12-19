@@ -114,7 +114,7 @@ type TaskRow = (
 );
 
 /// One recurrence row: task id, kind, n, unit, weekday, month, day, anchor, active,
-/// previous due and start date, last day.
+/// previous due and start date, last day, due date without pauses and moved due date.
 type RuleRow = (
     i64,
     String,
@@ -125,6 +125,8 @@ type RuleRow = (
     Option<i32>,
     String,
     bool,
+    Option<String>,
+    Option<String>,
     Option<String>,
     Option<String>,
     Option<String>,
@@ -170,7 +172,8 @@ async fn read_tasks(
     let rules: Vec<RuleRow> = sqlx::query_as(
         "SELECT task_id, kind, n, unit, weekday, month, day, to_char(anchor, 'YYYY-MM-DD'),
                 active, to_char(prev_due_date, 'YYYY-MM-DD'), to_char(prev_start_date, 'YYYY-MM-DD'),
-                to_char(until, 'YYYY-MM-DD')
+                to_char(until, 'YYYY-MM-DD'), to_char(unpaused_due_date, 'YYYY-MM-DD'),
+                to_char(moved_due_date, 'YYYY-MM-DD')
            FROM task_recurrence WHERE $1::bigint IS NULL OR task_id = $1",
     )
     .bind(only)
@@ -192,6 +195,8 @@ async fn read_tasks(
                 prev_due,
                 prev_start,
                 until,
+                unpaused,
+                moved,
             )| {
                 let number = |v: Option<i32>| v.map(i64::from);
                 // The first weekday, and the whole list only when there are more.
@@ -215,6 +220,8 @@ async fn read_tasks(
                     active: Some(active),
                     prev_due_date: prev_due,
                     prev_start_date: prev_start,
+                    unpaused_due_date: unpaused,
+                    moved_due_date: moved,
                     until,
                 };
                 (id, rule)

@@ -122,7 +122,9 @@ weekdays also has `"weekdays": [1, 3, 5]` (ascending, 1 Monday to 7 Sunday), and
 `weekday` is its first day, so an app that doesn't know the list restores that
 day. A missing or empty list means `weekday` only. `"until": "2027-06-30"` is an optional
 last day added within version 1; it is left out for a rule that repeats forever (an
-older app restores the rule as forever). `app_version` is
+older app restores the rule as forever). `"unpaused_due_date"` and `"moved_due_date"`
+(both or neither, optional, added within version 1) are the dates of a task that an
+event moved ([events.md](events.md) "Pausing"). `app_version` is
 informational only. The top-level `time_zone` is informational (restore
 keeps the instance's zone).
 
