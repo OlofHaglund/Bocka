@@ -57,7 +57,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A1 | Store only SHA-256 of the 32-byte token; the raw token exists only in the cookie; DB credentials least-privilege, encrypted backups. | Log session creation with a hashed id prefix only. |
 | A2 | Cookie HttpOnly, Secure, SameSite=Lax, Path=/; Leptos output escaping and a restrictive Content-Security-Policy (`design/conventions.md`, "Security headers"); 1-year absolute maximum. | Record IP and User-Agent at creation and last use. |
 | A3 | 32 bytes from the OS CSPRNG; lookup by SHA-256 hash via indexed equality. | Log unknown-token requests at a low level. |
-| A4 | SameSite=Lax; Origin check on all state-changing server functions (GAP-17); POST only for state changes. | Log Origin rejections. |
+| A4 | SameSite=Lax; Origin check on all state-changing server functions; POST only for state changes. | Log Origin rejections. |
 | A5 | Server-side validation on every request: row exists, `last_seen + 90d > now`, `created_at + 1y > now`; logout deletes the row and clears the cookie; a password change deletes all other sessions (AU007), and so does "Log out on all other devices" (APP004); a CLI reset deletes all sessions (AU008). | Log logout, expiry rejections, and the number of sessions ended. |
 | A6 | At most 20 sessions in total; the oldest is deleted on overflow; login throttle (AU002); expired sessions and login attempts older than a day are deleted at login, at server start and every hour. | Log evictions. |
 

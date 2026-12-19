@@ -85,7 +85,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | Abuse case | Preventive | Detective |
 |---|---|---|
 | A1 | `UPDATE tasks SET description = $2, updated_at = ... WHERE public_id = $1`, the handle parsed strictly as a UUID; reads use the same filter; a number or database id is never accepted; no other identity argument, extra fields ignored; malformed and unknown are the same `task_gone`; detail response `no-store`. | Tests below; warning on `task_gone`. |
-| A2 | `guard()` first (GAP-17); POST only; SameSite=Lax; attacker needs a valid handle. | Origin rejections logged. |
+| A2 | `guard()` first; POST only; SameSite=Lax; attacker needs a valid handle. | Origin rejections logged. |
 | A3 | `session::authenticate` first; none: nothing written, `unauthenticated`; `get_task_detail` 401 without a session. | Log unauthenticated calls per IP; no 500. |
 | A4 | The text goes into the `<textarea>` through the element's property or as its text content, which the framework escapes; never `inner_html`, never an attribute, never a URL; the dialog is built on the client after `get_task_detail`, so the description is not part of the server-rendered page. | Rendering test with the payloads above; code review: no description in an attribute. |
 | A5 | 2000 characters, characters rules and line-break normalisation in `tasks::validation` before any query; database `CHECK (char_length(description) <= 2000)`; body limit; the bound parameter is a text value (NUL is rejected before the database); at most 2000 tasks per instance, so at most about 8 MB (4-byte characters) of descriptions. | Tests of every hostile value; no 500; storage size in the log at limit. |

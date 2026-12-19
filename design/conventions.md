@@ -16,7 +16,7 @@ Rules that apply across user stories and areas.
 
 ## Requests
 
-- Every state-changing server function starts with `auth::http::guard()`, which runs the Origin check (GAP-17). Read-only ones don't need it.
+- Every state-changing server function starts with `auth::http::guard()`, which runs the Origin check. Read-only ones don't need it. A test goes through every server function and fails for one that is neither guarded nor on its list of read-only functions. Two on that list store something that is not taken from the arguments: `list_tasks` (the time zone from the owner's own `tz` cookie) and `push_public_key` (the key pair, made on first use).
 - All SQL uses bound parameters. SQL text is never built from request data, not even from a whitelisted value: a whitelisted choice (such as a view) selects one of several fixed queries.
 - Request values that choose something (view, time zone) are checked against a fixed list, or, for a tag or custom view, are a UUID handle that must exist. An unknown value falls back to the default and is never echoed, logged in full, or placed in a URL.
 - A rule or filter that the owner can define (a custom view) is stored as typed data (enums, dates, integers, handles) and evaluated by fixed SQL. It is never stored or run as query text.

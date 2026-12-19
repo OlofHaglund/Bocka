@@ -7,6 +7,7 @@
 //! This file holds the shared helpers. Tests by subject: [`setup`], [`login`],
 //! [`sessions`], [`change_password`], [`cli`] and [`http`] (the real router
 //! called in-process; its harness is [`harness`], also used by the task tests).
+//! [`origin_guard`] checks that every state-changing endpoint has the `Origin` check.
 //!
 //! Time travel: stored timestamps of sessions and attempts are moved back in SQL
 //! ([`time_travel`]). "Not hashed" checks use the verification counter of the
@@ -19,6 +20,7 @@ mod cli;
 mod headers;
 mod http;
 mod login;
+mod origin_guard;
 mod sessions;
 mod setup;
 
