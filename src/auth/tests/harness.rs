@@ -47,6 +47,8 @@ thread_local! {
 /// test harness runs many tests (each with its own runtime and thread) at once,
 /// so page renders are serialised here. Held until the thread exits so that
 /// background render tasks of this test are over before the next test renders.
+/// A hang is still possible, rarely (`design/conventions.md`, "Page renders that
+/// hang in tests").
 pub(crate) async fn serialize_page_renders() {
     if SSR_HELD.with(|held| held.borrow().is_some()) {
         return;

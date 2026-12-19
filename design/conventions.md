@@ -85,6 +85,12 @@ Never log user-written content. Log ids and lengths instead. Never log handles o
 
 Rendering a page on the server uses a lot of stack, because the whole page is one deeply nested type. The home page needs more than Tokio's default of 2 MiB in a debug build (an overflow stops the whole server), so the server gives each worker thread 16 MiB (`WORKER_STACK_BYTES` in `main.rs`) and the tests do the same (`RUST_MIN_STACK` in `.cargo/config.toml`). The memory is only reserved, not used. A release build needs between 0.5 and 1 MiB for a list of 500 tasks (measured 2026-12-19). The view code is not restructured to need less.
 
+## Page renders that hang in tests
+
+In a full test run, a page request now and then fails with `HANG:`: the response starts and its body never ends. It has only been seen in the tests, where many small servers run in one process. The suspected cause is state that the framework shares across the process (`AsyncTransition` in `reactive_graph`), not proven. The tests render pages one at a time to make it rare (`serialize_page_renders`).
+
+On a real server it has not been seen: a release build under constant load (about 100 pages at a time) gave more than 90,000 complete pages (2026-12-19). The cause is therefore not searched for. When a test fails with `HANG:`, run that test alone; if it fails again, it is something else. Look into it if a page hangs in real use, and repeat the load check after upgrading Leptos.
+
 ## Security headers
 
 `src/security_headers.rs` adds these to every response (pages, server functions, `/settings/*`, static files, `/sw.js`, `/healthz`):
