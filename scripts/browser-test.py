@@ -166,10 +166,10 @@ class Database:
         self.name = f"bocka_browser_test_{secrets.token_hex(6)}"
         self.created = False
 
-    def _psql(self, sql):
+    def _psql(self, sql, database="postgres"):
         """Runs one statement; psql's own error text never holds the password."""
         command = ["podman", "exec", self.container, "psql", "-U", self.user]
-        return run_quiet([*command, "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-qc", sql])
+        return run_quiet([*command, "-d", database, "-v", "ON_ERROR_STOP=1", "-qc", sql])
 
     def create(self):
         """Creates the database; the caller calls `drop` whatever happens next."""
@@ -181,6 +181,18 @@ class Database:
                 f"cannot create a database in container {self.container} "
                 f"(scripts/db.sh up?): {result.stderr.strip()[:300]}"
             )
+
+    def age_records(self):
+        """Makes everything an hour older, in the database of this run only.
+
+        The app limits how much can be created per minute (5 views and events, 20
+        tasks, 20 tags), and a run needs more; waiting would take minutes. The order
+        of the records stays the same.
+        """
+        for table in ("views", "events", "tasks", "tags"):
+            result = self._psql(f"UPDATE {table} SET created_at = created_at - interval '1 hour'", self.name)
+            if result.returncode != 0:
+                raise CheckFailed(f"could not change {table}: {result.stderr.strip()[:300]}")
 
     def drop(self):
         """Drops the database of this run, if it was made."""
@@ -232,9 +244,9 @@ class App:
             time.sleep(POLL)
         raise CannotRun("the app did not start:\n" + self.log_path.read_text(errors="replace")[-1500:])
 
-    def request(self, method, path, form=None, session=None):
+    def request(self, method, path, form=None, session=None, accept="text/html"):
         """One plain HTTP request (no browser): status, headers, body."""
-        headers = {"Accept": "text/html", "Origin": self.base, "Host": f"localhost:{self.port}"}
+        headers = {"Accept": accept, "Origin": self.base, "Host": f"localhost:{self.port}"}
         body = None
         if form is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
@@ -268,6 +280,18 @@ class App:
             if found:
                 return found[1]
         raise CheckFailed("the login over HTTP gave no session cookie")
+
+    def call(self, function, session, **fields):
+        """Calls a server function like a page on another device would."""
+        # The address ends in a number made by the build; the browser code has it.
+        wasm = (self.site / "pkg" / "bocka.wasm").read_bytes()
+        path = re.search(rb"/api/%s\d+" % function.encode(), wasm)
+        if not path:
+            raise CheckFailed(f"no address of {function} in the browser code")
+        status, _, body = self.request("POST", path[0].decode(), fields, session, "application/json")
+        if status != 200:
+            raise CheckFailed(f"{function} over HTTP gave {status}: {body[:200]}")
+        return json.loads(body)
 
     def logged_in(self, session):
         """Whether `session` still opens the home page."""
@@ -306,6 +330,8 @@ const parentName = (name) => {
 const menuItems = () => all('.context-menu [role=menuitem]');
 const menuItem = (label) => menuItems().find((el) => text(el) === label);
 const paneLink = (label) => all('#left-pane .pane-list a').find((el) => text(el) === label);
+// The same for an event, whose link also holds its dates.
+const paneEvent = (label) => all('#left-pane .pane-list a').find((el) => text(el).startsWith(label));
 const paneHeading = (label) => text(paneLink(label)?.closest('ul').previousElementSibling);
 const options = (id) => {
   const list = document.getElementById(id);
@@ -608,8 +634,9 @@ class Browser:
 class Run:
     """The state of one run: the app, the browser, the results."""
 
-    def __init__(self, app, browser):
+    def __init__(self, app, browser, database):
         self.app = app
+        self.database = database
         self.b = browser
         self.password = secrets.token_hex(16)
         self.scenario = ""
@@ -648,6 +675,7 @@ class Run:
         self.scenario = name
         complete = True
         try:
+            self.database.age_records()
             scenario(self)
         except StopScenario:
             complete = False
@@ -707,6 +735,30 @@ class Run:
         """Presses Escape and waits until no dialog is open."""
         self.b.press(ESCAPE)
         self.b.wait("the dialog is closed", "!dialog()")
+
+    def tag_handle(self, tag):
+        """The handle of a tag in the pane, for requests over HTTP."""
+        return self.b.wait(f"the tag #{tag} in the pane", "paneLink(a)?.href.split('tag:')[1]", f"#{tag}")
+
+    def add_view(self, session, name, tag_handles, **conditions):
+        """Creates a custom view over HTTP."""
+        self.database.age_records()
+        fields = dict.fromkeys(["start_from", "start_to", "due_from", "due_to", "window_basis", "window_days"], "")
+        fields |= {"name": name, "tags": tag_handles, "match_mode": "any"} | conditions
+        return self.app.call("create_view", session, **fields)["id"]
+
+    def add_event(self, session, name, tag_handles):
+        """Creates an event over HTTP."""
+        self.database.age_records()
+        self.app.call("create_event", session, name=name, tags=tag_handles, pauses="",
+                      start_date="2031-05-01", end_date="2031-05-04")
+
+    def replace_text(self, what, field_id, new):
+        """Selects all text of a field in the open dialog and types over it."""
+        field = f"document.getElementById('{field_id}')"
+        self.b.click(what, field)
+        self.b.press(CONTROL, "a")
+        self.b.type(what, field, new)
 
     def fill_password(self, *fields):
         """Types the owner's password into the fields of the setup or login page.
@@ -979,6 +1031,205 @@ def views(t):
             b.reload()
 
 
+# What the dialog of a custom view shows, in the order of VIEW_EMPTY below.
+VIEW_FIELDS = """dialog() && [
+    text(dialog().querySelector('h2')),
+    document.getElementById('view-name').value,
+    all('.chip', dialog()).map((chip) => text(chip.querySelector('span'))),
+    ...['view_start_from', 'view_start_to', 'view_due_from', 'view_due_to', 'window_basis', 'window_days']
+        .map((name) => dialog().querySelector(`[name=${name}]`).value),
+    dialog().querySelector('[name=match_mode]:checked')?.value,
+]"""
+VIEW_EMPTY = ["Create new View", "", [], "", "", "", "", "", "", "all"]
+
+
+def edit_view(t):
+    """Editing a custom view (VL005)."""
+    b = t.b
+    t.in_new_tag("vone", "Task one")
+    t.in_new_tag("vtwo", "Task two")
+    other = t.app.login(t.password)
+    one, two = t.tag_handle("vone"), t.tag_handle("vtwo")
+    stored = {"start_from": "2031-01-02", "start_to": "2031-01-03", "due_from": "2031-02-04",
+              "due_to": "2031-02-05", "window_basis": "start", "window_days": "30"}
+    view = t.add_view(other, "Before", one, **stored)
+    t.add_view(other, "Taken", two)
+    t.add_event(other, "Some event", one)
+    path = f"/?view=custom:{view}"
+    b.go(path)
+    b.wait_equal("the tasks of the view", ["Task one"], "names(activeRows())")
+
+    def open_edit(name):
+        b.right_click(f"the view {name} in the pane", "paneLink(a)", name)
+        b.choose("Edit")
+        b.wait("the dialog has loaded", "button('Save', dialog()) && !button('Save', dialog()).disabled")
+
+    with t.step("Edit is in the menu of custom views only"):
+        targets = {"view": "paneLink('Before')", "event": "paneEvent('Some event')",
+                   "tag": "paneLink('#vone')", "task": "titleOf(active('Task one'))"}
+        for kind, target in targets.items():
+            b.right_click(f"the {kind}", target)
+            if b.js("!!menuItem('Edit')") != (kind == "view"):
+                raise CheckFailed(f"the menu of a {kind}: {b.js('menuItems().map(text)')}")
+            b.press(ESCAPE)
+            b.wait("the menu is closed", "!document.querySelector('.context-menu')")
+    with t.step("Edit opens the dialog with everything that is stored"):
+        open_edit("Before")
+        b.wait_equal("the fields", ["Edit View", "Before", ["#vone"], *stored.values(), "any"], VIEW_FIELDS)
+    with t.step("Save changes name and conditions; pane and list follow, also after a reload"):
+        t.replace_text("the name", "view-name", "After")
+        t.replace_text("the days", "view-window-days", "45")
+        b.click("the x of the tag", "dialog().querySelector('.chip-remove')")
+        b.click("the + button", "dialog().querySelector('.tag-add')")
+        b.type("the tag field", "document.getElementById('view-tag-input')", "vtw")
+        b.wait_equal("the tags to choose", ["#vtwo"], "options('view-tag-list')")
+        b.press(DOWN)
+        b.press(ENTER)
+        b.wait_equal("the chosen tag", ["#vtwo"], f"({VIEW_FIELDS})[2]")
+        b.click("Save", "button('Save', dialog())")
+        b.wait("the dialog is closed", "!dialog()")
+        for _ in range(2):
+            b.wait_equal("the tasks of the view", ["Task two"], "names(activeRows())")
+            b.wait("the new name is the current entry", "paneLink('After')?.ariaCurrent === 'page'")
+            b.expect("the old name is gone", "!paneLink('Before')")
+            b.expect("the address is the same", "location.pathname + location.search === a", path)
+            b.reload()
+    changed = ["Edit View", "After", ["#vtwo"], *(stored | {"window_days": "45"}).values(), "any"]
+    with t.step("a taken name shows the error and keeps the input"):
+        open_edit("After")
+        b.wait_equal("the fields", changed, VIEW_FIELDS)
+        t.replace_text("the name", "view-name", "taken")
+        b.click("Save", "button('Save', dialog())")
+        b.wait_equal("the error", "You already have a view with that name.",
+                     "text(all('.error-banner', dialog()).find(seen))")
+        b.wait_equal("the fields", ["Edit View", "taken", *changed[2:]], VIEW_FIELDS)
+        t.close_dialog()
+        b.reload()
+        b.wait("both names are unchanged", "paneLink('After') && paneLink('Taken') && !paneLink('taken')")
+    with t.step("Create new View is empty after an edit"):
+        open_edit("After")
+        t.close_dialog()
+        b.click("Create new View", "button('Create new View')")
+        b.wait_equal("the fields", VIEW_EMPTY, VIEW_FIELDS)
+        b.expect("there is no error", "!all('.error-banner', dialog()).some(seen)")
+        t.close_dialog()
+
+
+def rename_tag(t):
+    """Renaming a tag (TA004)."""
+    b = t.b
+    b.go()
+    t.add_task("Under the sub tag #renaming/mail")
+    t.add_task("Under the main tag #renaming")
+    b.click("the tag in the pane", "paneLink('#renaming')")
+    b.wait_path("/[?]view=tag:[0-9a-f-]{36}")
+    address = b.js("location.search")
+    b.wait("both tasks", "activeRows().length === 2")
+
+    def all_follow(main, sub):
+        """The pane, the rows and the open tag view have the new names, saved too."""
+        for _ in range(2):
+            b.wait("the pane has the name", "paneLink(a)?.ariaCurrent === 'page'", f"#{main}")
+            b.wait_equal("the tags of the rows", [[f"#{main}"], [f"#{main}/{sub}"]],
+                         "['main', 'sub'].map((k) => all('.task-tag', active(`Under the ${k} tag`)).map(text))")
+            b.wait_equal("the sub tags line", [f"#{main}/{sub}"], "all('.sub-tags a').map(text)")
+            b.expect("the old name is nowhere", "!document.querySelector('main').innerText.includes('#renaming')")
+            b.expect("the address is the same", "location.search === a", address)
+            b.reload()
+
+    with t.step("a main tag typed with # is renamed, its sub tag follows"):
+        b.right_click("the tag in the pane", "paneLink('#renaming')")
+        b.choose("Rename")
+        b.wait_equal("the heading", "Rename tag #renaming", "text(dialog()?.querySelector('h2'))")
+        b.wait_equal("the old name in the field", "renaming", "document.getElementById('tag-new-name').value")
+        t.replace_text("the new name", "tag-new-name", "#renamed")
+        b.click("Save", "button('Save', dialog())")
+        b.wait("the dialog is closed", "!dialog()")
+        all_follow("renamed", "mail")
+    with t.step("a sub tag is renamed under its parent"):
+        b.right_click("the sub tag", "document.querySelector('.sub-tags a')")
+        b.choose("Rename")
+        b.wait_equal("the old name in the field", "mail", "document.getElementById('tag-new-name')?.value")
+        b.wait("its parent is shown", "text(dialog()).includes('Sub tag of #renamed')")
+        t.replace_text("the new name", "tag-new-name", "post" + ENTER)
+        b.wait("the dialog is closed", "!dialog()")
+        all_follow("renamed", "post")
+
+
+def delete_tag(t):
+    """Deleting a tag and what depends on it (TA004)."""
+    b = t.b
+    b.go()
+    t.add_task("Keeps the other tag #staying")
+    t.add_task("Stays without its sub tag #leaving/mail")
+    t.add_task("Stays without its tag #leaving")
+    other = t.app.login(t.password)
+    leaving, staying = t.tag_handle("leaving"), t.tag_handle("staying")
+    hostile = "<img src=x onerror=document.title='X'>"
+    shown = t.add_view(other, "Only leaving", leaving)
+    t.add_view(other, hostile, leaving)
+    t.add_view(other, "Both tags", f"{leaving} {staying}")
+    t.add_event(other, "Leaving event", leaving)
+    t.add_event(other, "Staying event", f"{leaving} {staying}")
+    b.go(f"/?view=custom:{shown}")
+    # The lists of the dialog, by their headings.
+    lists = ("dialog() && Object.fromEntries(all('ul', dialog()).map((ul) =>"
+             " [text(ul.previousElementSibling), all('li', ul).map(text).sort()]))")
+    subs = "These sub tags are deleted too:"
+    gone = "These have no other rule or tag, so they are deleted too:"
+    kept = "These also use the tag. They are kept, without it:"
+    expected = {
+        subs: ["#leaving/mail"],
+        gone: sorted(["View Only leaving", f"View {hostile}", "Event Leaving event"]),
+        kept: ["Event Staying event", "View Both tags"],
+    }
+    pane = ("[paneLink('#leaving'), paneLink('Only leaving'), paneLink(a), paneEvent('Leaving event'),"
+            " paneLink('#staying'), paneLink('Both tags'), paneEvent('Staying event')].map(Boolean)")
+
+    def open_delete():
+        b.right_click("the tag in the pane", "paneLink('#leaving')")
+        b.choose("Delete")
+        b.wait_equal("the heading", "Delete tag #leaving?", "text(dialog()?.querySelector('h2'))")
+
+    with t.step("the dialog lists the sub tags, what is deleted too and what is kept"):
+        open_delete()
+        b.wait_equal("the lists", expected, lists)
+        b.expect("it counts the tasks", "text(dialog()).includes('It is taken off 2 tasks. The tasks are kept.')")
+    with t.step("a view name with markup is shown as text"):
+        b.expect("no image was made of it", "!dialog().querySelector('img') && !document.querySelector('#left-pane img')")
+        b.expect("the name is in the pane", "!!paneLink(a)", hostile)
+        b.expect("its script did not run", "document.title !== 'X'")
+    with t.step("Cancel changes nothing"):
+        b.click("Cancel", "button('Cancel', dialog())")
+        b.wait("the dialog is closed", "!dialog()")
+        b.reload()
+        b.wait_equal("everything is in the pane", [True] * 7, pane, hostile)
+    with t.step("a view made on another device meanwhile: nothing is deleted, the list is new"):
+        open_delete()
+        b.wait_equal("the lists", expected, lists)
+        t.add_view(other, "Made meanwhile", leaving)
+        b.click("Delete", "button('Delete', dialog())")
+        b.wait_equal("the message", "What uses the tag has changed. Check the list and confirm again.",
+                     "text(dialog()?.querySelector('.error-banner'))")
+        more = expected | {gone: sorted([*expected[gone], "View Made meanwhile"])}
+        b.wait_equal("the new lists", more, lists)
+        b.wait("the new view is in the pane", "paneLink('Made meanwhile')")
+        b.wait_equal("everything is in the pane", [True] * 7, pane, hostile)
+    with t.step("Delete removes the listed ones and leaves the deleted view for Today"):
+        b.click("Delete", "button('Delete', dialog())")
+        b.wait_path("/[?]view=today")
+        b.wait("the dialog is closed", "!dialog()")
+        for _ in range(2):
+            b.wait_equal("the pane", [False] * 4 + [True] * 3, pane, hostile)
+            b.expect("the new view is gone", "!paneLink('Made meanwhile')")
+            b.reload()
+    with t.step("the tasks stay, without the tag"):
+        b.go()
+        tasks = {"Keeps the other tag": ["#staying"], "Stays without its tag": [], "Stays without its sub tag": []}
+        for task, left in tasks.items():
+            b.wait_equal(f"the tags of {task!r}", left, "active(a) ? all('.task-tag', active(a)).map(text) : null", task)
+
+
 def handle_of(t, title):
     """The drag handle of a row."""
     return t.b.wait(f"the handle of {title!r}", "active(a)?.querySelector('.drag-handle')", title)
@@ -1138,7 +1389,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, edit, tags, menu, views, subtasks, mobile, theme, logout]
+SCENARIOS = [create, check, edit, tags, menu, views, edit_view, rename_tag, delete_tag, subtasks, mobile, theme, logout]
 
 
 # ---- main ---------------------------------------------------------------------
@@ -1189,7 +1440,7 @@ def test(options, undo):
     app.wait_ready()
     browser.connect()
 
-    t = Run(app, browser)
+    t = Run(app, browser, database)
     if t.run("setup", setup):
         for scenario in options.scenarios:
             t.run(scenario.__name__, scenario)

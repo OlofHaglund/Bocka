@@ -50,7 +50,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A1 | Origin guard and session for both writers, session for `get_tag_usage`; `private, no-store`. | Origin rejections and requests without a session are logged. |
 | A2 | The request names everything that goes with the tag; if something else would be deleted, nothing is (`tag_confirm`) and the dialog shows the new list. One transaction under the instance lock. | Deletions are logged with counts; refusals by code. |
 | A3 | The shared tag name rules on every name that changes, the unique key, the instance lock; all or nothing. | Refusals logged by code; tests for each rule and for simultaneous renames. |
-| A4 | Names are text nodes. | Test that a hostile name is returned as data; browser check of the dialog. |
+| A4 | Names are text nodes. | Test that a hostile name is returned as data; browser test of the dialog and the pane (`scripts/browser-test.py`). |
 
 ### Validation checks (tests)
 - Rename: shown for tasks, views and events; handle, pin and links stay; sub tags at both levels follow and stay linked to the tag; renaming a sub tag keeps its parent; another case of the same name works.
