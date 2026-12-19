@@ -19,7 +19,10 @@ use tower::ServiceExt;
 
 use crate::{
     app::{App, shell},
-    auth::{middleware::session_layer, service::AuthState},
+    auth::{
+        middleware::{BODY_LIMIT_BYTES, session_layer},
+        service::AuthState,
+    },
 };
 
 /// The host the requests claim to be sent to; a matching `Origin` passes the check.
@@ -55,8 +58,12 @@ pub(crate) async fn serialize_page_renders() {
 /// Upper bound for one request including its streamed body.
 pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// The largest body the router accepts (same as `BODY_LIMIT_BYTES` in `main.rs`).
-pub(crate) const BODY_LIMIT: usize = 16 * 1024;
+/// The largest body the router accepts: the limit `main.rs` sets.
+pub(crate) const BODY_LIMIT: usize = BODY_LIMIT_BYTES;
+
+/// The fixed body of the 400 that answers a server function request the framework
+/// cannot read (`design/conventions.md`, "Malformed and oversized requests").
+pub(crate) const MALFORMED: &str = "Args|malformed request";
 
 /// The response of one in-process request.
 pub(crate) struct Reply {

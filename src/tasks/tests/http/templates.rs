@@ -10,7 +10,7 @@ use leptos::server_fn::ServerFn;
 use sqlx::PgPool;
 
 use super::{
-    BAD_ORIGINS, Call, api, db_date, enc, invalid_cookies, login,
+    BAD_ORIGINS, BODY_LIMIT, Call, api, db_date, enc, invalid_cookies, login,
     pages::{attr, markup, tag_with, tags},
     redirects_to, send, world,
 };
@@ -633,6 +633,62 @@ async fn save_event_template_over_http(pool: PgPool) {
         assert_eq!(r.body, format!("ServerError|{code}"));
     }
     assert_eq!(tpl_world(&pool).await, before);
+}
+
+/// EV002: the largest event template the rules allow fits in one request: every
+/// field at its maximum and in the characters that take most room (12 bytes each when
+/// percent-encoded): an emoji name, 10 tags, 50 paused tasks and 50 task lines of
+/// 200 emoji with the longest phase and offset. All of it is stored.
+#[sqlx::test]
+async fn the_largest_event_template_fits_in_one_request(pool: PgPool) {
+    let token = login(&pool).await;
+    let mut tag_handles = Vec::new();
+    for i in 0..10 {
+        tag_handles.push(insert_tag(&pool, &format!("tag{i}")).await.1);
+    }
+    let mut pauses = Vec::new();
+    for i in 0..50 {
+        let (id, handle) = add(&pool, &format!("r{i}"), Some("2026-12-01"), None).await;
+        sqlx::query(
+            "INSERT INTO task_recurrence (task_id, kind, weekday, anchor)
+             VALUES ($1, 'weekly', 2, '2026-12-01')",
+        )
+        .bind(id)
+        .execute(&pool)
+        .await
+        .unwrap();
+        pauses.push(handle);
+    }
+    let text = "\u{1F600}".repeat(200);
+    let line = format!("start_day\t000\t{text}");
+    let body = format!(
+        "id=&name={}&length_days=366&tags={}&pauses={}&tasks={}",
+        enc(&"\u{1F3D6}".repeat(50)),
+        enc(&tag_handles.join(" ")),
+        enc(&pauses.join(" ")),
+        enc(&vec![line; 50].join("\n"))
+    );
+    println!(
+        "largest event template: {} of {BODY_LIMIT} bytes",
+        body.len()
+    );
+    assert!(body.len() > 120_000, "{}", body.len());
+    let r = send(
+        &super::app(&pool),
+        api(SaveEventTemplate::PATH, body, &token),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{:.200}", r.body);
+    let stored: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM event_template_tasks WHERE text = $1),
+                (SELECT count(*) FROM event_template_pauses),
+                (SELECT count(*) FROM event_template_tags)",
+    )
+    .bind(&text)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, (50, 50, 10));
 }
 
 /// TK008, EV002: "Save as template" over HTTP returns the new template;

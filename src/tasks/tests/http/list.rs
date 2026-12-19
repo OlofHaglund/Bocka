@@ -5,7 +5,7 @@ use axum::http::{StatusCode, header};
 use leptos::server_fn::ServerFn;
 use sqlx::PgPool;
 
-use super::{Call, db_date, invalid_cookies, login, send};
+use super::{Call, MALFORMED, db_date, invalid_cookies, login, send};
 use crate::tasks::{
     api::{CreateTask, ListTasks, SetTaskCompleted},
     tests::{add, complete_at},
@@ -198,8 +198,8 @@ async fn hostile_view_values_behave_as_today(pool: PgPool) {
     }
 }
 
-/// VL001-A2: a 1 MB `view` is stopped by the body limit with no server error.
-#[ignore = "BUG: a body over the limit sent to list_tasks with Accept: application/json answers HTTP 500 (src/tasks/api.rs list_tasks / framework body-limit error); spec VL001 says 1 MB view gives no 500"]
+/// VL001-A2: a 1 MB `view` is stopped by the body limit: a 400 with the fixed
+/// text.
 #[sqlx::test]
 async fn oversized_view_is_not_a_server_error(pool: PgPool) {
     let token = login(&pool).await;
@@ -208,21 +208,23 @@ async fn oversized_view_is_not_a_server_error(pool: PgPool) {
         list_call(format!("view={}", "a".repeat(1_000_000))).session(&token),
     )
     .await;
-    assert!(!reply.status.is_server_error(), "{:?}", reply.status);
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.body, MALFORMED);
 }
 
-/// VL001: a repeated `view=` field behaves as Today and gives no 500 (spec;
-/// GAP-49 records HTTP 500 for repeated fields).
-#[ignore = "BUG: repeated view= to list_tasks answers HTTP 500 (framework Args error, GAP-49); spec VL001 says repeated view= behaves as Today with no 500"]
+/// VL001-A2: a repeated `view=` field is refused with a 400 and the fixed text: no
+/// list is returned.
 #[sqlx::test]
-async fn repeated_view_fields_behave_as_today(pool: PgPool) {
+async fn repeated_view_fields_are_a_bad_request(pool: PgPool) {
     let token = login(&pool).await;
+    add(&pool, "TOPSECRET-TITLE", None, None).await;
     let reply = send(
         &super::app(&pool),
         list_call("view=all&view=tomorrow").session(&token),
     )
     .await;
-    assert_ne!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.body, MALFORMED);
 }
 
 /// TK002-A6: error responses contain no SQL text or row data.

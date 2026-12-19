@@ -44,7 +44,7 @@ changed, backup restored with counts) and `?error=` codes.
 
 - `POST /settings/restore` (an axum route with its own body limit of
   **8 MiB**, `multipart/form-data` with the fields `file` and `password`).
-  The rest of the app keeps the 16 KB limit.
+  The rest of the app keeps the 128 KB limit.
 - Order: Origin check, session, then the throttle and the current password
   (a wrong password counts as a login failure, like AU007), then parsing and
   validation of the whole file, then one transaction in the instance lock:

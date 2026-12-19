@@ -4,10 +4,6 @@
 // binary computes its layout too, so it needs the library's limit.
 #![recursion_limit = "256"]
 
-/// Largest request body accepted; forms here are a few hundred bytes.
-#[cfg(feature = "ssr")]
-const BODY_LIMIT_BYTES: usize = 16 * 1024;
-
 /// Stack size of the runtime's worker threads. The server-side render of the
 /// home page needs more than the 2 MiB default in a debug build (GAP-59).
 #[cfg(feature = "ssr")]
@@ -99,9 +95,11 @@ async fn serve() {
         )
         .fallback(leptos_axum::file_and_error_handler(shell))
         .with_state(leptos_options)
-        .layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES))
+        .layer(DefaultBodyLimit::max(
+            bocka::auth::middleware::BODY_LIMIT_BYTES,
+        ))
         // Backup download and restore upload (APP001, APP002): merged after the
-        // 16 KB limit so only the restore route has its own, larger one.
+        // 128 KB limit so only the restore route has its own, larger one.
         .merge(bocka::backup::router(auth_state.clone()))
         .layer(from_fn_with_state(auth_state, session_layer))
         .merge(health::router(pool))

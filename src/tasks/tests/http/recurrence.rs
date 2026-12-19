@@ -136,7 +136,7 @@ async fn hostile_recurrence_fields_redirect_with_a_code_on_create(pool: PgPool) 
             assert!(!loc.contains("SECRET"), "{loc}");
         }
     }
-    // A repeated field: the framework decides (GAP-49), but never a 500 or a task.
+    // A repeated field: the framework refuses it, with no 500 and no task.
     let reply = send(
         &router,
         Call::post(

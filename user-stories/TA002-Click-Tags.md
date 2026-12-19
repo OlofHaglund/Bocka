@@ -92,7 +92,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 Database tests (in `src/tasks/tests/tag_view.rs`):
 - A tag view returns the active tasks that have the tag, with any dates (past, today, future, none, future start date), newest first; tasks without the tag are not returned; a completed task with the tag completed today is in `completed`, one completed yesterday is in neither.
 - Case insensitivity: a task tagged `#work` is in the view of the tag created as `Work`.
-- **Unknown handle:** `tag:<valid UUID that no tag has>` gives the same result as `view=zzz` (Today), also with an extra argument `user_id=1`. `tag:1`, `tag:<db id of an existing tag>`, `TAG:<uuid>`, `tag:{uuid}`, `tag:<uuid> `, a 1 MB value, `'; DROP TABLE tags;--`, `tag:` + NUL and repeated `view=` behave as Today with no 500.
+- **Unknown handle:** `tag:<valid UUID that no tag has>` gives the same result as `view=zzz` (Today), also with an extra argument `user_id=1`. `tag:1`, `tag:<db id of an existing tag>`, `TAG:<uuid>`, `tag:{uuid}`, `tag:<uuid> `, a 1 MB value, `'; DROP TABLE tags;--`, `tag:` + NUL and repeated `view=` in the page URL behave as Today with no 500 (sent to `list_tasks`, a 1 MB or repeated `view=` gives 400).
 - A tag with no active task (for example one that only has a completed task): its view loads (empty or with the completed-today task) and the pane list contains it, like every tag.
 - Unauthenticated: `list_tasks` is 401 and returns no rows; the page redirects to `/login`.
 - Redirects after create or check from a tag view go to `/?view=tag:<canonical uuid>`; with `view=https://evil/`, `view=//evil` or an unknown handle the redirect is `/?view=today` or the canonical re-formatted handle, never the raw text.

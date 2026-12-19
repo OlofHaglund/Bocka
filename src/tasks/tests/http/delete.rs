@@ -8,7 +8,7 @@ use leptos::server_fn::ServerFn;
 use sqlx::PgPool;
 
 use super::{
-    BAD_ORIGINS, Call, api, enc, invalid_cookies, login,
+    BAD_ORIGINS, BODY_LIMIT, Call, MALFORMED, api, enc, invalid_cookies, login,
     pages::{attr, markup, stable_markup, tags},
     send, world,
 };
@@ -169,16 +169,15 @@ async fn malformed_handles_and_tokens_answer_404(pool: PgPool) {
     assert_eq!(full_world(&pool).await, before);
 }
 
-/// TK007-A5 (GAP-49): a missing field or a body over the 16 KB limit sent to the
-/// delete functions must not be a server error, and writes nothing.
+/// TK007-A5: a missing field or a body over the limit sent to the delete functions
+/// is a 400 with the fixed text, and writes nothing.
 #[sqlx::test]
-#[ignore = "BUG: GAP-49, framework errors (missing field, body over the limit) answer HTTP 500 before the function runs"]
 async fn malformed_bodies_are_not_a_server_error(pool: PgPool) {
     let token = login(&pool).await;
     add(&pool, "keep", None, None).await;
     let router = super::app(&pool);
     let before = full_world(&pool).await;
-    let big = "A".repeat(100_000);
+    let big = "A".repeat(BODY_LIMIT + 1);
     for body in [String::new(), "other=1".to_owned(), format!("x={big}")] {
         for path in [
             DeleteTask::PATH,
@@ -187,12 +186,8 @@ async fn malformed_bodies_are_not_a_server_error(pool: PgPool) {
             DeleteEvent::PATH,
         ] {
             let r = send(&router, api(path, body.clone(), &token)).await;
-            assert!(
-                !r.status.is_server_error(),
-                "{path} {:.10}: {}",
-                body,
-                r.status
-            );
+            assert_eq!(r.status, StatusCode::BAD_REQUEST, "{path} {body:.10}");
+            assert_eq!(r.body, MALFORMED, "{path} {body:.10}");
         }
     }
     assert_eq!(full_world(&pool).await, before);

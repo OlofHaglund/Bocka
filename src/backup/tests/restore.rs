@@ -7,7 +7,7 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::{
-    auth::tests::harness::{BAD_ORIGINS, Call, send},
+    auth::tests::harness::{BAD_ORIGINS, BODY_LIMIT, Call, send},
     backup::{check::check, format, import},
     reminders::{keys, scheduler::run_once, sender::RecordingPush, store},
     tasks::{custom_views::ViewError, error::TaskError, tags::TagError},
@@ -996,7 +996,8 @@ async fn script_in_a_title_is_text_only(pool: PgPool) {
 }
 
 /// APP002-A3: the restore body limit is 8 MiB on this route only; a file over it is
-/// `backup_large` and stored nowhere; other routes still refuse bodies over 16 KB.
+/// `backup_large` and stored nowhere; other routes still refuse bodies over
+/// [`BODY_LIMIT`].
 #[sqlx::test]
 async fn upload_limit_is_8_mib_on_this_route_only(pool: PgPool) {
     let (router, token, before) = loaded(&pool).await;
@@ -1022,23 +1023,26 @@ async fn upload_limit_is_8_mib_on_this_route_only(pool: PgPool) {
             .location()
             .starts_with("/settings?notice=restored")
     );
-    // Other routes keep the 16 KB limit.
+    // Other routes keep the general limit.
     // The right password with padding behind it: if the body were read, this would log in.
     let body = format!(
         "username=owner&password={}&pad={}",
         crate::auth::tests::harness::enc(PASSWORD),
-        "a".repeat(20_000)
+        "a".repeat(BODY_LIMIT + 1)
     );
     let login = send(&router, Call::post(crate::auth::api::Login::PATH, body)).await;
-    assert!(login.session_token().is_none(), "a 20 kB body was accepted");
+    assert!(
+        login.session_token().is_none(),
+        "an oversized body was accepted"
+    );
     let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(sessions, 1, "a 20 kB body created a session");
+    assert_eq!(sessions, 1, "an oversized body created a session");
     let page = send(
         &router,
-        Call::post("/settings", "x".repeat(20_000)).session(&token),
+        Call::post("/settings", "x".repeat(BODY_LIMIT + 1)).session(&token),
     )
     .await;
     assert!(

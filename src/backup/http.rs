@@ -1,6 +1,6 @@
 //! The two plain axum routes of the settings page (`design/settings.md`). They
 //! are not server functions: one downloads a file, the other takes a multipart
-//! upload with its own 8 MiB body limit (the rest of the app keeps 16 KB). Both
+//! upload with its own 8 MiB body limit (the rest of the app keeps 128 KB). Both
 //! need the session layer, which supplies the `Option<Authenticated>` extension and
 //! the `private, no-store` header.
 

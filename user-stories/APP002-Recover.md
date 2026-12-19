@@ -67,7 +67,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 ### Validation checks (tests)
 - A valid file replaces all tasks, tags, views and events; ids, links, recurrence, pauses, reminders and completion times match the file; sessions, password, subscriptions and keys are unchanged.
 - Without Origin/with a foreign Origin, without a session, or with a wrong password: nothing changes (a wrong password is a recorded login failure).
-- Each hostile file in A3 gives its error code and changes nothing; a file over 8 MiB is refused without being stored; other routes still refuse bodies over 16 KB.
+- Each hostile file in A3 gives its error code and changes nothing; a file over 8 MiB is refused without being stored; other routes still refuse bodies over 128 KB.
 - A file that fails on its last record leaves the previous data exactly as it was.
 - After restoring a file with reminders in the past, a scheduler run sends nothing.
 - A file of version 1 with an extra unknown field restores; version 2 is `backup_version`.

@@ -10,7 +10,7 @@ use leptos::server_fn::ServerFn;
 use sqlx::PgPool;
 
 use super::{
-    BAD_ORIGINS, Call, api, enc, invalid_cookies, login,
+    BAD_ORIGINS, Call, MALFORMED, api, enc, invalid_cookies, login,
     pages::{attr, markup, tag_with, tags},
     send, world,
 };
@@ -468,10 +468,9 @@ async fn error_answers_never_echo_the_text(pool: PgPool) {
     assert!(!r.body.contains(secret));
 }
 
-/// TK005-A5, TK004-A8 (GAP-49): a body over the 16 KB limit (a 1 MB description, a
-/// 1 MB handle) must be refused without a server error and write nothing.
+/// TK005-A5, TK004-A8: a body over the limit (a 1 MB description, a 1 MB handle) is
+/// a 400 with the fixed text and writes nothing.
 #[sqlx::test]
-#[ignore = "BUG: a body over the limit sent to a dialog function with Accept: application/json answers HTTP 500 (`Deserialization|length limit exceeded`, framework error before the function runs, GAP-49 also covers this); TK005 and TK004 require no 500"]
 async fn oversized_bodies_are_not_a_server_error(pool: PgPool) {
     let token = login(&pool).await;
     let (_, h) = add(&pool, "t", None, None).await;
@@ -488,12 +487,13 @@ async fn oversized_bodies_are_not_a_server_error(pool: PgPool) {
         (SearchTags::PATH, format!("prefix={big}")),
     ] {
         let r = send(&router, api(path, body, &token)).await;
-        assert!(!r.status.is_server_error(), "{path}: {}", r.status);
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(r.body, MALFORMED, "{path}");
     }
     assert_eq!(world(&pool).await, before);
 }
 
-/// TK005-A5: the same oversized bodies write nothing (this part holds today).
+/// TK005-A5: the same oversized bodies write nothing.
 #[sqlx::test]
 async fn oversized_bodies_write_nothing(pool: PgPool) {
     let token = login(&pool).await;
@@ -522,6 +522,39 @@ async fn oversized_bodies_write_nothing(pool: PgPool) {
         ),
     )
     .await;
+    assert_eq!(r.body, "ServerError|description_long");
+}
+
+/// TK005-A5: the longest description in emoji (2000 characters, 24000 bytes when
+/// percent-encoded) is saved unchanged; one character more is the function's own
+/// error, not the body limit's.
+#[sqlx::test]
+async fn the_longest_emoji_description_is_saved(pool: PgPool) {
+    let token = login(&pool).await;
+    let (_, h) = add(&pool, "t", None, None).await;
+    let router = super::app(&pool);
+    let text = "\u{1F600}".repeat(2000);
+    let body = format!("task={h}&description={}", enc(&text));
+    assert!(body.len() > 24_000, "{}", body.len());
+    let r = send(&router, api(UpdateTaskDescription::PATH, body, &token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{:.200}", r.body);
+    let stored: Option<String> =
+        sqlx::query_scalar("SELECT description FROM tasks WHERE public_id = $1::uuid")
+            .bind(&h)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(stored.as_deref() == Some(text.as_str()), "text changed");
+    let r = send(
+        &router,
+        api(
+            UpdateTaskDescription::PATH,
+            format!("task={h}&description={}", enc(&format!("{text}\u{1F600}"))),
+            &token,
+        ),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.body, "ServerError|description_long");
 }
 

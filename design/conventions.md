@@ -14,6 +14,10 @@ Rules that apply across user stories and areas.
 - State-changing server functions resolve the session token with `session::authenticate`. Without a valid session they write nothing and redirect to `/login`.
 - Read-only server functions check the request's `Option<Authenticated>` extension (set by `session_layer`). `None` is an error with status 401, never rows and never a 500.
 
+## Malformed and oversized requests
+
+- A request body may have 128 KB (the restore upload 8 MiB): room for everything the app allows, percent-encoded in any script. A server function request that the framework cannot read (missing or repeated field, body too large) is answered with 400 and a fixed text; the function does not run. (A plain form post sent before hydration is redirected by the framework instead.)
+
 ## JavaScript
 
 - Bocka requires JavaScript and WebAssembly (owner decision): dialogs, menus, pinning and reminders need them. Plain form posts and the menu link that work without them only cover the time before the page is hydrated; new features need no such fallback.
