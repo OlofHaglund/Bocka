@@ -4,7 +4,7 @@
 //!
 //! `public/sw.js` is checked by reading its source (there is no JavaScript engine
 //! here), without comments and white space. The HTTP tests read the files from
-//! `target/site` (GAP-79): build the site once before running them.
+//! `target/site`: build the site before running them (README.md).
 
 use axum::{
     http::{Method, StatusCode, header},

@@ -156,7 +156,7 @@ The app is reachable on http://127.0.0.1:3000/ reloads automatically when you ch
 
 Migrations run automatically at start. The first build takes several minutes.
 
-Run the checks
+Run the checks. Build once first (`cargo leptos build`), and again after changes in `public/`: some tests read the built files in `target/site`.
 
 ```bash
 cargo test --features ssr                    # needs the dev database running
