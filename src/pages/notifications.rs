@@ -98,7 +98,7 @@ pub fn NotificationsSection() -> impl IntoView {
 
 /// Stores the browser's current subscription on the server again (idempotent), so
 /// the server knows a device that shows On.
-fn renew_on_server() {
+pub(super) fn renew_on_server() {
     spawn_local(async move {
         let Ok(key) = push_public_key().await else {
             return;

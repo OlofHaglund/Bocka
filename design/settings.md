@@ -23,7 +23,7 @@ The settings page (APP001–APP004). It replaces the inactive settings icon
 | Change password (APP003) | The AU007 form (current, new, repeat). |
 | Notifications (APP005, APP006) | "Notifications on this device" with a switch (On/Off) and a status line. |
 | Appearance (APP007) | "Theme" with three choices: System (default), Light, Dark. |
-| Log out (APP004) | Text "Log out on this device." and a "Log out" button (the existing `logout` server function). |
+| Log out (APP004) | Text "Log out on this device." and a "Log out" button (the existing `logout` server function); under it "Log out on all other devices". |
 
 Banners at the top of the right pane, as on `/`: `?notice=` (password
 changed, backup restored with counts) and `?error=` codes.
@@ -61,9 +61,21 @@ changed, backup restored with counts) and `?error=` codes.
 
 ## Log out (APP004)
 
-The existing `logout` function (Origin check, deletes this session, clears
-the cookie) behind a button; it ends only this device's session (owner: "log
+The existing `logout` function (Origin check, deletes this session and this
+browser's push subscription, clears the cookie) behind a button; it ends only this device's session (owner: "log
 out from my client"). Then `/login`.
+The browser keeps its own side of the subscription, so after the next login the
+home page stores it on the server again when the notification switch was on
+(also after a password change on another device).
+
+**"Log out on all other devices"** (`logout_others`, Origin check, session)
+under it is for a lost device: it ends every other session and deletes every
+push subscription except this browser's, in one transaction, and returns to the
+settings page with "Logged out on all other devices." The page sends this
+browser's push address in a hidden field; without one no subscription is kept.
+No password and no confirmation: nothing is lost, the other devices only have to
+log in again. There is no list of devices (owner decision). A login otherwise
+lasts 90 days after its last use and at most a year; that is accepted.
 
 ## Notifications on this device (APP005, APP006)
 

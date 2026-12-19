@@ -24,7 +24,7 @@ use super::{
 };
 use crate::{
     auth::{
-        api::{ChangePassword, Logout},
+        api::{ChangePassword, Logout, LogoutOthers},
         messages::notice_message,
     },
     tasks::{api::list_tasks, messages::task_error_message},
@@ -190,17 +190,36 @@ fn ThemeSection() -> impl IntoView {
     }
 }
 
-/// Log out (APP004): the existing `logout` function behind a button; it ends only
-/// this device's session.
+/// Log out (APP004): the `logout` function behind a button, which ends only this
+/// device's session, and "Log out on all other devices" (`logout_others`). The
+/// forms carry this browser's push address: the first removes its subscription, the
+/// second keeps only that one.
 #[component]
 fn LogoutSection() -> impl IntoView {
     let action = ServerAction::<Logout>::new();
+    let others = ServerAction::<LogoutOthers>::new();
+    let endpoint = RwSignal::new(String::new());
+    Effect::new(move |_| {
+        browser::push_status(move |status| {
+            if let Some((_, address)) = status.split_once('\n') {
+                endpoint.set(address.to_owned());
+            }
+        });
+    });
     view! {
         <section aria-labelledby="logout-heading">
             <h2 id="logout-heading">"Log out"</h2>
             <ActionForm action=action>
-                <p>"Log out on this device."</p>
+                <p>"Log out on this device. Its notifications stop until you log in again."</p>
+                <input type="hidden" name="endpoint" prop:value=move || endpoint.get()/>
                 <button type="submit" disabled=move || action.pending().get()>"Log out"</button>
+            </ActionForm>
+            <ActionForm action=others>
+                <p>"Lost a device? Log out everywhere except here. The other devices also stop getting notifications."</p>
+                <input type="hidden" name="endpoint" prop:value=move || endpoint.get()/>
+                <button type="submit" class="secondary" disabled=move || others.pending().get()>
+                    "Log out on all other devices"
+                </button>
             </ActionForm>
         </section>
     }

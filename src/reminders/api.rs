@@ -50,7 +50,7 @@ pub async fn remove_push_subscription(endpoint: String) -> Result<(), ServerFnEr
     store::remove(&caller.state.pool, &endpoint)
         .await
         .map(|_| ())
-        .map_err(http::reject)
+        .map_err(|e| http::reject(e.into()))
 }
 
 /// The instance's public VAPID key (base64url), which the browser needs to

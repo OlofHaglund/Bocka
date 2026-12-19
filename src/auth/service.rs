@@ -237,11 +237,47 @@ async fn cleanup(pool: &PgPool) {
     }
 }
 
-/// Ends the session for `token` (if any) by deleting its row.
-pub async fn logout(pool: &PgPool, token: Option<&str>) -> Result<(), AuthError> {
-    if let Some(token) = token {
-        let existed = session::delete(pool, token).await?;
-        log!("logout: session existed={existed}");
+/// "Log out on all other devices" (APP004): ends every session except the one for
+/// `token`, and removes every push subscription except `keep_endpoint` (this
+/// browser's, empty when it has none), so a lost device also stops receiving task
+/// titles. Without a valid session it is [`AuthError::Unauthenticated`] and
+/// nothing changes. One transaction.
+pub async fn logout_others(
+    state: &AuthState,
+    token: Option<&str>,
+    keep_endpoint: &str,
+    ip: &str,
+) -> Result<(), AuthError> {
+    let Some(token) = token else {
+        return Err(AuthError::Unauthenticated);
+    };
+    if session::authenticate(&state.pool, token).await?.is_none() {
+        return Err(AuthError::Unauthenticated);
     }
+    let mut tx = state.pool.begin().await?;
+    let ended = session::delete_others(&mut tx, token).await?;
+    let push_ended = crate::reminders::store::delete_others(&mut tx, keep_endpoint).await?;
+    tx.commit().await?;
+    log!(
+        "logged out other devices: ip={ip} sessions_ended={ended} push_subscriptions_ended={push_ended}"
+    );
+    Ok(())
+}
+
+/// Ends the session for `token` (if any) by deleting its row. With a valid session
+/// it also removes the push subscription with exactly `endpoint` (this browser's),
+/// so a logged-out device shows no task titles (APP004-A4). One transaction.
+pub async fn logout(pool: &PgPool, token: Option<&str>, endpoint: &str) -> Result<(), AuthError> {
+    let Some(token) = token else {
+        return Ok(());
+    };
+    let valid = session::authenticate(pool, token).await?.is_some();
+    let mut tx = pool.begin().await?;
+    if valid {
+        crate::reminders::store::remove(&mut *tx, endpoint).await?;
+    }
+    let existed = session::delete_on(&mut tx, token).await?;
+    tx.commit().await?;
+    log!("logout: session existed={existed}");
     Ok(())
 }

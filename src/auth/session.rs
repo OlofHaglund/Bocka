@@ -186,6 +186,15 @@ pub async fn delete_all(conn: &mut PgConnection) -> Result<u64, AuthError> {
     Ok(result.rows_affected())
 }
 
+/// Deletes every session except the one for `token`; returns how many were removed.
+pub async fn delete_others(conn: &mut PgConnection, token: &str) -> Result<u64, AuthError> {
+    let result = sqlx::query("DELETE FROM sessions WHERE token_hash <> $1")
+        .bind(hash_token(token))
+        .execute(conn)
+        .await?;
+    Ok(result.rows_affected())
+}
+
 /// Deletes every expired session and returns how many were removed.
 pub async fn purge_expired(pool: &PgPool) -> Result<u64, AuthError> {
     let result = sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")

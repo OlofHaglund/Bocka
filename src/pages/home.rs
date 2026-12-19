@@ -33,6 +33,7 @@ use super::{
     deleting::{ConfirmDeleteView, Deleting, UndoBanner},
     event_dialog::EventDialog,
     left_pane::{LeftPane, MenuButton},
+    notifications::renew_on_server,
     reminders::ReminderPopup,
     subtasks::{ConfirmSubtasks, SubtaskConfirm},
     tag_chips::TagChips,
@@ -176,6 +177,15 @@ pub fn HomePage() -> impl IntoView {
     let menu_open = RwSignal::new(false);
     let create_open = RwSignal::new(false);
     let js = browser::hydrated();
+    // After logging in again the server has forgotten this device's push address
+    // (APP004, AU007); a device whose notifications are on tells it again.
+    Effect::new(move |_| {
+        browser::push_status(|status| {
+            if status.starts_with("on\n") {
+                renew_on_server();
+            }
+        });
+    });
     view! {
         <div class="home-layout" data-js=move || js.get().then_some("")>
             <CreateToggle open=create_open/>

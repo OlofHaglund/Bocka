@@ -79,7 +79,7 @@ async fn unknown_and_malformed_tokens_are_unauthenticated(pool: PgPool) {
 async fn logout_deletes_the_row_and_only_that_one(pool: PgPool) {
     let a = token(&pool).await;
     let b = token(&pool).await;
-    service::logout(&pool, Some(&a)).await.unwrap();
+    service::logout(&pool, Some(&a), "").await.unwrap();
     assert!(session::authenticate(&pool, &a).await.unwrap().is_none());
     assert!(session::authenticate(&pool, &b).await.unwrap().is_some());
     assert_eq!(sessions(&pool).await, 1);
@@ -89,8 +89,8 @@ async fn logout_deletes_the_row_and_only_that_one(pool: PgPool) {
 #[sqlx::test]
 async fn logout_without_a_valid_session_is_harmless(pool: PgPool) {
     let a = token(&pool).await;
-    service::logout(&pool, None).await.unwrap();
-    service::logout(&pool, Some(&session::new_token().unwrap()))
+    service::logout(&pool, None, "").await.unwrap();
+    service::logout(&pool, Some(&session::new_token().unwrap()), "")
         .await
         .unwrap();
     assert!(session::authenticate(&pool, &a).await.unwrap().is_some());

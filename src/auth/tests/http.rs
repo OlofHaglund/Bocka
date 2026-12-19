@@ -8,10 +8,13 @@ use leptos::server_fn::ServerFn;
 use sqlx::PgPool;
 
 use super::{harness::*, *};
-use crate::auth::{
-    api::{ChangePassword, Login, Logout, Setup},
-    middleware::{is_private, page_redirect},
-    session,
+use crate::{
+    auth::{
+        api::{ChangePassword, Login, Logout, LogoutOthers, Setup},
+        middleware::{is_private, page_redirect},
+        session,
+    },
+    reminders::{keys, store},
 };
 
 /// A form body of the setup function.
@@ -802,4 +805,313 @@ async fn logout_without_a_session_goes_to_login(pool: PgPool) {
             .unwrap()
             .is_some()
     );
+}
+
+// ---- log out on all other devices (APP004) ---------------------------------------
+
+/// The push endpoint of test device `n`.
+fn push_endpoint(n: usize) -> String {
+    format!("https://fcm.googleapis.com/fcm/send/device{n}")
+}
+
+/// Stores the push subscriptions of the devices 1, 2 and 3.
+async fn subscribe_three(pool: &PgPool) {
+    let key = keys::load_or_create(pool).await.unwrap().public;
+    for n in 1..=3 {
+        store::save(pool, &push_endpoint(n), &key, "AAAAAAAAAAAAAAAAAAAAAA")
+            .await
+            .unwrap();
+    }
+}
+
+/// The endpoints of all stored push subscriptions, oldest first.
+async fn push_endpoints(pool: &PgPool) -> Vec<String> {
+    let mut conn = pool.acquire().await.unwrap();
+    let all = store::all(&mut conn).await.unwrap();
+    all.into_iter().map(|s| s.endpoint).collect()
+}
+
+/// True when `token` is a valid session.
+async fn is_logged_in(pool: &PgPool, token: &str) -> bool {
+    session::authenticate(pool, token).await.unwrap().is_some()
+}
+
+/// APP004-A3: the other sessions end (a replayed cookie goes to `/login`), this one
+/// keeps working with the same cookie, and only this browser's push subscription stays.
+#[sqlx::test]
+async fn logout_others_keeps_only_this_session_and_subscription(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    let others = [
+        session::create(&pool).await.unwrap().token,
+        session::create(&pool).await.unwrap().token,
+    ];
+    subscribe_three(&pool).await;
+    let body = format!("endpoint={}", enc(&push_endpoint(2)));
+    let reply = send(
+        &router,
+        Call::post(LogoutOthers::PATH, body).session(&token),
+    )
+    .await;
+    assert!(
+        redirects_to(&reply, "/settings?notice=others_logged_out"),
+        "{}",
+        reply.location()
+    );
+    assert!(
+        !reply
+            .set_cookies()
+            .iter()
+            .any(|c| c.starts_with("session=")),
+        "the cookie is not replaced or cleared"
+    );
+    assert_eq!(sessions(&pool).await, 1);
+    for other in &others {
+        let replay = send(&router, Call::get("/").session(other)).await;
+        assert!(redirects_to(&replay, "/login"), "{}", replay.location());
+    }
+    let page = send(&router, Call::get("/settings").session(&token)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    assert_eq!(push_endpoints(&pool).await, [push_endpoint(2)]);
+}
+
+/// APP004-A3: a missing, empty, unknown or hostile `endpoint` keeps no subscription,
+/// is never stored and is not echoed; the other sessions still end.
+#[sqlx::test]
+async fn logout_others_with_an_unknown_endpoint_keeps_no_subscription(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    let hostile = [
+        "https://fcm.googleapis.com/fcm/send/EVIL".to_owned(),
+        "https://evil.test/EVIL".to_owned(),
+        "' OR '1'='1' -- EVIL".to_owned(),
+        "%EVIL%".to_owned(),
+        "<script>EVIL</script>".to_owned(),
+        "EVIL\r\nSet-Cookie: session=EVIL".to_owned(),
+        // A known address with something added is not that address.
+        format!("{} EVIL", push_endpoint(2)),
+    ];
+    let mut bodies = vec![String::new(), "endpoint=".to_owned()];
+    bodies.extend(hostile.iter().map(|e| format!("endpoint={}", enc(e))));
+    for body in bodies {
+        let other = session::create(&pool).await.unwrap().token;
+        subscribe_three(&pool).await;
+        let reply = send(
+            &router,
+            Call::post(LogoutOthers::PATH, body.clone()).session(&token),
+        )
+        .await;
+        assert!(
+            redirects_to(&reply, "/settings?notice=others_logged_out"),
+            "{body}: {}",
+            reply.location()
+        );
+        assert!(!reply.body.contains("EVIL"), "{body}: {}", reply.body);
+        assert!(!format!("{:?}", reply.headers).contains("EVIL"), "{body}");
+        assert!(push_endpoints(&pool).await.is_empty(), "{body}");
+        assert!(!is_logged_in(&pool, &other).await, "{body}");
+        assert!(is_logged_in(&pool, &token).await, "{body}");
+    }
+}
+
+/// APP004-A3: an `endpoint` with a NUL byte (which Postgres refuses as text) counts
+/// as none: the other devices are logged out all the same.
+#[sqlx::test]
+async fn logout_others_with_a_nul_in_the_endpoint_still_logs_out(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    let other = session::create(&pool).await.unwrap().token;
+    subscribe_three(&pool).await;
+    let reply = send(
+        &router,
+        Call::post(LogoutOthers::PATH, "endpoint=a%00b").session(&token),
+    )
+    .await;
+    assert!(
+        redirects_to(&reply, "/settings?notice=others_logged_out"),
+        "{}",
+        reply.location()
+    );
+    assert!(!is_logged_in(&pool, &other).await);
+    assert!(push_endpoints(&pool).await.is_empty());
+}
+
+/// APP004-A2: with a foreign, `null` or missing `Origin` nothing changes.
+#[sqlx::test]
+async fn logout_others_with_a_bad_origin_changes_nothing(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    let other = session::create(&pool).await.unwrap().token;
+    subscribe_three(&pool).await;
+    for origin in BAD_ORIGINS {
+        let call = Call::post(LogoutOthers::PATH, "endpoint=")
+            .session(&token)
+            .origin(origin);
+        let reply = send(&router, call).await;
+        assert!(
+            redirects_to(&reply, "/settings?error=origin"),
+            "{origin:?}: {}",
+            reply.location()
+        );
+        assert!(is_logged_in(&pool, &token).await, "{origin:?}");
+        assert!(is_logged_in(&pool, &other).await, "{origin:?}");
+        assert_eq!(push_endpoints(&pool).await.len(), 3, "{origin:?}");
+    }
+}
+
+/// APP004-A3: without a session (no, malformed, unknown, logged-out or expired
+/// cookie) the reply goes to `/login` and nothing changes.
+#[sqlx::test]
+async fn logout_others_without_a_valid_session_changes_nothing(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    let ended = session::create(&pool).await.unwrap().token;
+    session::delete(&pool, &ended).await.unwrap();
+    let expired = session::create(&pool).await.unwrap().token;
+    sqlx::query(
+        "UPDATE sessions SET expires_at = now() - interval '1 second' WHERE token_hash = $1",
+    )
+    .bind(session::hash_token(&expired))
+    .execute(&pool)
+    .await
+    .unwrap();
+    subscribe_three(&pool).await;
+    for cookie in [
+        None,
+        Some(String::new()),
+        Some("garbage".to_owned()),
+        Some(session::new_token().unwrap()),
+        Some(ended),
+        Some(expired),
+    ] {
+        let mut call = Call::post(LogoutOthers::PATH, "endpoint=");
+        if let Some(value) = &cookie {
+            call = call.session(value);
+        }
+        let reply = send(&router, call).await;
+        assert!(
+            redirects_to(&reply, "/login"),
+            "{cookie:?}: {}",
+            reply.location()
+        );
+        assert!(is_logged_in(&pool, &token).await, "{cookie:?}");
+        assert_eq!(push_endpoints(&pool).await.len(), 3, "{cookie:?}");
+    }
+}
+
+/// The settings page has both buttons in forms posting to their function with the
+/// hidden `endpoint` field, and shows the confirmation only for its notice code.
+#[sqlx::test]
+async fn settings_page_shows_logout_others_and_its_notice(pool: PgPool) {
+    const NOTICE: &str = "Logged out on all other devices.";
+    let (router, token) = owner(&pool).await;
+    let html = send(&router, Call::get("/settings").session(&token))
+        .await
+        .body;
+    for (path, button) in [
+        (Logout::PATH, "Log out</button>"),
+        (LogoutOthers::PATH, "Log out on all other devices"),
+    ] {
+        let start = html.find(path).expect("form action");
+        let form = &html[start..start + html[start..].find("</form>").unwrap()];
+        assert!(form.contains(button), "{form}");
+        assert!(form.contains("type=\"hidden\""), "{form}");
+        assert!(form.contains("name=\"endpoint\""), "{form}");
+    }
+    assert!(!html.contains(NOTICE));
+    let after = send(
+        &router,
+        Call::get("/settings?notice=others_logged_out").session(&token),
+    )
+    .await;
+    assert_eq!(after.status, StatusCode::OK);
+    assert!(after.body.contains(NOTICE));
+}
+
+// ---- log out and this browser's push subscription (APP004-A4) ----------------------
+
+/// APP004-A4: logging out removes the subscription with exactly the sent address and
+/// no other, and ends only this session.
+#[sqlx::test]
+async fn logout_removes_only_the_sent_push_subscription(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    let other = session::create(&pool).await.unwrap().token;
+    subscribe_three(&pool).await;
+    let body = format!("endpoint={}", enc(&push_endpoint(2)));
+    let reply = send(&router, Call::post(Logout::PATH, body).session(&token)).await;
+    assert!(redirects_to(&reply, "/login"), "{}", reply.location());
+    assert!(!is_logged_in(&pool, &token).await);
+    assert!(is_logged_in(&pool, &other).await);
+    assert_eq!(
+        push_endpoints(&pool).await,
+        [push_endpoint(1), push_endpoint(3)]
+    );
+}
+
+/// APP004-A4: a missing, empty, unknown or malformed address (patterns, a prefix,
+/// control characters, NUL, too long) removes no subscription, is not echoed, and
+/// logging out still works.
+#[sqlx::test]
+async fn logout_with_an_unknown_endpoint_removes_no_subscription(pool: PgPool) {
+    let (router, _) = owner(&pool).await;
+    subscribe_three(&pool).await;
+    let mut bodies = vec![String::new(), "endpoint=".to_owned()];
+    bodies.extend(
+        [
+            "https://fcm.googleapis.com/fcm/send/EVIL".to_owned(),
+            "https://fcm.googleapis.com/fcm/send/device".to_owned(),
+            "https://fcm.googleapis.com/%".to_owned(),
+            "' OR '1'='1' -- EVIL".to_owned(),
+            format!("{}\r\nX-Evil: EVIL", push_endpoint(2)),
+            format!("{}\0", push_endpoint(2)),
+            format!("https://fcm.googleapis.com/{}", "x".repeat(8000)),
+        ]
+        .iter()
+        .map(|e| format!("endpoint={}", enc(e))),
+    );
+    for body in bodies {
+        let label: String = body.chars().take(80).collect();
+        let token = session::create(&pool).await.unwrap().token;
+        let reply = send(&router, Call::post(Logout::PATH, body).session(&token)).await;
+        assert!(
+            redirects_to(&reply, "/login"),
+            "{label}: {}",
+            reply.location()
+        );
+        assert!(!reply.body.contains("EVIL"), "{label}");
+        assert!(!format!("{:?}", reply.headers).contains("EVIL"), "{label}");
+        assert!(!is_logged_in(&pool, &token).await, "{label}");
+        assert_eq!(push_endpoints(&pool).await.len(), 3, "{label}");
+    }
+}
+
+/// APP004-A4: without a valid session (no, unknown or expired cookie) a known address
+/// removes nothing; the reply still goes to `/login`.
+#[sqlx::test]
+async fn logout_without_a_valid_session_removes_no_subscription(pool: PgPool) {
+    let (router, expired) = owner(&pool).await;
+    time_travel(&pool, "400 days").await;
+    subscribe_three(&pool).await;
+    for cookie in [None, Some(session::new_token().unwrap()), Some(expired)] {
+        let mut call = Call::post(Logout::PATH, format!("endpoint={}", enc(&push_endpoint(2))));
+        if let Some(value) = &cookie {
+            call = call.session(value);
+        }
+        let reply = send(&router, call).await;
+        assert!(redirects_to(&reply, "/login"), "{}", reply.location());
+        assert_eq!(push_endpoints(&pool).await.len(), 3);
+    }
+}
+
+/// APP004-A2, A4: a logout with a foreign, `null` or missing `Origin` and a known
+/// address removes neither the session nor the subscription.
+#[sqlx::test]
+async fn logout_with_a_bad_origin_removes_no_subscription(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    subscribe_three(&pool).await;
+    for origin in BAD_ORIGINS {
+        let body = format!("endpoint={}", enc(&push_endpoint(2)));
+        let call = Call::post(Logout::PATH, body)
+            .session(&token)
+            .origin(origin);
+        let reply = send(&router, call).await;
+        assert!(redirects_to(&reply, "/?error=origin"), "{origin:?}");
+        assert!(is_logged_in(&pool, &token).await, "{origin:?}");
+        assert_eq!(push_endpoints(&pool).await.len(), 3, "{origin:?}");
+    }
 }

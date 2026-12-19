@@ -556,6 +556,7 @@ dialog.modal::backdrop { background: var(--backdrop); }
 .settings-page h2 { margin: 0 0 0.5rem; font-size: 1.125rem; }
 .settings-page p { margin: 0 0 0.75rem; }
 .settings-page form { max-width: 24rem; }
+.settings-page form + form { margin-top: 1.25rem; }
 .settings-page .warning { color: var(--error); }
 .button-link {
   display: inline-block;

@@ -42,21 +42,26 @@ impl std::fmt::Debug for Subscription {
     }
 }
 
+/// Whether a stored endpoint can have this text at all: not empty, not too long and
+/// without control characters.
+fn can_be_stored(endpoint: &str) -> bool {
+    !endpoint.is_empty()
+        && endpoint.chars().count() <= MAX_ENDPOINT_CHARS
+        && !endpoint.chars().any(char::is_control)
+}
+
 /// Deletes the subscription whose endpoint equals `endpoint` exactly (APP005): a
 /// bound parameter, no pattern, so `%` and `*` match nothing. An empty, too long or
 /// control-character value (a NUL cannot even reach Postgres) deletes nothing
 /// without a query; no stored endpoint has such characters (endpoint rules). An unknown endpoint is not an error.
 /// Returns how many rows were deleted (0 or 1); only that count is logged.
-pub async fn remove(pool: &PgPool, endpoint: &str) -> Result<u64, TaskError> {
-    if endpoint.is_empty()
-        || endpoint.chars().count() > MAX_ENDPOINT_CHARS
-        || endpoint.chars().any(char::is_control)
-    {
+pub async fn remove<'e>(db: impl sqlx::PgExecutor<'e>, endpoint: &str) -> Result<u64, sqlx::Error> {
+    if !can_be_stored(endpoint) {
         return Ok(0);
     }
     let removed = sqlx::query("DELETE FROM push_subscriptions WHERE endpoint = $1")
         .bind(endpoint)
-        .execute(pool)
+        .execute(db)
         .await?
         .rows_affected();
     leptos::logging::log!("push subscription removed: count={removed}");
@@ -165,6 +170,25 @@ pub async fn delete_all(conn: &mut PgConnection) -> Result<u64, sqlx::Error> {
         .rows_affected();
     leptos::logging::log!("push subscriptions deleted: {removed}");
     Ok(removed)
+}
+
+/// Deletes every subscription except the one with exactly `endpoint` (an unknown or
+/// empty one keeps none); returns how many. Used when the owner logs out all other
+/// devices (APP004).
+pub async fn delete_others(
+    conn: &mut sqlx::PgConnection,
+    endpoint: &str,
+) -> Result<u64, sqlx::Error> {
+    let keep = if can_be_stored(endpoint) {
+        endpoint
+    } else {
+        ""
+    };
+    let removed = sqlx::query("DELETE FROM push_subscriptions WHERE endpoint <> $1")
+        .bind(keep)
+        .execute(conn)
+        .await?;
+    Ok(removed.rows_affected())
 }
 
 /// Number of stored subscriptions.
