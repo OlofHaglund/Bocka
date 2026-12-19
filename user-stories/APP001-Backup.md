@@ -55,7 +55,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A2 | The export is an explicit list of fields (backup-format.md); no secret table or column is read. | Test that the file contains no hash, token, subscription or key. |
 | A3 | `Cache-Control: private, no-store`, `Content-Disposition: attachment`. | Header tests. |
 | A4 | Content is JSON with `Content-Type: application/json` and `X-Content-Type-Options: nosniff` (not executable as script); no CORS headers, so cross-site `fetch` cannot read it; SameSite=Lax. | Header tests. |
-| A5 | Bounded data (limits: 2000 tasks etc.); one consistent read transaction; ingress rate limit (GAP-6). | Log each export with its size. |
+| A5 | Bounded data (limits: 2000 tasks etc.); one consistent read transaction; ingress rate limit (optional, [deployment.md](../design/deployment.md)). | Log each export with its size. |
 
 ### Validation checks (tests)
 - With a session the file is valid JSON in format version 1 with every task (active and completed), tag, view and event and all their fields; ids are the public UUIDs; references are consistent.

@@ -65,7 +65,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A3 | Zone allow-list loaded from `pg_timezone_names`; length at most 64; anything else (including POSIX strings, offsets and abbreviations not in the list) is `UTC`; the zone is a bound parameter only; dates are computed in one statement together with the list. Changing the cookie only changes the owner's own view of "today" (GAP-41). | Test of every hostile value (below); count of fallbacks to UTC is logged at debug level without the value. |
 | A4 | The inactive control is markup only: Pinned Views renders a heading and an empty list; **no** server function, route or SQL exists for it; the story that activates one adds its function with session, `guard()`, validation and its own abuse cases (GAP-47). | Test that the server-function registry and routes contain only the known names; test the SSR HTML of the pane. |
 | A5 | `Cache-Control: private, no-store` on `/` with any query and on the server functions (conventions); the view is not a cache key for shared data because the page depends on the session and the `tz` cookie. | Header test on `/?view=today`, `?view=all` and `?view=zzz`. |
-| A6 | Two queries bounded by `LIMIT 500` and the `tasks(created_at, id)` index; instance caps (TK001); rate limiting at the ingress (GAP-6). | Slow-query log over 200 ms (TK002). |
+| A6 | Two queries bounded by `LIMIT 500` and the `tasks(created_at, id)` index; instance caps (TK001); rate limiting at the ingress (optional, [deployment.md](../design/deployment.md)). | Slow-query log over 200 ms (TK002). |
 
 ### Validation checks (tests)
 Database tests (in `src/tasks/tests.rs`; time is set by `now` or backdated columns, dates relative to today in the zone used):

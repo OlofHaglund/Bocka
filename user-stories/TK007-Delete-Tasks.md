@@ -50,7 +50,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | Abuse case | Preventive | Detective |
 |---|---|---|
 | A1 | Origin guard and session first; handles only in POST bodies. | Origin rejections and unauthenticated calls logged. |
-| A2 | Accepted: whoever holds the session is the owner (AU003); backups (APP001) are the recovery path. Deleting is one task per call; ingress rate limit (GAP-6). | Each delete logged (id only); a count per minute is visible in the log. |
+| A2 | Accepted: whoever holds the session is the owner (AU003); backups (APP001) are the recovery path. Deleting is one task per call; ingress rate limit (optional, [deployment.md](../design/deployment.md)). | Each delete logged (id only); a count per minute is visible in the log. |
 | A3 | A token is single use (the row is deleted by the undo, in the instance lock), valid 60 seconds, a random UUID; the task comes back with its old handle only if no task has it; limits are checked as for a create; malformed or unknown tokens give `undo_gone`. | Undo failures logged with the code. |
 | A4 | Snapshots older than 60 seconds are purged by the scheduler loop; at most one snapshot per deleted task; the existing create rate limit (20 per minute) bounds the loop. | Log the purge count. |
 | A5 | Strict UUID parsing; unknown and malformed give the same `task_gone`. | Code review; tests. |

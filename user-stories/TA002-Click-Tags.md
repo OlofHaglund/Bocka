@@ -85,7 +85,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A4 | Page redirect to `/login`; `list_tasks` checks `Option<Authenticated>`, none is 401 with no rows and no tag lookup. | Test of 401 and no data. |
 | A5 | Link `href` is built from the handle (`tag:` + UUID) only; the name is a text node; no name in any attribute; names follow TA001 syntax. | Rendering tests in pane and row (below). |
 | A6 | Redirects are rebuilt from the parsed `View` (canonical text), never from the raw field; an unknown handle ends on the page as Today (nothing is disclosed by the redirect). | Redirect tests with hostile `view` values. |
-| A7 | Fixed queries, `LIMIT 500`, index on `task_tags(tag_id)` and `tasks(created_at, id)`; at most 2000 tasks; ingress rate limit (GAP-6). | Slow-query log over 200 ms (TK002). |
+| A7 | Fixed queries, `LIMIT 500`, index on `task_tags(tag_id)` and `tasks(created_at, id)`; at most 2000 tasks; ingress rate limit (optional, [deployment.md](../design/deployment.md)). | Slow-query log over 200 ms (TK002). |
 | A8 | `Cache-Control: private, no-store` on `/` with any query and on the server functions. | Header test on `/?view=tag:<uuid>`. |
 
 ### Validation checks (tests)

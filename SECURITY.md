@@ -55,7 +55,8 @@ Out of scope:
 - known and accepted gaps listed in [known-gaps.md](known-gaps.md) — for
   example GAP-61: a fresh instance can be claimed by whoever opens `/setup`
   first, so complete setup before making it public,
-- denial of service by volume (rate limiting belongs at the proxy, GAP-6).
+- denial of service by volume: that limit belongs at the reverse proxy (the app
+  itself only limits failed logins).
 
 ## Security design
 
