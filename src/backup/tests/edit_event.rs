@@ -8,8 +8,10 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::tasks::{
+    edit::update_dates,
     event_store::{delete_event_at, get_event, update_event},
     events::EventForm,
+    recurrence::RecurFields,
     service::set_completed,
 };
 
@@ -178,7 +180,6 @@ async fn odd_remembered_dates_do_no_harm(pool: PgPool) {
 /// EV003 keeps the pause of a task that is completed or no longer repeats; the backup
 /// of such an event must still restore (APP002).
 #[sqlx::test]
-#[ignore = "BUG: the export lists pauses of finished tasks, which the restore refuses (backup_refs)"]
 async fn a_pause_of_a_finished_task_does_not_spoil_the_backup(pool: PgPool) {
     let (router, token) = owner(&pool).await;
     let mut file = good_file();
@@ -203,4 +204,96 @@ async fn a_pause_of_a_finished_task_does_not_spoil_the_backup(pool: PgPool) {
     update_event(&pool, &id(401), &form, None).await.unwrap();
     let backup = exported(&router, &token).await;
     restore_ok(&router, &token, &backup).await;
+}
+
+/// The handles of all stored event pauses, in order.
+async fn stored_pauses(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT t.public_id::text FROM event_pauses p JOIN tasks t ON t.id = p.task_id
+          ORDER BY t.public_id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// A weekly task, its rule active or ended by its last check.
+fn weekly(n: u32, active: bool) -> Value {
+    let mut t = task(n, "weekly");
+    set(&mut t, "due_date", json!("2026-11-16"));
+    let mut r = rule("weekly", None, None, Some(1), None, None, "2026-11-16");
+    if !active {
+        set(&mut t, "completed_at", json!("2026-11-16T10:00:00Z"));
+        set(&mut r, "active", json!(false));
+    }
+    set(&mut t, "recurrence", r);
+    t
+}
+
+/// A file with one event that pauses all of `tasks`, as version 0.2.0 wrote it.
+fn pausing(tasks: Vec<Value>) -> Value {
+    let pauses: Vec<Value> = tasks.iter().map(|t| t["id"].clone()).collect();
+    let event = json!({
+        "id": id(401), "name": "Trip", "start_date": "2026-12-20", "end_date": "2026-12-27",
+        "tags": [id(1)], "pauses": pauses, "created_at": "2026-03-01T09:00:00Z"
+    });
+    file(vec![tag(1, "T")], tasks, vec![], vec![event])
+}
+
+/// A file of version 0.2.0 with pauses of a completed task, of one whose rule was
+/// removed and of an active one restores with the active one only.
+#[sqlx::test]
+async fn an_old_file_with_stale_pauses_restores_without_them(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    let tasks = vec![weekly(1, false), task(2, "no rule"), weekly(3, true)];
+    restore_ok(&router, &token, &pausing(tasks)).await;
+    assert_eq!(stored_pauses(&pool).await, [id(103)]);
+    let after = exported(&router, &token).await;
+    assert_eq!(after["events"][0]["pauses"], json!([id(103)]));
+    assert_eq!(after["tasks"].as_array().unwrap().len(), 3);
+}
+
+/// The limit of 50 pauses counts the active ones: with 50 of them and more stale ones a
+/// file restores, with 51 it is refused and changes nothing.
+#[sqlx::test]
+async fn only_active_pauses_count_for_the_limit(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    let tasks = |active: u32| -> Vec<Value> {
+        (1..=active)
+            .map(|n| weekly(n, true))
+            .chain((61..=63).map(|n| weekly(n, false)))
+            .chain([task(64, "no rule")])
+            .collect()
+    };
+    restore_ok(&router, &token, &pausing(tasks(50))).await;
+    let want: Vec<String> = (101..=150).map(id).collect();
+    assert_eq!(stored_pauses(&pool).await, want);
+    let before = exported(&router, &token).await;
+    let reply = restore(&router, Restore::new(&token, bytes(&pausing(tasks(51))))).await;
+    let code = error_code(&reply);
+    assert!(code.starts_with("event_pauses"), "{code}");
+    assert_eq!(exported(&router, &token).await, before);
+}
+
+/// The export leaves out the pauses of a completed task and of one whose rule was
+/// removed, and keeps the active one; the database keeps them all.
+#[sqlx::test]
+async fn stale_event_pauses_are_left_out_of_the_export(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    let mut once = weekly(1, true);
+    set(&mut once["recurrence"], "until", json!("2026-11-16"));
+    let file = pausing(vec![once, weekly(2, true), weekly(3, true)]);
+    restore_ok(&router, &token, &file).await;
+    set_completed(&pool, &id(101), true, "2026-11-16", "UTC", None)
+        .await
+        .unwrap();
+    let no_rule = RecurFields::default();
+    update_dates(&pool, &id(102), "2026-11-16", "", &no_rule, "")
+        .await
+        .unwrap();
+    assert_eq!(stored_pauses(&pool).await, [id(101), id(102), id(103)]);
+    let backup = exported(&router, &token).await;
+    assert_eq!(backup["events"][0]["pauses"], json!([id(103)]));
+    restore_ok(&router, &token, &backup).await;
+    assert_eq!(exported(&router, &token).await, backup);
 }

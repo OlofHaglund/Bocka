@@ -586,7 +586,13 @@ fn check_event(
 ) -> Result<CheckedEvent, BackupError> {
     let id = check_id(event.id.as_deref(), ids, "events", index)?;
     let tags = check_refs(&event.tags, known.tags, "events", index)?.join(" ");
-    let pauses = check_refs(&event.pauses, known.recurring, "events", index)?.join(" ");
+    // Version 0.2.0 also exported pauses of tasks that were finished or no longer
+    // repeated; they have no effect and are dropped, so such a file still restores.
+    let pauses: Vec<String> = check_refs(&event.pauses, known.tasks, "events", index)?
+        .into_iter()
+        .filter(|task| known.recurring.contains(task))
+        .collect();
+    let pauses = pauses.join(" ");
     let checked = validate_event(&EventForm {
         name: event.name.as_deref().unwrap_or(""),
         start: event.start_date.as_deref().unwrap_or(""),

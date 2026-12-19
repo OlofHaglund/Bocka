@@ -324,7 +324,7 @@ async fn read_views(conn: &mut PgConnection) -> Result<Vec<v1::View>, sqlx::Erro
 /// pin instant.
 type EventRow = (i64, String, String, String, String, String, Option<String>);
 
-/// All events with their tags, the tasks they pause and the stored task phases,
+/// All events with their tags, the active recurring tasks they pause and the stored task phases,
 /// oldest first.
 async fn read_events(conn: &mut PgConnection) -> Result<Vec<v1::Event>, sqlx::Error> {
     let rows: Vec<EventRow> = sqlx::query_as(concat!(
@@ -344,7 +344,9 @@ async fn read_events(conn: &mut PgConnection) -> Result<Vec<v1::Event>, sqlx::Er
     .await?;
     let pause_links: Vec<(i64, String)> = sqlx::query_as(
         "SELECT p.event_id, t.public_id::text
-           FROM event_pauses p JOIN tasks t ON t.id = p.task_id",
+           FROM event_pauses p
+           JOIN tasks t ON t.id = p.task_id AND t.completed_at IS NULL
+           JOIN task_recurrence r ON r.task_id = t.id AND r.active",
     )
     .fetch_all(&mut *conn)
     .await?;

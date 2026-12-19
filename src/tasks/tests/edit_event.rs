@@ -1316,6 +1316,48 @@ async fn a_date_put_inside_a_period_stays(pool: PgPool) {
     assert_eq!(due(&pool, &task).await, "2026-11-11");
 }
 
+/// EV003: a task the owner put inside event B stays there when event A, which pauses it
+/// too, is shortened, moved, stops pausing it or is deleted, also through deleting its
+/// only tag (TA004), and also after A had moved it. Only A's new period moves it out.
+#[sqlx::test]
+async fn a_date_put_inside_another_event_stays(pool: PgPool) {
+    let tag = used_tag(&pool).await;
+    for (i, end) in ENDS.into_iter().map(Some).chain([None]).enumerate() {
+        let (_, only) = insert_tag(&pool, &format!("only{i}")).await;
+        let task = starting(&pool, "t", "2026-11-09", "2026-11-07", MONDAYS).await;
+        let b = form("B", "2026-11-23", "2026-11-29", &tag, &task);
+        event(&pool, &b).await;
+        let a = form("A", "2026-11-09", "2026-11-15", &only, &task);
+        let ev = event(&pool, &a).await;
+        assert_eq!(due(&pool, &task).await, "2026-11-16", "moved by A");
+        update_dates(&pool, &task, "2026-11-25", "2026-11-24", &MONDAYS, "")
+            .await
+            .unwrap();
+        match end {
+            Some(end) => end.apply(&pool, &ev, &a, Some(NOW)).await,
+            None => {
+                delete_tag(&pool, &only, &ev).await.unwrap();
+                assert_eq!(code(&get_event(&pool, &ev).await), "view_gone");
+            }
+        }
+        let want = ("2026-11-25".to_owned(), "2026-11-24".to_owned());
+        assert_eq!(dates(&pool, &task).await, want, "{end:?}");
+        assert_eq!(remembered(&pool, &task).await, None, "{end:?}");
+        if matches!(end, Some(End::Shortened)) {
+            let longer = EventForm {
+                end: "2026-11-25",
+                ..a
+            };
+            save(&pool, &ev, &longer).await;
+            assert_eq!(due(&pool, &task).await, "2026-11-30", "past A and B");
+        }
+        sqlx::query("DELETE FROM events")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+}
+
 /// EV003, TK007: a moved task that is deleted and brought back still goes back when the
 /// event is deleted afterwards.
 #[sqlx::test]

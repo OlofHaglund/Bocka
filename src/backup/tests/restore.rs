@@ -858,26 +858,30 @@ async fn ids_and_references_are_checked(pool: PgPool) {
             "backup_refs",
         ),
         (
-            "pause on a non-recurring task",
-            ev(json!([id(102)])),
-            "backup_refs",
-        ),
-        (
-            "pause on an ended rule",
-            ev(json!([id(103)])),
+            "pause on a missing task next to a dropped one",
+            ev(json!([id(102), id(999)])),
             "backup_refs",
         ),
     ];
     for (what, f, want) in cases {
         refused(&router, &token, &before, bytes(&f), want, what).await;
     }
-    // A valid pause on the recurring task restores.
-    let ok = restore(&router, Restore::new(&token, bytes(&ev(json!([id(101)]))))).await;
-    assert!(
-        ok.location().starts_with("/settings?notice=restored"),
-        "{}",
-        ok.location()
-    );
+    // A pause on the recurring task restores; one on a task without an active rule is
+    // dropped (version 0.2.0 exported those).
+    for (pauses, kept) in [
+        (json!([id(101)]), json!([id(101)])),
+        (json!([id(102)]), json!([])),
+        (json!([id(103)]), json!([])),
+    ] {
+        let ok = restore(&router, Restore::new(&token, bytes(&ev(pauses.clone())))).await;
+        assert!(
+            ok.location().starts_with("/settings?notice=restored"),
+            "{pauses}: {}",
+            ok.location()
+        );
+        let after = exported(&router, &token).await;
+        assert_eq!(after["events"][0]["pauses"], kept, "{pauses}");
+    }
 }
 
 /// APP002-A3: names shared between views and events, an event without tags.

@@ -146,7 +146,8 @@ templates; codes `template_*`). Also:
   top (`backup_json`).
 - Every `id` is a UUID and unique within its list (`backup_ids`); every
   reference (`tags`, `pauses`, `parent`) names a record in the file (`backup_refs`);
-  pauses (of events and event templates) name tasks with an active rule.
+  pauses of event templates name tasks with an active rule. An event's pause of a
+  task without one is dropped: version 0.2.0 exported those, the app now leaves them out.
 - Instants are RFC 3339; `completed_at` and `created_at` may not be in the
   future by more than a day (`backup_values`).
 - A field with the wrong JSON type, or an unknown enum word: `backup_values`.
