@@ -60,7 +60,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A2 | Short, non-escalating windows (no permanent lock). Existing sessions are unaffected by the throttle (90-day sessions, AU003), so the owner keeps working on known devices. Accepted gap GAP-62. | Log global throttle activations with the number of distinct IPs. |
 | A3 | `SameSite=Lax` cookie plus the Origin check on the login function (missing or mismatching `Origin` is rejected); POST only. | Log Origin rejections. |
 | A4 | A new 32-byte CSPRNG token on every login; a presented session cookie is ignored and its row deleted; cookie HttpOnly, Secure, Path=/. | Log session creation with IP. |
-| A5 | sqlx bound parameters; request bodies and passwords are never logged; config `Debug` redacts secrets; generic errors to the client, details only in the server log. | Code review (GAP-24). |
+| A5 | sqlx bound parameters; request bodies and passwords are never logged; config `Debug` redacts secrets; generic errors to the client, details only in the server log. | Code review; the smoke test (`scripts/smoke-deploy.sh`) searches the server log for the values it used. |
 | A6 | Body size limit; password length checked before hashing (max 128); argon2 concurrency semaphore; throttles are checked before hashing. | Log throttle hits. |
 
 ### Validation checks (tests)

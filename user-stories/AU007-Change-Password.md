@@ -58,7 +58,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A2 | A wrong current password counts as a login failure (same per-IP and global throttle as AU002); checked before hashing the new one. | Failures are logged like login failures. |
 | A3 | A successful change deletes every session and creates one new session for this device, in one transaction with the hash update. | Log the number of sessions ended. |
 | A4 | Origin check on the `POST`; `SameSite=Lax`; the current password is required. | Log Origin rejections. |
-| A5 | POST only; passwords are never logged, put in a URL or refilled; `/password` is sent with `Cache-Control: no-store`. | Code review; test that the response has no password. |
+| A5 | POST only; passwords are never logged, put in a URL or refilled; `/password` is sent with `Cache-Control: no-store`. | Code review; test that the response has no password; the smoke test searches the server log for it. |
 
 ### Validation checks (tests)
 - Without a session, `/password` redirects to `/login` and the function changes nothing.

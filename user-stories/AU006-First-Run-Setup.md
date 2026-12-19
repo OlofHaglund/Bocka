@@ -72,7 +72,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A3 | Password 12–128 characters (same rules as change password, AU007); argon2id. | Throttled login failures are logged (AU002). |
 | A4 | Body size limit; length check before hashing; the argon2 semaphore (`password.rs`); setup after setup is refused before hashing; per-IP throttle on setup attempts (shared with login failures). | Log rejected validation counts. |
 | A5 | Origin check on the setup `POST`; `SameSite=Lax` cookie. | Log Origin rejections. |
-| A6 | Passwords are never logged, never placed in a URL and never echoed; the form clears both fields after an error. | Code review; test that the response does not contain the password. |
+| A6 | Passwords are never logged, never placed in a URL and never echoed; the form clears both fields after an error. | Code review; test that the response does not contain the password; the smoke test searches the server log for it. |
 
 ### Validation checks (tests)
 - Fresh database: `/` and `/login` redirect to `/setup`; `/setup` shows the form.

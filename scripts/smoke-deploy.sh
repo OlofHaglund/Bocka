@@ -24,12 +24,17 @@
 # /proc/<pid> of its host PID (UIDs mapped back through its uid_map), and the
 # Postgres container (which has a shell) through `podman exec`.
 #
-# Every check prints PASS, FAIL or SKIP with the DP001 or PB001 abuse-case ID. The exit
-# status is 1 if any check FAILed (SKIPs do not fail). Compose checks are SKIPped
-# when no compose tool (podman compose, docker compose, podman-compose,
-# docker-compose) works.
+# The kube scenario also logs in, changes the password, writes a task, sends
+# rejected input and logs out, and then searches the logs of both containers
+# (before and after the restart) for every password, session token, hash and task
+# text it used. A finding names the kind of value, never the value.
 #
-# Isolation: a throwaway password and env file live in a `mktemp -d` directory,
+# Every check prints PASS, FAIL or SKIP with the abuse-case ID (DP001, PB001, or
+# AU002/AU007 for the log search). The exit status is 1 if any check FAILed (SKIPs
+# do not fail). Compose checks are SKIPped when no compose tool (podman compose,
+# docker compose, podman-compose, docker-compose) works.
+#
+# Isolation: throwaway passwords and an env file live in a `mktemp -d` directory,
 # never the project .env. Host ports 38000 (compose) and 38001 (kube) are used,
 # not 3000/5432. Everything the script creates (pod, containers, volumes,
 # secret, the temporary image tag for compose, the stopped container used to
@@ -66,7 +71,7 @@ while [ $# -gt 0 ]; do
     --only) shift; ONLY="${1:-}" ;;
     --image) shift; IMAGE="${1:-}" ;;
     --expect-labels) EXPECT_LABELS=1 ;;
-    -h|--help) sed -n '2,40p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^set -euo/{/^#/p}' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -74,7 +79,10 @@ done
 case "$ONLY" in ""|kube|compose|image) ;; *) echo "--only takes kube, compose or image" >&2; exit 2 ;; esac
 
 WORK="$(mktemp -d)"
-PASSWORD="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' | head -c 40)"
+# rand: 40 random hex digits (letters and digits only, so no encoding changes them).
+rand() { od -An -N20 -tx1 /dev/urandom | tr -d ' \n'; }
+DB_PASSWORD="$(rand)"
+PASSWORD="$(rand)" # the owner's password
 FAILS=0
 COMPOSE=()
 
@@ -183,6 +191,166 @@ http_create_task() { # base token title
   curl -s -o /dev/null --max-time 20 -H "Origin: $base" -H 'Accept: text/html' \
     -H "Cookie: session=$token" --data-urlencode "title=$3" --data-urlencode 'due_date=' \
     --data-urlencode 'start_date=' --data-urlencode 'view=all' "$base$action"
+}
+
+# ---- log search (AU002-A5, AU006-A6, AU007-A5) -----------------------------
+# Every value that must not be in a log is a line "kind<TAB>value" in this file.
+SECRETS="$WORK/secrets.tsv"
+NEW_PASSWORD="$(rand)"
+# remember KIND VALUE: adds a value to the search. An empty one is a failure: it
+# would mean that the value was not read, so that it is not searched for.
+remember() {
+  if [ -n "$2" ]; then printf '%s\t%s\n' "$1" "$2" >>"$SECRETS"
+  else fail AU002-A5 "no value to search the logs for: $1"; fi
+}
+# kinds_in FILE: prints the kinds of all remembered values found in FILE.
+kinds_in() {
+  local kind value
+  while IFS=$'\t' read -r kind value; do
+    if grep -qaiF -e "$value" "$1"; then echo "$kind"; fi
+  done <"$SECRETS"
+}
+# remember_session NAME TOKEN: the token and its SHA-256 as hex and as a byte list
+# (Rust debug output). The database must hold that hash, or the search is for the
+# wrong value.
+remember_session() {
+  local hex
+  hex="$(printf '%s' "$2" | sha256sum | cut -d' ' -f1)"
+  if [ "$(db_value "select count(*) from sessions where encode(token_hash, 'hex') = '$hex'")" != 1 ]; then
+    fail AU002-A5 "the database does not hold the SHA-256 of the $1 token"
+  fi
+  remember "$1 token" "$2"
+  remember "$1 token hash" "$hex"
+  remember "$1 token hash (bytes)" \
+    "$(printf '%s' "$2" | sha256sum | cut -d' ' -f1 | sed 's/../0x& /g' | xargs printf '%d, ' | sed 's/, $//')"
+}
+# remember_password_hash NAME: the digest part of the stored argon2 hash.
+remember_password_hash() {
+  remember "$1" "$(db_value "select substring(password_hash from '[^\$]+\$') from instance")"
+}
+# db_value SQL: one value from the pod's database.
+db_value() { podman exec "$KUBE_DB" psql -U todo -d todo -tAc "$1" 2>/dev/null || true; }
+# form BASE PAGE FUNCTION TOKEN FIELD=VALUE...: posts to the form action of FUNCTION
+# on PAGE as the browser does; prints the path it redirects to. NEW_TOKEN_FILE gets
+# the new session token, if the answer sets one.
+NEW_TOKEN_FILE="$WORK/new-token"
+form() {
+  local base="$1" page="$2" name="$3" token="$4" action f args=()
+  shift 4
+  action="$(curl -s --max-time 20 -H "Cookie: session=$token" "$base$page" | grep -o "/api/${name}[0-9][0-9]*" | head -1 || true)"
+  [ -n "$action" ] || { echo "no $name form on $page"; return 0; }
+  for f in "$@"; do args+=(--data-urlencode "$f"); done
+  curl -s -D "$WORK/form.hdr" -o /dev/null --max-time 30 -X POST -H "Origin: $base" -H 'Accept: text/html' \
+    -H "Cookie: session=$token" "${args[@]}" "$base$action" || true
+  tr -d '\r' <"$WORK/form.hdr" | sed -n 's/^[Ss]et-[Cc]ookie: session=\([^;]*\).*/\1/p' | head -1 >"$NEW_TOKEN_FILE"
+  tr -d '\r' <"$WORK/form.hdr" | sed -n 's/^[Ll]ocation: //p' | head -1
+}
+# answered ID DESCRIPTION EXPECTED ACTUAL: the request led to the expected page
+# (EXPECTED may end in *).
+answered() {
+  # shellcheck disable=SC2254
+  case "$4" in $3) pass "$1" "$2" ;; *) fail "$1" "$2: led to '$4', expected '$3'" ;; esac
+}
+# save_description BASE TOKEN TASK TEXT: the detail dialog's save function. It is in
+# no form, so its path is read from the WebAssembly file. Digits that follow the path
+# there by chance are cut off one by one.
+save_description() {
+  local base="$1" token="$2" wasm action i
+  wasm="$(curl -s --max-time 20 "$base/login" | grep -o '/pkg/[^"]*\.wasm' | head -1 || true)"
+  curl -s --max-time 60 -o "$WORK/app.wasm" "$base$wasm" || true
+  action="$(LC_ALL=C grep -oa '/api/update_task_description[0-9][0-9]*' "$WORK/app.wasm" | head -1 || true)"
+  for ((i = 0; i < 5; i++)); do
+    curl -s -o /dev/null --max-time 20 -H "Origin: $base" -H 'Accept: application/json' -H "Cookie: session=$token" \
+      --data-urlencode "task=$3" --data-urlencode "description=$4" "$base$action" || true
+    [ "$(db_value "select count(*) from tasks where public_id = '$3' and length(description) = ${#4}")" = 1 ] && return 0
+    action="${action%?}"
+  done
+  echo "the description is not in the database"
+  return 1
+}
+# use_app BASE TOKEN: everything that handles a secret or the owner's text, with the
+# session TOKEN of the setup. Two wrong passwords, far below the login limit (10).
+use_app() {
+  local base="$1" token="$2" to task title description rejected wrong wrong_current
+  wrong="$(rand)"; wrong_current="$(rand)"; title="title$(rand)"; description="description$(rand)"; rejected="rejected$(rand)"
+  remember "database password" "$DB_PASSWORD"
+  remember "owner password" "$PASSWORD"
+  remember "wrong login password" "$wrong"
+  remember "wrong current password" "$wrong_current"
+  remember "new password" "$NEW_PASSWORD"
+  # shellcheck disable=SC2016
+  remember "argon2 hash" '$argon2'
+  remember "task title" "$title"
+  remember "task description" "$description"
+  remember "rejected input" "$rejected"
+  remember_password_hash "first password digest"
+  remember_session "setup session" "$token"
+
+  answered AU002-A5 "log search: a login with a wrong password is refused" '/login?error=invalid' \
+    "$(form "$base" /login login '' username=owner "password=$wrong")"
+  answered AU002-A5 "log search: login" / "$(form "$base" /login login '' username=owner "password=$PASSWORD")"
+  token="$(cat "$NEW_TOKEN_FILE")"
+  remember_session "login session" "$token"
+  answered AU007-A5 "log search: a password change with a wrong current password is refused" '/settings?error=current_wrong' \
+    "$(form "$base" /settings change_password "$token" username=owner "current=$wrong_current" "password=$NEW_PASSWORD" "repeat=$NEW_PASSWORD")"
+  answered AU007-A5 "log search: password change" '/settings?notice=password_changed' \
+    "$(form "$base" /settings change_password "$token" username=owner "current=$PASSWORD" "password=$NEW_PASSWORD" "repeat=$NEW_PASSWORD")"
+  token="$(cat "$NEW_TOKEN_FILE")"
+  remember_session "changed session" "$token"
+  remember_password_hash "second password digest"
+
+  answered AU002-A5 "log search: create a task" '/?view=all' \
+    "$(form "$base" / create_task "$token" "title=$title" due_date= start_date= view=all)"
+  task="$(db_value "select public_id from tasks where title = '$title'")"
+  check AU002-A5 "log search: save a description" save_description "$base" "$token" "$task" "$description"
+  # Longer than a title may be, and a backup file that is not JSON.
+  to="$(form "$base" / create_task "$token" "title=$rejected$(printf 'x%.0s' {1..300})" "due_date=$rejected" start_date= view=all)"
+  answered AU002-A5 "log search: an invalid task is refused" '/?view=all&error=*' "$to"
+  to="$(curl -s -o /dev/null -w '%{redirect_url}' --max-time 30 -H "Origin: $base" -H "Cookie: session=$token" \
+    -F "password=$NEW_PASSWORD" -F "file={\"$rejected\": $rejected;filename=backup.json" "$base/settings/restore" || true)"
+  answered AU002-A5 "log search: an invalid backup file is refused" '/settings?error=*' "${to#"$base"}"
+  answered AU002-A5 "log search: logout" /login "$(form "$base" /settings logout "$token" endpoint=)"
+}
+# save_logs RUN: keeps the logs of both containers; waits for the app's last line.
+save_logs() {
+  local i
+  for ((i = 0; i < 10; i++)); do
+    podman logs "$KUBE_APP" >"$WORK/app.$1.log" 2>&1 || true
+    grep -q 'logout: session existed=true' "$WORK/app.$1.log" && break
+    sleep 1
+  done
+  podman logs "$KUBE_DB" >"$WORK/db.$1.log" 2>&1 || true
+}
+# has_lines FILE TEXT...: every text is in FILE; prints the missing ones.
+has_lines() {
+  local file="$1" text missing=0; shift
+  for text in "$@"; do grep -qF -e "$text" "$file" || { echo "missing: $text"; missing=1; }; done
+  return "$missing"
+}
+# search_logs: the saved logs hold the expected lines and none of the values. The
+# search itself is tried first: each value planted in a copy of the log is found.
+search_logs() {
+  local kind value found missed="" n=0 run
+  for run in 1 2; do
+    check AU002-A5 "app log $run has the expected lines" has_lines "$WORK/app.$run.log" \
+      "listening on" "login ok" "login failed (invalid)" "logout: session existed=true"
+    check AU002-A5 "Postgres log $run has the expected line" has_lines "$WORK/db.$run.log" "ready to accept connections"
+  done
+  check AU007-A5 "app log 1 has the lines of setup and password change" has_lines "$WORK/app.1.log" \
+    "setup completed" "password change refused (current_wrong)" "password changed"
+  while IFS=$'\t' read -r kind value; do
+    n=$((n + 1))
+    { cat "$WORK/app.1.log"; printf 'planted: "%s".\n' "$value"; } >"$WORK/planted.log"
+    grep -qxF -e "$kind" <<<"$(kinds_in "$WORK/planted.log")" || missed+="$kind, "
+  done <"$SECRETS"
+  if [ "$n" -gt 0 ] && [ -z "$missed" ]; then pass AU002-A5 "the log search finds each of the $n values when planted"
+  else fail AU002-A5 "the log search does not find planted values ($n tried): ${missed%, }"; fi
+  for n in app.1:"app log before the restart" app.2:"app log after the restart" \
+           db.1:"Postgres log before the restart" db.2:"Postgres log after the restart"; do
+    found="$(kinds_in "$WORK/${n%%:*}.log" | paste -sd, -)"
+    [ -z "$found" ] && pass AU002-A5 "no password, token, hash or task text in the ${n#*:}" \
+      || fail AU002-A5 "the ${n#*:} contains: $found"
+  done
 }
 
 # ---- host-side process inspection (the app image has no shell) -------------
@@ -347,7 +515,7 @@ kube_checks() {
     fail DP001-KUBE "pod/secret/volume named $KUBE_POD/$KUBE_SECRET/$KUBE_VOLUME already exist; refusing to touch them"
     return
   fi
-  sed "s/REPLACE-WITH-RANDOM-LETTERS-AND-DIGITS/$PASSWORD/" deploy/kubernetes/secret.example.yaml >"$WORK/secret.yaml"
+  sed "s/REPLACE-WITH-RANDOM-LETTERS-AND-DIGITS/$DB_PASSWORD/" deploy/kubernetes/secret.example.yaml >"$WORK/secret.yaml"
   if [ "$IMAGE" != "localhost/bocka:dev" ]; then
     # The manifest names localhost/bocka:dev; play a copy that names the image under test.
     sed "s#image: localhost/bocka:dev\$#image: $IMAGE#" deploy/kubernetes/bocka.yaml >"$WORK/bocka.yaml"
@@ -405,6 +573,10 @@ kube_checks() {
   t="$(get_status "$base" /)"
   case "$t" in *"/setup") fail DP001-A6 "after setup GET / still redirects to /setup ($t)" ;; *) pass DP001-A6 "after setup GET / does not redirect to /setup ($t)" ;; esac
 
+  # AU002-A5, AU006-A6, AU007-A5: use the app; the logs go away with the pod.
+  use_app "$base" "$token"
+  save_logs 1
+
   podman kube down "$KUBE_MANIFEST" >"$WORK/down.log" 2>&1 || true
   if podman pod exists "$KUBE_POD"; then fail DP001-A6 "pod still exists after kube down"; else pass DP001-A6 "kube down removed the pod"; fi
   podman volume exists "$KUBE_VOLUME" && pass DP001-A6 "volume $KUBE_VOLUME kept by kube down (no --force)" \
@@ -418,13 +590,26 @@ kube_checks() {
   n="$(podman exec "$KUBE_DB" psql -U todo -d todo -tAc "select count(*) from tasks where title='smoke-task'" 2>&1 || true)"
   [ "$n" = 1 ] && pass DP001-A6 "task survives the restart" || fail DP001-A6 "task lost after restart (count='$n')"
 
+  # A second log after the restart (the throttle counts 3 failures by now, of 10).
+  t="$(rand)"; remember "wrong login password 2" "$t"
+  answered AU002-A5 "log search: a wrong login after the restart is refused" '/login?error=invalid' \
+    "$(form "$base" /login login '' username=owner "password=$t")"
+  answered AU002-A5 "log search: login after the restart" / \
+    "$(form "$base" /login login '' username=owner "password=$NEW_PASSWORD")"
+  token="$(cat "$NEW_TOKEN_FILE")"
+  remember_session "session after the restart" "$token"
+  answered AU002-A5 "log search: logout after the restart" /login \
+    "$(form "$base" /settings logout "$token" endpoint=)"
+
   # reset-password through exec
   if out="$(podman exec "$KUBE_APP" bocka reset-password 2>&1)" && grep -q 'Password cleared' <<<"$out"; then
     pass DP001-OPS "reset-password works through podman exec (kube)"
   else fail DP001-OPS "reset-password via exec failed: $(tr '\n' ' ' <<<"$out" | head -c 300)"; fi
   t="$(get_status "$base" /)"
   case "$t" in *"/setup") pass DP001-OPS "after reset-password GET / redirects to /setup" ;; *) fail DP001-OPS "after reset-password GET / gave '$t'" ;; esac
-  if grep -q "$PASSWORD" <<<"${out:-}"; then fail DP001-A2 "reset-password output contains the database password"; fi
+  if grep -qF -e "$DB_PASSWORD" -e "$PASSWORD" -e "$NEW_PASSWORD" <<<"${out:-}"; then
+    fail DP001-A2 "reset-password output contains a password"
+  fi
 
   # graceful stop
   t0=$SECONDS
@@ -434,6 +619,10 @@ kube_checks() {
     || fail DP001-STOP "app container took ${secs}s to stop (SIGTERM not handled? default timeout is 10 s)"
   state="$(podman container inspect --format '{{.State.ExitCode}}' "$KUBE_APP" 2>/dev/null || echo '?')"
   [ "$state" = 0 ] && pass DP001-STOP "app exit code 0 after SIGTERM" || fail DP001-STOP "app exit code after SIGTERM is $state (137 = killed)"
+
+  # Last, so that the second log holds everything up to the stop.
+  save_logs 2
+  search_logs
 }
 
 # ---- Compose ---------------------------------------------------------------
@@ -453,7 +642,7 @@ compose_checks() {
     return
   fi
   : >"$WORK/empty.env"
-  printf 'POSTGRES_PASSWORD=%s\nAPP_PORT=%s\nAPP_BIND=127.0.0.1\n' "$PASSWORD" "$COMPOSE_PORT" >"$WORK/compose.env"
+  printf 'POSTGRES_PASSWORD=%s\nAPP_PORT=%s\nAPP_BIND=127.0.0.1\n' "$DB_PASSWORD" "$COMPOSE_PORT" >"$WORK/compose.env"
   # compose.yaml builds localhost/bocka:local; reuse the tested image under that tag.
   if ! podman image exists "$COMPOSE_IMAGE"; then
     podman tag "$IMAGE" "$COMPOSE_IMAGE" && TAGGED_COMPOSE_IMAGE=1
