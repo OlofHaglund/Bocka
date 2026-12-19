@@ -309,6 +309,7 @@ async fn round_trip_of_data_made_by_the_app(pool: PgPool) {
                 start: "",
                 tags: "",
                 recur: RecurFields {
+                    until: "",
                     recur: kind,
                     n,
                     unit,
@@ -539,4 +540,78 @@ async fn several_weekdays_round_trip(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(stored, ["1234567", "3", "357"]);
+}
+
+/// `design/backup-format.md`: a last day is exported as `until` (also of an ended
+/// rule), left out for a rule that repeats forever, and survives a restore.
+#[sqlx::test]
+async fn the_last_day_round_trips(pool: PgPool) {
+    use crate::tasks::{
+        recurrence::RecurFields,
+        service::{NewTask, create, set_completed},
+    };
+    let (router, token) = owner(&pool).await;
+    for (title, until) in [
+        ("forever", ""),
+        ("until", "2027-06-30"),
+        ("before due", "2026-12-01"),
+        ("ended", "2026-12-04"),
+    ] {
+        let new = NewTask {
+            title,
+            due: "2026-12-03",
+            recur: RecurFields {
+                recur: "weekly",
+                weekday: "4",
+                until,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        create(&pool, &new, None).await.unwrap();
+    }
+    let ended: String =
+        sqlx::query_scalar("SELECT public_id::text FROM tasks WHERE title = 'ended'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    set_completed(&pool, &ended, true, "2026-12-03", "UTC", None)
+        .await
+        .unwrap();
+    let first = exported(&router, &token).await;
+    let rule_of = |title: &str| {
+        let tasks = first["tasks"].as_array().unwrap();
+        let task = tasks.iter().find(|t| t["title"] == title).unwrap();
+        task["recurrence"].as_object().unwrap().clone()
+    };
+    assert!(!rule_of("forever").contains_key("until"));
+    assert_eq!(rule_of("until")["until"], "2027-06-30");
+    assert_eq!(rule_of("before due")["until"], "2026-12-01");
+    assert_eq!(rule_of("ended")["until"], "2026-12-04");
+    assert_eq!(rule_of("ended")["active"], false);
+
+    let reply = restore(&router, Restore::new(&token, bytes(&first))).await;
+    assert!(
+        reply.location().starts_with("/settings?notice=restored"),
+        "{}",
+        reply.location()
+    );
+    assert_eq!(exported(&router, &token).await, first);
+    let stored: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT r.until::text FROM task_recurrence r JOIN tasks t ON t.id = r.task_id
+          ORDER BY t.title",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let day = |text: &str| Some(text.to_owned());
+    assert_eq!(
+        stored,
+        [
+            day("2026-12-01"),
+            day("2026-12-04"),
+            None,
+            day("2027-06-30")
+        ]
+    );
 }

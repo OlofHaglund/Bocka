@@ -96,6 +96,7 @@ async fn make(pool: &PgPool, due: &str, start: &str, f: [&'static str; 6]) -> St
             weekday: f[3],
             month: f[4],
             day: f[5],
+            until: "",
         },
         remind: "",
     };
@@ -473,5 +474,44 @@ async fn a_picked_day_that_became_today_is_refused(pool: PgPool) {
         assert_eq!(late, "delay_date", "{zone}");
         let in_time = pick(format!("2026-11-08 23:50{offset}")).await;
         assert_eq!(in_time, "ok", "{zone}");
+    }
+}
+
+/// TK001 "Forever or until": a delay may put the task after the last day; it stays
+/// active with its rule unchanged, and the next check completes it. A delay up to the
+/// last day leaves the series as it was.
+#[sqlx::test]
+async fn a_delay_past_the_last_day_ends_at_the_check(pool: PgPool) {
+    let weekly = ["weekly", "", "", "1", "", ""];
+    for (until, to, ends) in [
+        ("2026-11-16", "2026-11-18", true),
+        ("2026-11-16", "2026-11-11", false),
+        ("2026-11-15", "2026-11-11", true),
+    ] {
+        let h = make(&pool, "2026-11-09", "", weekly).await;
+        sqlx::query(
+            "UPDATE task_recurrence SET until = $2::text::date
+              WHERE task_id = (SELECT id FROM tasks WHERE public_id = $1::uuid)",
+        )
+        .bind(&h)
+        .bind(until)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let stored = rule(&pool, &h).await;
+        assert!(
+            stored.contains(&format!("\"until\": \"{until}\"")),
+            "{stored}"
+        );
+        delay(&pool, &h, to).await.unwrap();
+        assert_eq!(rule(&pool, &h).await, stored, "{until} {to}");
+        assert_eq!(dates(&pool, &h).await, pair(to, ""));
+        assert_eq!(snapshot(&pool, &h).await.completed, None);
+        let day = at(&pool, &format!("{to} 12:00+00")).await;
+        check(&pool, &h, to, day).await;
+        let want = if ends { to } else { "2026-11-16" };
+        assert_eq!(dates(&pool, &h).await, pair(want, ""), "{until} {to}");
+        let done = snapshot(&pool, &h).await.completed.is_some();
+        assert_eq!(done, ends, "{until} {to}");
     }
 }

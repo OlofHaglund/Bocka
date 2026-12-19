@@ -218,8 +218,9 @@ pub(crate) async fn insert_rule(
     let int = |v: Option<u32>| v.map(|v| v as i32);
     sqlx::query(
         "INSERT INTO task_recurrence (task_id, kind, n, unit, weekday, month, day, anchor,
-                                      prev_due_date, prev_start_date, active)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::date, $9::text::date, $10::text::date, $11)",
+                                      prev_due_date, prev_start_date, active, until)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::date, $9::text::date, $10::text::date, $11,
+                 $12::text::date)",
     )
     .bind(task_id)
     .bind(&spec.kind)
@@ -232,6 +233,7 @@ pub(crate) async fn insert_rule(
     .bind(rule.prev_due.map(|d| d.to_string()))
     .bind(rule.prev_start.map(|d| d.to_string()))
     .bind(rule.active)
+    .bind(rule.until.map(|d| d.to_string()))
     .execute(&mut *conn)
     .await?;
     Ok(())

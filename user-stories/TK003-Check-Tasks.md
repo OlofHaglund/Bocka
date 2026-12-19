@@ -15,7 +15,7 @@ Shared rules are in [task-model.md](../design/task-model.md) (completion, limits
 - **Result:** success redirects to `/?view=<view>`; failure to `/?view=<view>&error=<code>` (codes: `task_gone`, `task_limit`, `origin`, `server`).
 - **Not limited by a rate limit** (GAP-40): the operation changes one row and is idempotent.
 
-- **Recurring tasks** ([recurrence.md](../design/recurrence.md)): checking moves the task to its next due date instead of completing it, and the check carries the due date the row showed (compare-and-set), so a replay moves it at most once. Unchecking its completed-today row restores the previous dates.
+- **Recurring tasks** ([recurrence.md](../design/recurrence.md)): checking moves the task to its next due date instead of completing it, and the check carries the due date the row showed (compare-and-set), so a replay moves it at most once. Unchecking its completed-today row restores the previous dates. When the next date would be after the rule's last day, the check completes the task for good; unchecking it brings it back with its rule.
 
 ## Abuse Cases
 

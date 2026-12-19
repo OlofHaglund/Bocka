@@ -6,8 +6,8 @@ use std::time::Instant;
 
 use crate::tasks::{
     recurrence::{
-        Pause, RecurError, RecurFields, Rule, Unit, Weekdays, next_due, parse_recurrence,
-        shifted_start, weekday_of,
+        Pause, RecurError, RecurFields, RecurSpec, RecurText, Rule, Unit, Weekdays, next_due,
+        next_due_until, parse_recurrence, parse_until, shifted_start, weekday_of,
     },
     validation::{CalDate, DATE_MAX},
 };
@@ -607,6 +607,7 @@ fn fields<'a>(f: [&'a str; 6]) -> RecurFields<'a> {
         weekday: f[3],
         month: f[4],
         day: f[5],
+        until: "",
     }
 }
 
@@ -891,4 +892,219 @@ fn several_weekdays_skip_missed_and_paused_days() {
         };
         assert_eq!(t(next_due(r, due, due, due, &[pause])), want, "{from}-{to}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// The last day of a rule ("Forever or until")
+// ---------------------------------------------------------------------------
+
+/// TK001-A11: the last day is empty (forever) or a date of the date rules; it may be
+/// before the due date.
+#[test]
+fn parse_until_accepts_dates_and_empty() {
+    let until = |text| {
+        parse_until(&RecurFields {
+            until: text,
+            ..fields(["weekly", "", "", "1", "", ""])
+        })
+    };
+    assert_eq!(until(""), Ok(None));
+    assert_eq!(until(" "), Ok(None));
+    assert_eq!(until("2027-06-30"), Ok(Some(d(2027, 6, 30))));
+    assert_eq!(until("2028-02-29"), Ok(Some(d(2028, 2, 29))));
+    assert_eq!(until("2000-01-01"), Ok(Some(d(2000, 1, 1))));
+    assert_eq!(until("2100-12-31"), Ok(Some(DATE_MAX)));
+}
+
+/// Texts that are not a last day.
+const BAD_UNTIL: [&str; 14] = [
+    "x",
+    "until",
+    "2027-6-30",
+    "2027-06-31",
+    "2027-02-29",
+    "2027-13-01",
+    "2027-00-10",
+    "20270630",
+    "2027-06-30T00:00",
+    "2027-06-30 2027-07-01",
+    "1999-12-31",
+    "2101-01-01",
+    "\u{662}027-06-30",
+    "\u{0}",
+];
+
+/// TK001-A11: anything else is `recur_invalid` (also a date out of range), and so is
+/// any last day, even a good one, without a kind.
+#[test]
+fn parse_until_rejects_everything_else() {
+    for text in BAD_UNTIL {
+        let with = |f| RecurFields {
+            until: text,
+            ..fields(f)
+        };
+        let weekly = with(["weekly", "", "", "1", "", ""]);
+        assert_eq!(parse_until(&weekly), Err(RecurError::Invalid), "{text:?}");
+        assert_eq!(
+            parse_recurrence(&with(["", "", "", "", "", ""]), DUE),
+            Err(RecurError::Invalid),
+            "{text:?}"
+        );
+    }
+    let alone = RecurFields {
+        until: "2027-06-30",
+        ..Default::default()
+    };
+    assert_eq!(parse_recurrence(&alone, DUE), Err(RecurError::Invalid));
+    assert_eq!(parse_recurrence(&alone, None), Err(RecurError::Invalid));
+}
+
+/// "Forever or until": for every kind, a next date on the last day is the next date,
+/// and one day later the rule has ended; without a last day it goes on.
+#[test]
+fn next_due_until_includes_the_last_day_for_every_kind() {
+    let today = d(2026, 11, 8);
+    let unit = |n, unit| Rule::Interval { n, unit };
+    for (rule, due, next, day_before) in [
+        (
+            weekly("1"),
+            d(2026, 11, 9),
+            d(2026, 11, 16),
+            d(2026, 11, 15),
+        ),
+        (
+            weekly("13"),
+            d(2026, 11, 9),
+            d(2026, 11, 11),
+            d(2026, 11, 10),
+        ),
+        (
+            Rule::MonthlyDay { day: 31 },
+            d(2027, 1, 31),
+            d(2027, 2, 28),
+            d(2027, 2, 27),
+        ),
+        (
+            Rule::MonthlyFirst,
+            d(2026, 12, 1),
+            d(2027, 1, 1),
+            d(2026, 12, 31),
+        ),
+        (
+            Rule::MonthlyLast,
+            d(2026, 11, 30),
+            d(2026, 12, 31),
+            d(2026, 12, 30),
+        ),
+        (
+            Rule::Yearly { month: 2, day: 29 },
+            d(2028, 2, 29),
+            d(2029, 2, 28),
+            d(2029, 2, 27),
+        ),
+        (
+            unit(3, Unit::Day),
+            d(2026, 11, 8),
+            d(2026, 11, 11),
+            d(2026, 11, 10),
+        ),
+        (
+            unit(2, Unit::Week),
+            d(2026, 11, 8),
+            d(2026, 11, 22),
+            d(2026, 11, 21),
+        ),
+        (
+            unit(1, Unit::Month),
+            d(2028, 1, 31),
+            d(2028, 2, 29),
+            d(2028, 2, 28),
+        ),
+        (
+            Rule::AfterDone {
+                n: 3,
+                unit: Unit::Day,
+            },
+            d(2026, 11, 1),
+            d(2026, 11, 11),
+            d(2026, 11, 10),
+        ),
+    ] {
+        let at = |until| t(next_due_until(rule, until, due, due, today, &[]));
+        assert_eq!(at(Some(next)), next.to_string(), "{rule:?}");
+        assert_eq!(at(Some(day_before)), "ended", "{rule:?}");
+        assert_eq!(at(None), next.to_string(), "{rule:?}");
+        assert_eq!(at(Some(DATE_MAX)), next.to_string(), "{rule:?}");
+        // The due date itself, and a last day before it.
+        assert_eq!(at(Some(due.min(today))), "ended", "{rule:?}");
+        assert_eq!(at(Some(LONG_AGO)), "ended", "{rule:?}");
+    }
+    // The end of the calendar ends a rule whose last day is that end.
+    let daily = unit(1, Unit::Day);
+    let end = next_due_until(daily, Some(DATE_MAX), DATE_MAX, DATE_MAX, today, &[]);
+    assert_eq!(end, None);
+}
+
+/// A missed series that would only resume after the last day, and a pause that pushes
+/// the date past it, end the rule; up to and including it they do not.
+#[test]
+fn next_due_until_after_missed_days_and_pauses() {
+    let monday = weekly("1");
+    let due = d(2026, 11, 2);
+    // Checked on Wednesday 11-18: the next Monday is 11-23.
+    let missed = |until| {
+        t(next_due_until(
+            monday,
+            Some(until),
+            due,
+            due,
+            d(2026, 11, 18),
+            &[],
+        ))
+    };
+    assert_eq!(missed(d(2026, 11, 22)), "ended");
+    assert_eq!(missed(d(2026, 11, 23)), "2026-11-23");
+    let pause = [Pause {
+        from: d(2026, 11, 9),
+        to: d(2026, 11, 15),
+    }];
+    let paused = |rule, until| t(next_due_until(rule, Some(until), due, due, due, &pause));
+    assert_eq!(paused(monday, d(2026, 11, 15)), "ended");
+    assert_eq!(paused(monday, d(2026, 11, 16)), "2026-11-16");
+    let after = Rule::AfterDone {
+        n: 1,
+        unit: Unit::Week,
+    };
+    assert_eq!(paused(after, d(2026, 11, 15)), "ended");
+    assert_eq!(paused(after, d(2026, 11, 16)), "2026-11-16");
+}
+
+/// The last day goes through the DTO, the picker fields and back for every kind, and
+/// is in the description; without one nothing is added.
+#[test]
+fn the_last_day_survives_the_dto_and_the_picker_fields() {
+    for rule in sample_rules() {
+        for until in [None, Some(d(2027, 6, 30))] {
+            let spec = RecurSpec::new(rule, until);
+            assert_eq!(spec.until, until.map(|u| u.to_string()));
+            let text = RecurText::of_spec(Some(&spec));
+            assert_eq!(text.until, spec.until.clone().unwrap_or_default());
+            assert_eq!(text.to_spec().as_ref(), Some(&spec), "{rule:?}");
+            let want = match until {
+                Some(_) => format!("{} until 2027-06-30", rule.describe()),
+                None => rule.describe(),
+            };
+            assert_eq!(spec.describe(), Some(want));
+            // Forever is left out of the JSON, and JSON without it is forever.
+            let json = serde_json::to_string(&spec).unwrap();
+            assert_eq!(json.contains("until"), until.is_some(), "{json}");
+            assert_eq!(serde_json::from_str::<RecurSpec>(&json).unwrap(), spec);
+        }
+    }
+    assert_eq!(RecurText::of_spec(None), RecurText::default());
+    assert_eq!(RecurText::default().to_spec(), None);
+    let mut bad = RecurText::of_rule(Some(weekly("1")));
+    assert_eq!(bad.until, "");
+    bad.until = "2027-06-31".to_owned();
+    assert_eq!(bad.to_spec(), None);
 }

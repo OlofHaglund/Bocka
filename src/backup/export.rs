@@ -114,7 +114,7 @@ type TaskRow = (
 );
 
 /// One recurrence row: task id, kind, n, unit, weekday, month, day, anchor, active,
-/// previous due and start date.
+/// previous due and start date, last day.
 type RuleRow = (
     i64,
     String,
@@ -125,6 +125,7 @@ type RuleRow = (
     Option<i32>,
     String,
     bool,
+    Option<String>,
     Option<String>,
     Option<String>,
 );
@@ -168,7 +169,8 @@ async fn read_tasks(
     let mut tags = group(links);
     let rules: Vec<RuleRow> = sqlx::query_as(
         "SELECT task_id, kind, n, unit, weekday, month, day, to_char(anchor, 'YYYY-MM-DD'),
-                active, to_char(prev_due_date, 'YYYY-MM-DD'), to_char(prev_start_date, 'YYYY-MM-DD')
+                active, to_char(prev_due_date, 'YYYY-MM-DD'), to_char(prev_start_date, 'YYYY-MM-DD'),
+                to_char(until, 'YYYY-MM-DD')
            FROM task_recurrence WHERE $1::bigint IS NULL OR task_id = $1",
     )
     .bind(only)
@@ -177,7 +179,20 @@ async fn read_tasks(
     let mut rules: HashMap<i64, v1::Recurrence> = rules
         .into_iter()
         .map(
-            |(id, kind, n, unit, weekday, month, day, anchor, active, prev_due, prev_start)| {
+            |(
+                id,
+                kind,
+                n,
+                unit,
+                weekday,
+                month,
+                day,
+                anchor,
+                active,
+                prev_due,
+                prev_start,
+                until,
+            )| {
                 let number = |v: Option<i32>| v.map(i64::from);
                 // The first weekday, and the whole list only when there are more.
                 let mut weekdays: Vec<i64> = weekday
@@ -200,6 +215,7 @@ async fn read_tasks(
                     active: Some(active),
                     prev_due_date: prev_due,
                     prev_start_date: prev_start,
+                    until,
                 };
                 (id, rule)
             },

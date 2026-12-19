@@ -38,6 +38,7 @@ const WEEKLY_MON: RecurFields<'static> = RecurFields {
     weekday: "1",
     month: "",
     day: "",
+    until: "",
 };
 
 /// A recurring weekly task due `due` with optional title tags; returns (id, handle).
@@ -970,4 +971,42 @@ async fn undo_keeps_several_weekdays(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(stored, "135");
+}
+
+/// TK007: undo of a deleted task keeps the last day of its rule, also of a rule that
+/// has ended, which unchecking then brings back.
+#[sqlx::test]
+async fn undo_keeps_the_last_day(pool: PgPool) {
+    for ended in [false, true] {
+        let new = NewTask {
+            title: "course",
+            due: "2026-11-09",
+            recur: RecurFields {
+                until: "2026-11-15",
+                ..WEEKLY_MON
+            },
+            ..Default::default()
+        };
+        let id = create_task(&pool, &new, Some(NOW)).await.unwrap();
+        let handle = handle_of(&pool, id).await;
+        if ended {
+            set_completed(&pool, &handle, true, "2026-11-09", "UTC", Some(NOW))
+                .await
+                .unwrap();
+        }
+        let before = record(&pool, &handle).await;
+        assert!(before.contains("\"until\":\"2026-11-15\""), "{before}");
+        assert!(before.contains(&format!("\"active\":{}", !ended)));
+        let token = delete_task(&pool, &handle).await.unwrap();
+        undo_delete_task(&pool, &token, None).await.unwrap();
+        assert_eq!(record(&pool, &handle).await, before);
+        if ended {
+            set_completed(&pool, &handle, false, "", "UTC", Some(NOW))
+                .await
+                .unwrap();
+            let after = record(&pool, &handle).await;
+            assert!(after.contains("\"active\":true"), "{after}");
+            assert!(after.contains("\"until\":\"2026-11-15\""), "{after}");
+        }
+    }
 }

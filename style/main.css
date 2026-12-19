@@ -310,8 +310,8 @@ button.secondary:disabled:hover { color: var(--muted); background: transparent; 
 }
 .date-field { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
 .date-field button { margin: 0; }
-.date-field .date-value { min-width: 8rem; font-weight: normal; color: var(--text); border-color: var(--border); }
-.date-field .date-value:hover { color: var(--text); background: var(--bg); }
+.date-field .date-value, .repeat-end .date-value { min-width: 8rem; font-weight: normal; color: var(--text); border-color: var(--border); }
+.date-field .date-value:hover, .repeat-end .date-value:hover { color: var(--text); background: var(--bg); }
 .date-field .date-clear { min-height: 2rem; padding: 0 0.5rem; color: var(--muted); background: transparent; }
 .date-field .date-clear:hover { color: var(--error); background: transparent; }
 .calendar { flex-basis: 100%; max-width: 18rem; margin-top: 0.25rem; }
@@ -497,6 +497,8 @@ dialog.modal::backdrop { background: var(--backdrop); }
 .repeat-section .repeat-hint { flex-basis: 100%; margin: 0; }
 .repeat-section select, .repeat-section input { margin: 0; width: auto; min-height: 2rem; }
 .repeat-section .repeat-number { width: 5rem; }
+.repeat-end { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
+.repeat-end button { margin: 0; }
 .repeat-params { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; }
 /* Weekday toggles (filled when on), and below them the buttons that fill the row. */
 .weekday-row { display: flex; flex-basis: 100%; gap: 2px; }

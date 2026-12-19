@@ -480,3 +480,133 @@ async fn detail_carries_the_rule_spec(pool: PgPool) {
         assert!(r.body.contains(field), "{field}: {}", r.body);
     }
 }
+
+/// The stored last days, by task.
+async fn untils(pool: &PgPool) -> Vec<Option<String>> {
+    sqlx::query_scalar("SELECT until::text FROM task_recurrence ORDER BY task_id")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// TK001, TK004: `recur_until` is stored on create, shown in the row text and the
+/// detail, changed and removed on update; a missing or empty one repeats forever.
+#[sqlx::test]
+async fn the_last_day_is_stored_shown_changed_and_removed(pool: PgPool) {
+    let token = login(&pool).await;
+    let router = super::app(&pool);
+    let weekly = "recur=weekly&recur_weekday=1";
+    for extra in ["&recur_until=2099-06-30", "&recur_until=", ""] {
+        let body = create_form("2098-12-01", &format!("{weekly}{extra}"));
+        let r = send(&router, Call::post(CreateTask::PATH, body).session(&token)).await;
+        assert!(redirects_to(&r, "/?view=all"), "{}", r.location());
+    }
+    assert_eq!(untils(&pool).await, [Some("2099-06-30".into()), None, None]);
+    let page = send(&router, Call::get("/?view=all").session(&token).tz("UTC")).await;
+    let html = super::pages::markup(&page.body);
+    assert_eq!(html.matches("Every Monday until 2099-06-30").count(), 1);
+    assert!(html.matches("Every Monday").count() >= 3, "{html}");
+
+    let h: String = sqlx::query_scalar("SELECT public_id::text FROM tasks ORDER BY id LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    for (extra, want) in [
+        ("&recur_until=2099-07-31", Some("2099-07-31")),
+        ("&recur_until=", None),
+        ("&recur_until=2099-08-31", Some("2099-08-31")),
+        ("", None),
+    ] {
+        let body = format!("task={h}&due_date=2098-12-01&start_date=&{weekly}{extra}");
+        let r = send(&router, api(UpdateTaskDates::PATH, body, &token)).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        match want {
+            Some(day) => assert!(
+                r.body.contains(&format!("\"until\":\"{day}\"")),
+                "{}",
+                r.body
+            ),
+            None => assert!(!r.body.contains("\"until\""), "{}", r.body),
+        }
+        assert_eq!(untils(&pool).await[0].as_deref(), want);
+    }
+}
+
+/// TK001-A11: a hostile last day, or one without a kind, is `recur_invalid` on create
+/// (a redirect that does not repeat the value) and on update (400); nothing is written.
+#[sqlx::test]
+async fn a_hostile_last_day_is_refused_over_http(pool: PgPool) {
+    let token = login(&pool).await;
+    let (_, h) = add(&pool, "t", Some("2026-11-20"), None).await;
+    let router = super::app(&pool);
+    let update = |extra: &str| {
+        let body = format!("task={h}&due_date=2026-11-20&start_date=&{extra}");
+        api(UpdateTaskDates::PATH, body, &token)
+    };
+    let good = format!("{RECUR_FIELDS}&recur_until=2026-12-31");
+    let r = send(&router, update(&good)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let before = full_world(&pool).await;
+    for bad in [
+        format!("{RECUR_FIELDS}&recur_until=SECRET"),
+        format!("{RECUR_FIELDS}&recur_until=2026-11-31"),
+        format!("{RECUR_FIELDS}&recur_until=1999-12-31"),
+        format!("{RECUR_FIELDS}&recur_until=2101-01-01"),
+        format!("{RECUR_FIELDS}&recur_until=%00"),
+        format!("{RECUR_FIELDS}&recur_until=%D9%A2026-12-31"),
+        format!("{RECUR_FIELDS}&recur_until=%3Cscript%3E"),
+        format!("{RECUR_FIELDS}&recur_until={}", "9".repeat(5000)),
+        "recur=&recur_until=2026-12-31".to_owned(),
+        "recur_until=2026-12-31".to_owned(),
+    ] {
+        let what = &bad[..bad.len().min(80)];
+        let call = Call::post(CreateTask::PATH, create_form("2026-12-01", &bad)).session(&token);
+        let r = send(&router, call).await;
+        assert!(
+            redirects_to(&r, "/?view=all&error=recur_invalid"),
+            "{what}: {}",
+            r.location()
+        );
+        let r = send(&router, update(&bad)).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{what}: {}", r.body);
+        assert_eq!(r.body, "ServerError|recur_invalid", "{what}");
+    }
+    assert_eq!(full_world(&pool).await, before);
+    assert_eq!(untils(&pool).await, [Some("2026-12-31".into())]);
+}
+
+/// TK003: over HTTP, a check whose next date is after the last day completes the task,
+/// a replay changes nothing, and unchecking brings it back with its last day.
+#[sqlx::test]
+async fn a_check_past_the_last_day_completes_over_http(pool: PgPool) {
+    let token = login(&pool).await;
+    let today = db_date(&pool, "UTC", 0).await;
+    let router = super::app(&pool);
+    let body = create_form(&today, &format!("{RECUR_FIELDS}&recur_until={today}"));
+    let r = send(&router, Call::post(CreateTask::PATH, body).session(&token)).await;
+    assert!(redirects_to(&r, "/?view=all"), "{}", r.location());
+    let h: String = sqlx::query_scalar("SELECT public_id::text FROM tasks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mark = |completed: bool| {
+        let body = format!("task={h}&completed={completed}&view=all&due_date={today}");
+        Call::post(SetTaskCompleted::PATH, body)
+            .session(&token)
+            .tz("UTC")
+    };
+    let mut first = None;
+    for _ in 0..2 {
+        let r = send(&router, mark(true)).await;
+        assert!(redirects_to(&r, "/?view=all"), "{}", r.location());
+        let done = completed_of(&pool, &h).await;
+        assert!(done.is_some());
+        assert_eq!(*first.get_or_insert(done.clone()), done);
+    }
+    let r = send(&router, mark(false)).await;
+    assert!(redirects_to(&r, "/?view=all"), "{}", r.location());
+    assert_eq!(completed_of(&pool, &h).await, None);
+    let page = send(&router, Call::get("/?view=all").session(&token).tz("UTC")).await;
+    let text = format!("Every 7 days until {today}");
+    assert!(super::pages::markup(&page.body).contains(&text), "{text}");
+}

@@ -120,7 +120,9 @@ may not be more than a day in the future (`backup_values`).
 `recurrence` is `null` for a task without a rule. A weekly rule on several
 weekdays also has `"weekdays": [1, 3, 5]` (ascending, 1 Monday to 7 Sunday), and
 `weekday` is its first day, so an app that doesn't know the list restores that
-day. A missing or empty list means `weekday` only. `app_version` is
+day. A missing or empty list means `weekday` only. `"until": "2027-06-30"` is an optional
+last day added within version 1; it is left out for a rule that repeats forever (an
+older app restores the rule as forever). `app_version` is
 informational only. The top-level `time_zone` is informational (restore
 keeps the instance's zone).
 

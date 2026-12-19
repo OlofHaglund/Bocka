@@ -948,6 +948,118 @@ def check(t):
         b.wait_equal("nothing is checked", [[first, *rest], [], False], state)
 
 
+def repeat(t):
+    """A repeating task, "Forever" or "Until" a last day (TK001, TK003, TK004)."""
+    b = t.b
+    # The "Forever"/"Until" part of a Repeat section, and the calendar in it.
+    create_end = "document.querySelector('#date-popover .repeat-end')"
+    detail_end = "dialog()?.querySelector('.repeat-end')"
+    row_text = "text(active(a)?.querySelector('.task-repeat-text'))"
+
+    def choose(what, select, label):
+        b.click(f"{what}: {label}", f"all('option', {select}).find((el) => text(el) === a)", label)
+
+    def chosen(select):
+        return f"text({select}?.selectedOptions[0])"
+
+    def day(end, date):
+        """Picks a day in the open calendar of `end`, next month if it is not in this one."""
+        in_calendar = f"{end}?.querySelector(`.calendar-day[aria-label=\"${{a}}\"]`)"
+        if not b.js(in_calendar, date):
+            b.click("the next month", f"{end}?.querySelector('.calendar [aria-label=\"Next month\"]')")
+        b.click(f"the day {date}", in_calendar, date)
+
+    def start(title):
+        """Types a title and gives it today as the due date and a weekly rule."""
+        b.type("the create field", "document.getElementById('title')", title)
+        b.click("the calendar button", "document.getElementById('date-popover-button')")
+        b.click("the due date field", "document.getElementById('due_date_button')")
+        today = b.wait("today in the calendar", "document.querySelector('.calendar-day.today')?.ariaLabel")
+        b.click("today", "document.querySelector('.calendar-day.today')")
+        b.wait("the calendar is closed", "!document.querySelector('.calendar')")
+        choose("Repeat", "document.getElementById('due_date_repeat_kind')", "Weekly")
+        return datetime.date.fromisoformat(today)
+
+    def short(date, today):
+        return date.isoformat() if date.year != today.year else date.isoformat()[5:]
+
+    hint = "text(document.querySelector('#date-popover .repeat-hint'))"
+    complete = "Checking it will complete the task."
+    b.go()
+    with t.step("weekly starts as Forever; Until starts with the due date and opens a calendar"):
+        today = start("Until a day")
+        week = today + datetime.timedelta(days=7)
+        # The 15th of next month is always more than a week away.
+        last = (today.replace(day=1) + datetime.timedelta(days=32)).replace(day=15)
+        b.wait_equal("the second list", "Forever", chosen(f"{create_end}?.querySelector('select')"))
+        b.wait_equal("the hint", f"Next after checking: {short(week, today)}", hint)
+        choose("How long", f"{create_end}.querySelector('select')", "Until")
+        b.wait("the calendar is open", f"seen({create_end}?.querySelector('.calendar'))")
+        b.wait_equal("the last day", f"Last day: {today}", f"{create_end}?.querySelector('.date-value')?.ariaLabel")
+        b.wait_equal("the hint", complete, hint)
+    with t.step("a picked last day closes the calendar and is in the button and the hint"):
+        day(create_end, last.isoformat())
+        b.wait("the calendar is closed", "!document.querySelector('.calendar')")
+        b.wait_equal("the button", short(last, today), f"text({create_end}?.querySelector('.date-value'))")
+        b.wait_equal("the hint", f"Next after checking: {short(week, today)}", hint)
+    with t.step("the created task shows its last day, and the form is back at Does not repeat"):
+        b.type("the create field", "document.getElementById('title')", ENTER)
+        b.wait("the new row", "active('Until a day')")
+        shown = f"Every {today:%A} until {last}"
+        b.wait_equal("the row text", shown, row_text, "Until a day")
+        reset = (f"[{chosen('document.getElementById(`due_date_repeat_kind`)')}, !!{create_end},"
+                 " document.querySelector('#date-popover [name=recur_until]').value]")
+        b.wait_equal("[Repeat, the second list, the last day] of the form", ["Does not repeat", False, ""], reset)
+        b.reload()
+        b.wait_equal("the row text after a reload", shown, row_text, "Until a day")
+        b.wait_equal("the form after a reload", ["Does not repeat", False, ""], reset)
+    in_detail = (f"[{chosen(f'{detail_end}?.querySelector(`select`)')},"
+                 f" {detail_end}?.querySelector('.date-value')?.ariaLabel ?? null]")
+    with t.step("the dialog shows the last day"):
+        t.open_task("Until a day")
+        b.wait_equal("[the list, the day]", ["Until", f"Last day: {last}"], in_detail)
+    with t.step("Forever in the dialog removes the last day, also after a reload"):
+        choose("How long", f"{detail_end}.querySelector('select')", "Forever")
+        t.saved()
+        b.wait_equal("[the list, the day]", ["Forever", None], in_detail)
+        t.close_dialog()
+        b.wait_equal("the row text", f"Every {today:%A}", row_text, "Until a day")
+        b.reload()
+        b.wait_equal("the row text after a reload", f"Every {today:%A}", row_text, "Until a day")
+        t.open_task("Until a day")
+        b.wait_equal("[the list, the day]", ["Forever", None], in_detail)
+    with t.step("Until in the dialog keeps its calendar open after the save"):
+        choose("How long", f"{detail_end}.querySelector('select')", "Until")
+        t.saved()
+        # The answer of the save fills the fields again; give it time to do so.
+        time.sleep(0.5)
+        b.expect("the calendar is open", f"seen({detail_end}?.querySelector('.calendar'))")
+    with t.step("a last day picked in the dialog is saved"):
+        if not b.js(f"!!{detail_end}?.querySelector('.calendar')"):
+            b.click("the last day", f"{detail_end}?.querySelector('.date-value')")
+        day(detail_end, last.isoformat())
+        b.wait_equal("[the list, the day]", ["Until", f"Last day: {last}"], in_detail)
+        t.saved()
+        t.close_dialog()
+        b.reload()
+        b.wait_equal("the row text", shown, row_text, "Until a day")
+    with t.step("with the due date as the last day, checking completes the task for good"):
+        start("Only once")
+        choose("How long", f"{create_end}.querySelector('select')", "Until")
+        day(create_end, today.isoformat())
+        b.wait_equal("the hint", complete, hint)
+        b.type("the create field", "document.getElementById('title')", ENTER)
+        b.click("its checkbox", "boxOf(active(a))", "Only once")
+        state = "[!!active('Only once'), !!done('Only once')]"
+        b.wait_equal("[active, completed]", [False, True], state)
+        b.reload()
+        b.wait_equal("the same after a reload", [False, True], state)
+    with t.step("a check before the last day moves the task on"):
+        b.click("its checkbox", "boxOf(active(a))", "Until a day")
+        b.wait_equal("the new due date", short(week, today), "text(active(a)?.querySelector('.task-due'))", "Until a day")
+        b.wait_equal("the row text", shown, row_text, "Until a day")
+
+
 def edit(t):
     """The detail dialog with auto-save (TK004) and Markdown (TK005)."""
     b = t.b
@@ -1481,7 +1593,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, edit, tags, menu, views, edit_view, rename_tag, delete_tag, subtasks, mobile, theme, password, logout]
+SCENARIOS = [create, check, repeat, edit, tags, menu, views, edit_view, rename_tag, delete_tag, subtasks, mobile, theme, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------

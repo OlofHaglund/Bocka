@@ -62,6 +62,8 @@ pub struct CheckedRule {
     pub prev_due: Option<CalDate>,
     /// Start date before the latest check.
     pub prev_start: Option<CalDate>,
+    /// The last day of the rule; `None` repeats forever.
+    pub until: Option<CalDate>,
 }
 
 /// A checked task.
@@ -493,6 +495,7 @@ fn check_recurrence(
         weekday: &weekday,
         month: &month,
         day: &day,
+        until: "",
     };
     let parsed = parse_recurrence(&fields, due)
         .map_err(|e| BackupError::rule(e, "tasks", index))?
@@ -511,6 +514,7 @@ fn check_recurrence(
         active,
         prev_due: date(rule.prev_due_date.as_deref())?,
         prev_start: date(rule.prev_start_date.as_deref())?,
+        until: date(rule.until.as_deref())?,
     })
 }
 
@@ -680,6 +684,7 @@ fn check_task_template(
             weekday: &weekday,
             month: &month,
             day: &day,
+            until: "",
         },
         remind: template.remind_at.as_deref().unwrap_or(""),
     };

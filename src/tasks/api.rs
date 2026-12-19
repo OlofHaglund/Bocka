@@ -288,7 +288,7 @@ pub struct TaskList {
 /// spaces (the tags the view prefilled); `#word` tokens in `title` become tags too.
 /// `recur`, `recur_n`, `recur_unit`, `recur_weekday`, `recur_month` and `recur_day`
 /// are the repeat rule (`design/recurrence.md`; missing or empty `recur` means
-/// no rule). `remind_at` is the reminder time `HH:MM` (`design/reminders.md`;
+/// no rule); `recur_until` is its last day (missing or empty: forever). `remind_at` is the reminder time `HH:MM` (`design/reminders.md`;
 /// missing or empty means none). `event` and `phase` (EV001 phases; optional) are
 /// an event handle and a phase word: when the new task is part of that event (it
 /// has one of the event's tags or their sub tags), its phase row is written in the
@@ -309,6 +309,7 @@ pub async fn create_task(
     recur_weekday: Option<String>,
     recur_month: Option<String>,
     recur_day: Option<String>,
+    recur_until: Option<String>,
     remind_at: Option<String>,
     event: Option<String>,
     phase: Option<String>,
@@ -325,6 +326,7 @@ pub async fn create_task(
         recur_weekday,
         recur_month,
         recur_day,
+        recur_until,
     );
     let new = service::NewTask {
         title: &title,
@@ -459,6 +461,7 @@ pub async fn update_task_dates(
     recur_weekday: Option<String>,
     recur_month: Option<String>,
     recur_day: Option<String>,
+    recur_until: Option<String>,
     remind_at: Option<String>,
 ) -> Result<TaskDetail, ServerFnError> {
     use crate::tasks::{edit, http, recurrence::RecurText};
@@ -470,6 +473,7 @@ pub async fn update_task_dates(
         recur_weekday,
         recur_month,
         recur_day,
+        recur_until,
     );
     edit::update_dates(
         &caller.state.pool,

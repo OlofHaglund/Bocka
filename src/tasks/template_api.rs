@@ -171,6 +171,8 @@ pub async fn save_task_template(
         recur_weekday,
         recur_month,
         recur_day,
+        // A template has no last day: its dates are relative.
+        None,
     );
     let form = TaskTemplateForm {
         text: &text,

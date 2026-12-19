@@ -13,6 +13,15 @@ From the simple task addition bar at the top you can add new tasks. Tags can be 
 
 You can set due date, start date, reminders and recurrences by clicking the calender icon that is inside the addition bar.
 
+### Repeating tasks
+
+Choose how often the task repeats under **Repeat**. It needs a due date. When you check the task it moves to its next date.
+
+- **Forever** keeps it going until you turn off the repeat or delete the task.
+- **Until** lets you pick the last day. When there is no date left up to and including that day, checking the task completes it for good.
+
+Tasks made from a template repeat forever; open the task to set a last day.
+
 ## Delaying a task
 
 Right-click a task to postpone it. On a phone or tablet, press and hold its title instead. With the keyboard, use the Menu key or Shift+F10 on the title.

@@ -1367,3 +1367,68 @@ async fn bad_weekdays_lists_are_refused(pool: PgPool) {
     )
     .await;
 }
+
+/// The small file with a weekly rule that has this `until`; `None` leaves the field
+/// out, like a file of an older app.
+fn until_file(until: Option<Value>) -> Vec<u8> {
+    mutated(|v| {
+        let task = &mut v["tasks"][0];
+        task["due_date"] = "2026-11-16".into();
+        let mut r = rule("weekly", None, None, Some(1), None, None, "2026-11-16");
+        if let Some(until) = until {
+            set(&mut r, "until", until);
+        }
+        task["recurrence"] = r;
+    })
+}
+
+/// APP002: a file of an older app, without `until`, restores a rule that repeats
+/// forever; `null` does too. A last day is restored, at the edges of the range and
+/// before the due date as well.
+#[sqlx::test]
+async fn a_missing_until_means_forever(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    for (until, want) in [
+        (Some(json!("2027-06-30")), Some("2027-06-30")),
+        (None, None),
+        (Some(json!("2000-01-01")), Some("2000-01-01")),
+        (Some(Value::Null), None),
+        (Some(json!("2100-12-31")), Some("2100-12-31")),
+    ] {
+        let what = format!("{until:?}");
+        let reply = restore(&router, Restore::new(&token, until_file(until))).await;
+        assert!(
+            reply.location().starts_with("/settings?notice=restored"),
+            "{what}: {}",
+            reply.location()
+        );
+        let stored: Option<String> = sqlx::query_scalar("SELECT until::text FROM task_recurrence")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored.as_deref(), want, "{what}");
+    }
+}
+
+/// APP002-A3: a bad `until` is refused and nothing changes.
+#[sqlx::test]
+async fn a_bad_until_is_refused(pool: PgPool) {
+    let (router, token, before) = loaded(&pool).await;
+    for (until, want) in [
+        (json!("x"), "date_invalid"),
+        (json!("2027-06-31"), "date_invalid"),
+        (json!("2027-6-30"), "date_invalid"),
+        (json!("2027-06-30T00:00:00Z"), "date_invalid"),
+        (json!("infinity"), "date_invalid"),
+        (json!("\u{0}"), "date_invalid"),
+        (json!("1999-12-31"), "date_range"),
+        (json!("2101-01-01"), "date_range"),
+        (json!(20270630), "backup_values"),
+        (json!(true), "backup_values"),
+        (json!(["2027-06-30"]), "backup_values"),
+    ] {
+        let what = until.to_string();
+        let file = until_file(Some(until));
+        refused(&router, &token, &before, file, want, &what).await;
+    }
+}

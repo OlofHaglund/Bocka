@@ -28,6 +28,7 @@ const WEEKLY_MON: RecurFields<'static> = RecurFields {
     weekday: "1",
     month: "",
     day: "",
+    until: "",
 };
 const AFTER_3_DAYS: RecurFields<'static> = RecurFields {
     recur: "after_done",
@@ -36,6 +37,7 @@ const AFTER_3_DAYS: RecurFields<'static> = RecurFields {
     weekday: "",
     month: "",
     day: "",
+    until: "",
 };
 
 /// The error code of a result, `"ok"` for success.
@@ -917,4 +919,59 @@ async fn failed_creation_moves_nothing(pool: PgPool) {
     assert_eq!(code(&r), "view_rate");
     assert_eq!(dump(&pool).await, before);
     assert_eq!(dates(&pool, &h).await.0.as_deref(), Some("2026-11-09"));
+}
+
+/// TK001 "Forever or until" with a pause: the date after the pause counts. On the last
+/// day the task moves on, one day later the check completes it.
+#[sqlx::test]
+async fn a_pause_past_the_last_day_ends_the_rule(pool: PgPool) {
+    let (_, tag) = insert_tag(&pool, "T").await;
+    // Next dates: Monday 11-16 -> 11-23 (weekly), 11-11 -> 11-23 (after 3 days).
+    for (i, (rule, until, next)) in [
+        (WEEKLY_MON, "2026-11-22", None),
+        (WEEKLY_MON, "2026-11-23", Some("2026-11-23")),
+        (AFTER_3_DAYS, "2026-11-22", None),
+        (AFTER_3_DAYS, "2026-11-23", Some("2026-11-23")),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let rule = RecurFields { until, ..rule };
+        let (_, h) = recurring(&pool, "paused", "2026-11-09", rule).await;
+        let name = format!("Trip {i}");
+        mk(&pool, &name, "2026-11-10", "2026-11-22", &tag, &h)
+            .await
+            .unwrap();
+        set_completed(&pool, &h, true, "2026-11-09", "UTC", Some(NOW))
+            .await
+            .unwrap();
+        let due = dates(&pool, &h).await.0.unwrap();
+        assert_eq!(due, next.unwrap_or("2026-11-09"), "{until}");
+        let done = super::completed_of(&pool, &h).await.is_some();
+        assert_eq!(done, next.is_none(), "{until}");
+    }
+}
+
+/// An event that moves a task past its rule's last day does not complete it: the task
+/// stays active with its rule, and the next check completes it.
+#[sqlx::test]
+async fn an_event_can_move_a_task_past_its_last_day(pool: PgPool) {
+    let (_, tag) = insert_tag(&pool, "T").await;
+    let rule = RecurFields {
+        until: "2026-11-10",
+        ..WEEKLY_MON
+    };
+    let (_, h) = recurring(&pool, "moved", "2026-11-09", rule).await;
+    mk(&pool, "Trip", "2026-11-09", "2026-11-15", &tag, &h)
+        .await
+        .unwrap();
+    assert_eq!(dates(&pool, &h).await.0.as_deref(), Some("2026-11-16"));
+    let l = list(&pool, View::All, "UTC", Some(NOW)).await.unwrap();
+    let spec = l.active[0].recurrence.as_ref().expect("still repeating");
+    assert_eq!(spec.until.as_deref(), Some("2026-11-10"));
+    set_completed(&pool, &h, true, "2026-11-16", "UTC", Some(NOW))
+        .await
+        .unwrap();
+    assert_eq!(dates(&pool, &h).await.0.as_deref(), Some("2026-11-16"));
+    assert!(super::completed_of(&pool, &h).await.is_some());
 }

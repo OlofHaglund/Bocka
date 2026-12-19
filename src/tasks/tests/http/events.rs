@@ -27,6 +27,7 @@ const WEEKLY: RecurFields<'static> = RecurFields {
     weekday: "1",
     month: "",
     day: "",
+    until: "",
 };
 
 /// The body of a `create_event` call.

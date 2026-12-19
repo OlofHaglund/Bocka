@@ -51,6 +51,7 @@ const WEEKLY_MON: RecurFields<'static> = RecurFields {
     weekday: "1",
     month: "",
     day: "",
+    until: "",
 };
 
 /// A task template form with text and offsets, nothing else.
@@ -619,6 +620,7 @@ async fn task_template_recurrence_parameters(pool: PgPool) {
                 weekday: f[3],
                 month: f[4],
                 day: f[5],
+                until: "",
             },
             ..tt("t", "1", "")
         };
@@ -643,6 +645,7 @@ async fn task_template_recurrence_parameters(pool: PgPool) {
                 weekday: f[3],
                 month: f[4],
                 day: f[5],
+                until: "",
             },
             ..tt(f[0], "1", "")
         };
@@ -2466,4 +2469,38 @@ async fn a_chosen_text_is_saved_as_a_line_unchanged(pool: PgPool) {
         )]
     );
     assert_eq!(saved.tasks[0].text, text);
+}
+
+/// TK001 "Forever or until": a template has no last day. "Save as template" leaves it
+/// out and keeps the task's own, and a task made from the template repeats forever.
+#[sqlx::test]
+async fn save_as_template_leaves_out_the_last_day(pool: PgPool) {
+    let new = NewTask {
+        title: "Course",
+        due: "2026-11-13",
+        recur: RecurFields {
+            recur: "interval",
+            n: "2",
+            unit: "week",
+            until: "2026-12-31",
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let id = create(&pool, &new, Some(NOW - 1000)).await.unwrap();
+    let h = handle_of(&pool, id).await;
+    let saved = ts::save_task_as_template(&pool, &h, "UTC", Some(NOW))
+        .await
+        .unwrap();
+    let spec = saved.recurrence.clone().unwrap();
+    assert_eq!((spec.kind.as_str(), spec.until), ("interval", None));
+    let copy = ts::create_task_from_template(&pool, &saved.id, "UTC", Some(NOW))
+        .await
+        .unwrap();
+    let stored: Vec<(i64, Option<String>)> =
+        sqlx::query_as("SELECT task_id, until::text FROM task_recurrence ORDER BY task_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, [(id, Some("2026-12-31".into())), (copy, None)]);
 }
