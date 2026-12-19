@@ -13,7 +13,7 @@
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 use super::{
-    custom_views::parse_tag_handles,
+    custom_views::{ViewError, parse_tag_handles},
     error::TaskError,
     phase_store,
     phases::Phase,
@@ -22,7 +22,7 @@ use super::{
     subtask_store,
     subtasks::check_completion,
     tag_store,
-    tags::parse_title,
+    tags::{TagError, parse_title},
     validation::{CalDate, RemindAt, parse_date, parse_handle, validate_dates, validate_remind},
 };
 
@@ -150,7 +150,11 @@ pub(super) fn validate_new(new: &NewTask<'_>) -> Result<ValidTask, TaskError> {
     let remind = validate_remind(new.remind, due).inspect_err(|e| {
         leptos::logging::warn!("task rejected: code={}", TaskError::Remind(*e).code());
     })?;
-    let handles = parse_tag_handles(new.tags)?;
+    let handles = parse_tag_handles(new.tags).map_err(|e| match e {
+        // The limit is the same as a view's, the message is not.
+        TaskError::View(ViewError::Tags) => TagError::Count.into(),
+        e => e,
+    })?;
     Ok(ValidTask {
         title: parsed.title,
         tag_names: parsed.tags,

@@ -847,7 +847,6 @@ async fn ten_prefilled_tag_handles_are_the_most(pool: PgPool) {
 /// TA001 (tags.md "Errors": `tag_count` is "over 10 on a task or in a title"): 11
 /// tag handles in `create_task`'s `tags` are `tag_count`, with nothing written.
 #[sqlx::test]
-#[ignore = "BUG: 11 tag handles in create give `view_tags` (\"A view can have at most 10 tags\"), not `tag_count`: src/tasks/service.rs:83 calls custom_views::parse_tag_handles, whose limit error is ViewError::Tags (src/tasks/custom_views.rs:229)"]
 async fn eleven_prefilled_tag_handles_is_tag_count(pool: PgPool) {
     let mut handles = Vec::new();
     for i in 0..11 {
