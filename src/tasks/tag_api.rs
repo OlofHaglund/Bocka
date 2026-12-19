@@ -1,12 +1,51 @@
 //! Server functions for tags (TA001): adding and removing a tag on a task from the
 //! detail view, and autocomplete. They do not redirect: the writers return the
 //! task's tags or an error that carries only an error code (see
-//! [`super::api`]); `search_tags` is read-only. `create_task` and
+//! [`super::api`]); `search_tags` is read-only. Also renaming and deleting a tag
+//! itself (TA004). `create_task` and
 //! `update_task_title` convert `#word` tokens themselves.
 
 use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use super::api::TagView;
+
+/// The kinds of things besides tasks that use tags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TagUserKind {
+    /// A custom view.
+    View,
+    /// An event.
+    Event,
+    /// An event template.
+    EventTemplate,
+}
+
+/// Something that uses a tag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagUser {
+    /// What it is.
+    pub kind: TagUserKind,
+    /// Its handle.
+    pub id: String,
+    /// Its name; render as text only.
+    pub name: String,
+}
+
+/// Where a tag and its sub tags are used (TA004).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagUsage {
+    /// The tag's whole name; render as text only.
+    pub name: String,
+    /// Its sub tags at every level, sorted by name.
+    pub sub_tags: Vec<TagView>,
+    /// The number of tasks, completed ones included.
+    pub tasks: i64,
+    /// What is deleted with the tag, because it has no other tag or condition.
+    pub deleted: Vec<TagUser>,
+    /// What only loses the tag.
+    pub changed: Vec<TagUser>,
+}
 
 /// Adds the tag `name` (as typed, without `#`: 1 to 3 segments of letters,
 /// digits, `_` and `-` joined by `/`, at most 30 characters per segment and 60
@@ -41,6 +80,44 @@ pub async fn search_tags(prefix: String) -> Result<Vec<TagView>, ServerFnError> 
     use crate::tasks::{http, tag_store};
     let caller = http::read_caller().await?;
     tag_store::search_tags(&caller.state.pool, &prefix)
+        .await
+        .map_err(http::reject)
+}
+
+/// Where the tag `tag` (a handle) and its sub tags are used. An unknown tag is
+/// `tag_gone`. Read-only; needs a session.
+#[server]
+pub async fn get_tag_usage(tag: String) -> Result<TagUsage, ServerFnError> {
+    use crate::tasks::{http, tag_edit};
+    let caller = http::read_caller().await?;
+    tag_edit::tag_usage(&caller.state.pool, &tag)
+        .await
+        .map_err(http::reject)
+}
+
+/// Renames the tag `tag` (a handle). `name` is its own part of the name (for a sub
+/// tag, the part after the last `/`). The sub tags and the words in templates
+/// follow. Codes: `tag_name`, `tag_long`, `tag_gone`, `tag_taken`, `tag_template`.
+/// Runs the `Origin` guard first.
+#[server]
+pub async fn rename_tag(tag: String, name: String) -> Result<(), ServerFnError> {
+    use crate::tasks::{http, tag_edit};
+    let caller = http::begin_api().await?;
+    tag_edit::rename_tag(&caller.state.pool, &tag, &name)
+        .await
+        .map_err(http::reject)
+}
+
+/// Deletes the tag `tag` (a handle), its sub tags, and the views, events and event
+/// templates that have nothing else to go by. All of these but the tag itself must
+/// be in `confirmed` (handles separated by spaces), else `tag_confirm` and nothing
+/// is deleted. Returns the handles of the deleted tags. Runs the `Origin` guard
+/// first.
+#[server]
+pub async fn delete_tag(tag: String, confirmed: String) -> Result<Vec<String>, ServerFnError> {
+    use crate::tasks::{http, tag_edit};
+    let caller = http::begin_api().await?;
+    tag_edit::delete_tag(&caller.state.pool, &tag, &confirmed)
         .await
         .map_err(http::reject)
 }

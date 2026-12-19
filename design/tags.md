@@ -72,6 +72,19 @@ A tag name may contain `/` to make a **sub tag**: `#åka-iväg/hemkomst` is a su
 - **Create-form prefill** in a tag view: the viewed tag itself (unchanged rule).
 - **Backup** (format version 1, unchanged shape): tag names may now contain `/`. Restore checks names with the new rules and **creates missing ancestors** of a sub tag (a hand-edited file may lack them), counted against the 100. A file with sub tags cannot be restored into an older version of the app (GAP-99).
 
+## Renaming and deleting
+
+TA004. "Rename" and "Delete" in the context menu of a tag ([deleting.md](deleting.md)) open a dialog that first reads where the tag is used (`get_tag_usage(tag)`, read-only).
+
+- **Rename** (`rename_tag(tag, name)`): `name` is the tag's own part of the name, so a sub tag stays under its parent and a main tag stays a main tag. The names of all sub tags follow. The name rules apply to every changed name; another tag with the name is `tag_taken` (tags are not merged), the same name in another case is fine. Handle, links and pin stay.
+- **Templates** keep tags as words ([templates.md](templates.md)), so a rename changes those words too; otherwise using the template would bring the old tag back. A text that gets longer than 200 characters is `tag_template` and nothing is renamed.
+- **Delete** (`delete_tag(tag, confirmed)`): the tag and all its sub tags are taken off the tasks and deleted; the tasks stay. There is no undo.
+- **In use** (owner): the dialog lists every view, event and event template that uses the tag or a sub tag, and asks for confirmation. One with another tag, or a view with a date or window, is kept without the tag. One with nothing else to go by cannot exist, so it is deleted too, and the dialog says so.
+- `confirmed` holds the handles of the sub tags, views, events and event templates the dialog said would be deleted. If anything else would go, nothing is written (`tag_confirm`) and the dialog shows the new list.
+- The words in templates are left alone on delete: using the template creates the tag again.
+- A parent that nothing uses any more is cleaned up as usual.
+- **Undo of a deleted task** brings its tags back by handle, so a tag renamed meanwhile has its new name. A tag that went away with the task is created again under its old name.
+
 ## Errors
 
-`tag_long` (a segment over 30 characters or a name over 60), `tag_depth` (more than 3 segments, TA003), `tag_name` (a name given to `add_task_tag` that is empty or has a character that is not allowed), `tag_count` (over 10 on a task or in a title), `tag_limit` (100 per instance), `tag_rate` (20 per minute), `tag_gone` (a tag handle that is malformed or unknown, with the same result in both cases), and the existing `title_*` codes. Texts go in `tasks/messages.rs`.
+`tag_long` (a segment over 30 characters or a name over 60), `tag_depth` (more than 3 segments, TA003), `tag_name` (a name given to `add_task_tag` that is empty or has a character that is not allowed), `tag_count` (over 10 on a task or in a title), `tag_limit` (100 per instance), `tag_rate` (20 per minute), `tag_gone` (a tag handle that is malformed or unknown, with the same result in both cases), `tag_taken`, `tag_template` and `tag_confirm` (see "Renaming and deleting"), and the existing `title_*` codes. Texts go in `tasks/messages.rs`.

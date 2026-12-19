@@ -38,6 +38,7 @@ use super::{
     reminders::ReminderPopup,
     subtasks::{ConfirmSubtasks, SubtaskConfirm},
     tag_chips::TagChips,
+    tag_dialogs::{TagDialog, TagDialogState},
     tag_suggest::{Suggest, TagTitleInput},
     task_dialog::{DetailState, TaskDialog},
     task_rows::TaskRows,
@@ -138,6 +139,7 @@ pub fn HomePage() -> impl IntoView {
     let draft = Draft::new();
     let detail = DetailState::new(refresh);
     let view_dialog = ViewDialogState::new(refresh);
+    let tag_dialog = TagDialogState::new(refresh);
     let event_dialog_open = RwSignal::new(false);
     // Hydrated only: the zone cookie (GAP-42), and an empty form after a create
     // that did not end in an error.
@@ -232,6 +234,8 @@ pub fn HomePage() -> impl IntoView {
         <ContextMenu state=menu on_delete=Callback::new(move |target| deleting.request(target))
             on_pin=Callback::new(move |target| pinning.toggle(target))
             on_edit_view=Callback::new(move |view| view_dialog.edit(view))
+            on_rename_tag=Callback::new(move |tag| tag_dialog.rename(tag))
+            on_delete_tag=Callback::new(move |tag| tag_dialog.delete(tag))
             on_template=Callback::new(move |target| {
                 if let MenuTarget::Event { id, .. } = target {
                     saving.save_event(id);
@@ -244,6 +248,7 @@ pub fn HomePage() -> impl IntoView {
         <DelayDialog state=delaying today=today/>
         <ParentPicker state=connecting/>
         <ConfirmDeleteView deleting=deleting current=shown_view/>
+        <TagDialog state=tag_dialog current=shown_view/>
         <ConfirmSubtasks state=subtask_confirm/>
         <UndoBanner deleting=deleting/>
         <TemplateSavedBanner state=saving/>

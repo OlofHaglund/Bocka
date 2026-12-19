@@ -4,7 +4,7 @@
 use crate::tasks::{
     tags::{
         ActiveToken, TagError, TitleInputError, active_token, complete_token, is_tag_char,
-        name_key, parse_title, validate_tag_name,
+        name_key, parse_title, rename_in_text, validate_tag_name,
     },
     validation::TitleError,
 };
@@ -455,5 +455,62 @@ fn fuzz_titles_never_panic_and_give_only_documented_results() {
             }
         }
         let _ = validate_tag_name(&raw);
+    }
+}
+
+/// TA004: the words of the tag and its sub tags change, in any case; similar words,
+/// other tags, plain text and the white space stay exactly as they are.
+#[test]
+fn renaming_in_a_text_changes_only_the_words_of_the_tag() {
+    for (text, key, new, want) in [
+        ("Plan #work", "work", "job", Some("Plan #job")),
+        (
+            "#WORK  a\t#Work/Mail/x ",
+            "work",
+            "Job",
+            Some("#Job  a\t#Job/Mail/x "),
+        ),
+        ("a #work b #work", "work", "job", Some("a #job b #job")),
+        (
+            "a #work/mail #work",
+            "work/mail",
+            "work/post",
+            Some("a #work/post #work"),
+        ),
+        (
+            "a #work/mail/x",
+            "work/mail",
+            "work/post",
+            Some("a #work/post/x"),
+        ),
+        ("a #work", "work", "WORK", Some("a #WORK")),
+        ("a #ÅÄ", "åä", "ö", Some("a #ö")),
+        // Not the tag.
+        ("a #workshop #my-work #home/work", "work", "job", None),
+        (
+            "a#work ##work #work, #work/ #work//x # work",
+            "work",
+            "job",
+            None,
+        ),
+        ("a #work #mail", "work/mail", "work/post", None),
+        ("", "work", "job", None),
+    ] {
+        assert_eq!(rename_in_text(text, key, new).as_deref(), want, "{text:?}");
+    }
+}
+
+/// TA004: the codes of renaming and deleting have a text of their own.
+#[test]
+fn every_code_of_renaming_and_deleting_has_a_text() {
+    use crate::tasks::messages::task_error_message;
+    let unknown = task_error_message("no-such-code");
+    for (error, code) in [
+        (TagError::Taken, "tag_taken"),
+        (TagError::Template, "tag_template"),
+        (TagError::Confirm, "tag_confirm"),
+    ] {
+        assert_eq!(error.code(), code);
+        assert_ne!(task_error_message(code), unknown, "{code}");
     }
 }

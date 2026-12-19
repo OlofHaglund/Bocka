@@ -19,6 +19,7 @@ use super::{
     event_dialog::EventDialog,
     left_pane::{LeftPane, MenuButton, PANE_ID},
     pinning::{PinError, Pinning},
+    tag_dialogs::{TagDialog, TagDialogState},
     template_dialogs::{EventTemplateDialog, TaskTemplateDialog},
     template_menu::{TemplateSavedBanner, TemplateSaving},
     view_dialog::{ViewDialog, ViewDialogState},
@@ -62,6 +63,7 @@ pub fn TemplatesPage() -> impl IntoView {
     let saving = TemplateSaving::new();
     let templates = Resource::new(move || (reload.get(), saving.saved()), |_| list_templates());
     let view_dialog = ViewDialogState::new(refresh);
+    let tag_dialog = TagDialogState::new(refresh);
     let event_dialog_open = RwSignal::new(false);
     let event_template = RwSignal::new(String::new());
     let task_dialog_open = RwSignal::new(false);
@@ -158,12 +160,15 @@ pub fn TemplatesPage() -> impl IntoView {
         <ContextMenu state=menu on_delete=Callback::new(move |target| deleting.request(target))
             on_pin=Callback::new(move |target| pinning.toggle(target))
             on_edit_view=Callback::new(move |view| view_dialog.edit(view))
+            on_rename_tag=Callback::new(move |tag| tag_dialog.rename(tag))
+            on_delete_tag=Callback::new(move |tag| tag_dialog.delete(tag))
             on_template=Callback::new(move |target| {
                 if let MenuTarget::Event { id, .. } = target {
                     saving.save_event(id);
                 }
             })/>
         <ConfirmDeleteView deleting=deleting current=Signal::derive(String::new)/>
+        <TagDialog state=tag_dialog current=Signal::derive(String::new)/>
         <TemplateSavedBanner state=saving/>
         <PinError state=pinning/>
     }

@@ -33,6 +33,12 @@ pub enum TagError {
     Rate,
     /// A tag handle that is malformed or unknown.
     Gone,
+    /// Another tag has the new name already (TA004).
+    Taken,
+    /// The new name makes the text of a template too long (TA004).
+    Template,
+    /// Deleting the tag would delete something that was not confirmed (TA004).
+    Confirm,
 }
 
 impl TagError {
@@ -46,6 +52,9 @@ impl TagError {
             Self::Limit => "tag_limit",
             Self::Rate => "tag_rate",
             Self::Gone => "tag_gone",
+            Self::Taken => "tag_taken",
+            Self::Template => "tag_template",
+            Self::Confirm => "tag_confirm",
         }
     }
 }
@@ -250,6 +259,32 @@ pub fn parse_title(raw: &str) -> Result<ParsedTitle, TitleInputError> {
         .collect();
     let title = validate_title(&rest).map_err(TitleInputError::Title)?;
     Ok(ParsedTitle { title, tags })
+}
+
+/// Changes the tag words of the tag with the key `old_key`, and of its sub tags, in
+/// `text` to `new_name` (TA004): `#work` and `#work/mail` become `#job` and
+/// `#job/mail`. Everything else stays as it is. `None` when no word matches. The
+/// result is not checked against the length rules.
+pub fn rename_in_text(text: &str, old_key: &str, new_name: &str) -> Option<String> {
+    let depth = old_key.split(TAG_SEPARATOR).count();
+    let mut changed = false;
+    let words: Vec<String> = pieces(text)
+        .iter()
+        .map(|piece| {
+            let segments: Vec<&str> = match piece.text.strip_prefix('#') {
+                Some(name) if is_tag_shape(name) => name.split(TAG_SEPARATOR).collect(),
+                _ => return piece.text.to_owned(),
+            };
+            if segments.len() < depth || name_key(&segments[..depth].join("/")) != old_key {
+                return piece.text.to_owned();
+            }
+            changed = true;
+            let mut name = vec![new_name];
+            name.extend(&segments[depth..]);
+            format!("#{}", name.join("/"))
+        })
+        .collect();
+    changed.then(|| words.concat())
 }
 
 /// A tag token being typed: where it is in the text and what follows the `#`.

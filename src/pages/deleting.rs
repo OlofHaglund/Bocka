@@ -61,7 +61,7 @@ impl Deleting {
     pub fn request(self, target: MenuTarget) {
         match target {
             MenuTarget::Task { id, .. } => self.delete_task(id),
-            // Tags have no "Delete" (VL004).
+            // A tag has its own dialog (TA004, `tag_dialogs`).
             MenuTarget::Tag { .. } => {}
             other => {
                 self.confirm.set(Some(other));

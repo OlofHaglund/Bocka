@@ -53,7 +53,7 @@ async fn tagged(pool: &PgPool, title: &str, tags: &[&str]) -> (i64, String) {
 }
 
 /// The parent's name of the tag named `name` (`None` for a main tag).
-async fn parent_of(pool: &PgPool, name: &str) -> Option<String> {
+pub(super) async fn parent_of(pool: &PgPool, name: &str) -> Option<String> {
     sqlx::query_scalar(
         "SELECT p.name FROM tags g LEFT JOIN tags p ON p.id = g.parent_id WHERE g.name = $1",
     )
@@ -92,7 +92,7 @@ async fn totals(pool: &PgPool) -> (i64, i64, i64) {
 /// The tag-table invariants of TA003: every sub tag's parent is the tag named by
 /// its prefix (by key), every main tag has no parent, and no tag is left unused
 /// without sub tags (the orphan cleanup ran). Returns the broken rows as text.
-async fn inconsistencies(pool: &PgPool) -> Vec<String> {
+pub(super) async fn inconsistencies(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT g.name || ' parent=' || COALESCE(p.name, '-')
            FROM tags g LEFT JOIN tags p ON p.id = g.parent_id

@@ -37,7 +37,7 @@ fn tag_view((id, name): TagRow) -> TagView {
 
 /// Resolves tag handles to internal ids. A handle that is malformed or unknown makes
 /// the whole call [`TagError::Gone`], with nothing written.
-async fn resolve_handles(
+pub(super) async fn resolve_handles(
     conn: &mut PgConnection,
     handles: &[String],
 ) -> Result<Vec<i64>, TaskError> {

@@ -16,7 +16,7 @@ deleted (with a confirmation dialog); the three default views cannot.
   pointer instead of the browser's menu. The same menu opens with the
   keyboard: the `ContextMenu` key or `Shift+F10` on the focused link or the
   row's title button.
-- The menu (`role="menu"`, items `role="menuitem"`) has "Delete" last (not for a tag, whose menu has only "Pin", [views.md](views.md) "Pinning"). Before it,
+- The menu (`role="menu"`, items `role="menuitem"`) has "Delete" last (for a tag it opens the dialog of [tags.md](tags.md) "Renaming and deleting", with "Rename" before it). Before it,
   an active task has "Delay to tomorrow" and "Delay to…" (TK011,
   [task-model.md](task-model.md)), a task "Make subtask of…" and a subtask
   "Make independent" (TK010), a custom view "Edit" (VL005), and an event "Save

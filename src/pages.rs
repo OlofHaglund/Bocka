@@ -31,6 +31,7 @@ pub mod reminders;
 mod settings;
 mod subtasks;
 mod tag_chips;
+mod tag_dialogs;
 mod tag_suggest;
 mod task_choice;
 mod task_dialog;

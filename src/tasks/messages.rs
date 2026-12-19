@@ -42,6 +42,11 @@ pub fn task_error_message(code: &str) -> &'static str {
         "tag_limit" => "You have reached the limit of 100 tags.",
         "tag_rate" => "Too many new tags. Wait a minute and try again.",
         "tag_gone" => "That tag could not be found.",
+        "tag_taken" => "You already have a tag with that name.",
+        "tag_template" => {
+            "A template that uses the tag would be longer than 200 characters with the new name."
+        }
+        "tag_confirm" => "What uses the tag has changed. Check the list and confirm again.",
         "view_name_empty" => "Enter a name for the view.",
         "view_name_long" => "The view name must be at most 50 characters.",
         "view_name_chars" => "The view name must not contain control or invisible characters.",

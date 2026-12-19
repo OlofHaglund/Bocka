@@ -54,7 +54,7 @@ const WEEKLY_MON: RecurFields<'static> = RecurFields {
 };
 
 /// A task template form with text and offsets, nothing else.
-fn tt<'a>(text: &'a str, due: &'a str, start: &'a str) -> TaskTemplateForm<'a> {
+pub(super) fn tt<'a>(text: &'a str, due: &'a str, start: &'a str) -> TaskTemplateForm<'a> {
     TaskTemplateForm {
         text,
         due_offset: due,
@@ -64,7 +64,7 @@ fn tt<'a>(text: &'a str, due: &'a str, start: &'a str) -> TaskTemplateForm<'a> {
 }
 
 /// An event template form.
-fn et<'a>(
+pub(super) fn et<'a>(
     name: &'a str,
     length: &'a str,
     tags: &'a str,
@@ -93,13 +93,19 @@ async fn clock(pool: &PgPool) -> i64 {
 }
 
 /// Saves a new task template with [`clock`].
-async fn save_tt(pool: &PgPool, form: TaskTemplateForm<'_>) -> Result<TaskTemplate, TaskError> {
+pub(super) async fn save_tt(
+    pool: &PgPool,
+    form: TaskTemplateForm<'_>,
+) -> Result<TaskTemplate, TaskError> {
     let now = clock(pool).await;
     ts::save_task_template(pool, "", &form, Some(now)).await
 }
 
 /// Saves a new event template with [`clock`].
-async fn save_et(pool: &PgPool, form: EventTemplateForm<'_>) -> Result<EventTemplate, TaskError> {
+pub(super) async fn save_et(
+    pool: &PgPool,
+    form: EventTemplateForm<'_>,
+) -> Result<EventTemplate, TaskError> {
     let now = clock(pool).await;
     ts::save_event_template(pool, "", &form, Some(now)).await
 }

@@ -27,6 +27,8 @@ pub mod recurrence;
 pub mod subtask_api;
 pub mod subtasks;
 pub mod tag_api;
+#[cfg(feature = "ssr")]
+pub mod tag_edit;
 pub mod tags;
 pub mod template_api;
 pub mod validation;
