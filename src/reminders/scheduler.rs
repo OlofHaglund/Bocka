@@ -14,6 +14,8 @@ use super::{sender::PushSender, store};
 
 /// Time between two passes.
 pub const INTERVAL: Duration = Duration::from_secs(30);
+/// Time between two cleanups of expired sessions and old login attempts.
+pub const CLEANUP_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// Most tasks handled in one pass; more are left for the next pass.
 pub const MAX_PER_RUN: i64 = 50;
 /// A reminder whose fire time is older than this many hours is only marked, not sent.
@@ -134,8 +136,9 @@ pub async fn run_once<S: PushSender>(
     Ok(report)
 }
 
-/// Starts the background loop: one [`run_once`] every [`INTERVAL`] (the first one
-/// right away), for the life of the server. Errors are logged and the loop goes on.
+/// Starts the background loop: one [`run_once`] every [`INTERVAL`] and the auth
+/// cleanup every [`CLEANUP_INTERVAL`] (both the first time right away), for the life
+/// of the server. Errors are logged and the loop goes on.
 pub fn spawn<S: PushSender + 'static>(pool: PgPool, sender: Arc<S>) -> tokio::task::JoinHandle<()> {
     log!(
         "reminder scheduler started (every {} s)",
@@ -144,8 +147,14 @@ pub fn spawn<S: PushSender + 'static>(pool: PgPool, sender: Arc<S>) -> tokio::ta
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last_cleanup: Option<tokio::time::Instant> = None;
         loop {
             ticker.tick().await;
+            // Expired sessions and old login attempts, also when nobody logs in.
+            if last_cleanup.is_none_or(|at| at.elapsed() >= CLEANUP_INTERVAL) {
+                crate::auth::service::cleanup(&pool).await;
+                last_cleanup = Some(tokio::time::Instant::now());
+            }
             if let Err(e) = run_once(&pool, sender.as_ref(), None).await {
                 warn!("reminder run failed: {e}");
             }

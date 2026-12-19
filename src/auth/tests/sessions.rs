@@ -4,7 +4,10 @@
 use sqlx::PgPool;
 
 use super::*;
-use crate::auth::session::{self, MAX_SESSIONS};
+use crate::{
+    auth::session::{self, MAX_SESSIONS},
+    reminders::{scheduler, sender::RecordingPush},
+};
 
 /// Creates a session directly and returns its token.
 async fn token(pool: &PgPool) -> String {
@@ -290,4 +293,66 @@ async fn concurrent_session_creation_respects_the_cap(pool: PgPool) {
         task.await.unwrap();
     }
     assert!(sessions(&pool).await <= MAX_SESSIONS);
+}
+
+// ---- cleanup without a login (AU003-A6) ------------------------------------------
+
+/// The IP of the login attempt that is older than a day.
+const OLD_IP: &str = "198.51.100.1";
+/// The IP of the login attempt that is younger than a day.
+const NEW_IP: &str = "198.51.100.2";
+
+/// Rows for the cleanup: an expired session, an 11 days old and a new one (both
+/// valid, their tokens are returned), and login attempts 25 and 23 hours old.
+async fn cleanup_rows(pool: &PgPool) -> [String; 2] {
+    token(pool).await;
+    time_travel(pool, "80 days").await;
+    let used = token(pool).await;
+    time_travel(pool, "10 days").await;
+    seed_failures(pool, OLD_IP, 1).await;
+    time_travel(pool, "2 hours").await;
+    seed_failures(pool, NEW_IP, 1).await;
+    time_travel(pool, "23 hours").await;
+    let new = token(pool).await;
+    assert_eq!((sessions(pool).await, all_failures(pool).await), (3, 2));
+    [used, new]
+}
+
+/// Asserts that exactly the expired rows of [`cleanup_rows`] are gone.
+async fn assert_cleaned(pool: &PgPool, valid: &[String; 2]) {
+    assert_eq!(sessions(pool).await, 2);
+    for t in valid {
+        assert!(session::authenticate(pool, t).await.unwrap().is_some());
+    }
+    assert_eq!(failures(pool, OLD_IP).await, 0);
+    assert_eq!(failures(pool, NEW_IP).await, 1);
+}
+
+/// `cleanup` deletes expired sessions and attempts older than a day, and keeps valid
+/// sessions and newer attempts; a second run changes nothing.
+#[sqlx::test]
+async fn cleanup_deletes_only_expired_sessions_and_old_attempts(pool: PgPool) {
+    let valid = cleanup_rows(&pool).await;
+    service::cleanup(&pool).await;
+    assert_cleaned(&pool, &valid).await;
+    service::cleanup(&pool).await;
+    assert_cleaned(&pool, &valid).await;
+}
+
+/// The background loop does the same right after it starts, without any login. (That
+/// it repeats every `CLEANUP_INTERVAL` is not tested: it needs a paused clock.)
+#[sqlx::test]
+async fn background_loop_cleans_up_expired_sessions_without_a_login(pool: PgPool) {
+    let valid = cleanup_rows(&pool).await;
+    let task = scheduler::spawn(pool.clone(), std::sync::Arc::new(RecordingPush::new()));
+    let cleaned = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while sessions(&pool).await != 2 || all_failures(&pool).await != 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    task.abort();
+    let _ = task.await;
+    assert!(cleaned.is_ok(), "the loop did not clean up in 10 seconds");
+    assert_cleaned(&pool, &valid).await;
 }

@@ -91,7 +91,6 @@ may be missing from the sequence.
 | GAP-3 | IP throttling is weak behind NAT or against botnets. | AU002-A1 | Accepted | Add a CAPTCHA or proof-of-work if abuse is seen. |
 | GAP-9 | No multi-factor authentication; one password protects the instance. | AU002-A1 | Accepted | Add TOTP if the instance holds sensitive data. |
 | GAP-13 | No device binding; IP and User-Agent are only usable for detection (mobile IPs change). | AU003-A2 | Accepted | |
-| GAP-16 | No scheduled cleanup: expired sessions and old `auth_attempts` rows are purged only opportunistically (on login), not while the server is idle. | AU003-A6 | Open | The session cap (20) is done. Add a periodic cleanup task. |
 | GAP-17 | The Origin (CSRF) check must cover all future state-changing server functions, not only the auth ones. | AU003-A4 | Open | Rule for every new feature: call `auth::request::check_origin` (via `src/auth/http.rs`). |
 | GAP-18 | The login throttle (also used by setup and change password) is check-then-record, not atomic, so concurrent requests can exceed a limit by a few attempts. | AU002-A1, AU007-A2 | Accepted | Fine for abuse control; use a locked counter if exactness ever matters. |
 | GAP-20 | A rejected Origin shows as a redirect to `?error=origin`, not an HTTP 403. | AU002-A3 | Accepted | Same outcome: nothing is changed. |

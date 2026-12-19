@@ -224,9 +224,10 @@ pub async fn verify_current_password(
     Ok(())
 }
 
-/// Opportunistic housekeeping on login: drop expired sessions and old attempts.
-/// Failures are only logged; they must not block a login.
-async fn cleanup(pool: &PgPool) {
+/// Housekeeping on login and every hour from the background loop
+/// ([`crate::reminders::scheduler::spawn`]): drop expired sessions and old attempts
+/// (which hold IP addresses). Failures are only logged; they must not block a login.
+pub async fn cleanup(pool: &PgPool) {
     match session::purge_expired(pool).await {
         Ok(n) if n > 0 => log!("purged {n} expired sessions"),
         Ok(_) => {}

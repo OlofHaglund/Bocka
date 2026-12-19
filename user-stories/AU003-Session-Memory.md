@@ -59,7 +59,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A3 | 32 bytes from the OS CSPRNG; lookup by SHA-256 hash via indexed equality. | Log unknown-token requests at a low level. |
 | A4 | SameSite=Lax; Origin check on all state-changing server functions (GAP-17); POST only for state changes. | Log Origin rejections. |
 | A5 | Server-side validation on every request: row exists, `last_seen + 90d > now`, `created_at + 1y > now`; logout deletes the row and clears the cookie; a password change deletes all other sessions (AU007), and so does "Log out on all other devices" (APP004); a CLI reset deletes all sessions (AU008). | Log logout, expiry rejections, and the number of sessions ended. |
-| A6 | At most 20 sessions in total; the oldest is deleted on overflow; login throttle (AU002). | Log evictions. |
+| A6 | At most 20 sessions in total; the oldest is deleted on overflow; login throttle (AU002); expired sessions and login attempts older than a day are deleted at login, at server start and every hour. | Log evictions. |
 
 Sliding update: refresh `last_seen` and the cookie Max-Age at most once per
 day; Max-Age never exceeds the absolute limit.
@@ -67,6 +67,7 @@ day; Max-Age never exceeds the absolute limit.
 ### Validation checks (tests)
 - `sessions` stores a 32-byte SHA-256 digest; the raw cookie value is in no column.
 - Two logins produce two different 32-byte tokens.
+- The background loop deletes expired sessions and login attempts older than a day without anyone logging in, and leaves valid sessions and newer attempts.
 - Cookie attributes on login and setup: HttpOnly, Secure, SameSite=Lax, Path=/, Max-Age equal to the remaining lifetime.
 - Unknown, malformed or empty cookie is unauthenticated (no 500).
 - After logout, replaying the old cookie is unauthenticated and the row is gone; the response clears the cookie.
