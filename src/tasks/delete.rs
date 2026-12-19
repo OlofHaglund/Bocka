@@ -46,7 +46,7 @@ pub const UNDO_SECS: i64 = 60;
 struct Snapshot {
     /// The task record of the backup format (its `tags` are tag ids).
     task: v1::Task,
-    /// The task's tags with id and name, so a cleaned-up tag can be re-created.
+    /// The task's tags and their parents, so a cleaned-up tag can be re-created.
     tags: Vec<v1::Tag>,
     /// Ids of the events that paused the task.
     events: Vec<String>,
@@ -142,23 +142,30 @@ pub async fn delete_task(pool: &PgPool, handle: &str) -> Result<String, TaskErro
     Ok(token)
 }
 
-/// The tags of the task as backup records (id, name, creation instant).
+/// The tags of the task and the parents of its sub tags (TA003) as backup records
+/// (id, name, creation and pin instant). The parents may go with the last sub tag,
+/// so the undo needs them to bring back their ids and pins (VL004).
 async fn snapshot_tags(conn: &mut PgConnection, task_id: i64) -> Result<Vec<v1::Tag>, TaskError> {
-    let rows: Vec<(String, String, String)> = sqlx::query_as(concat!(
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(concat!(
         "SELECT g.public_id::text, g.name, ",
-        "to_json(g.created_at AT TIME ZONE 'UTC') #>> '{}'",
-        " FROM task_tags tt JOIN tags g ON g.id = tt.tag_id
-          WHERE tt.task_id = $1 ORDER BY g.name_key, g.id"
+        "to_json(g.created_at AT TIME ZONE 'UTC') #>> '{}', ",
+        "to_json(g.pinned_at AT TIME ZONE 'UTC') #>> '{}'",
+        " FROM tags g
+          WHERE EXISTS (SELECT 1 FROM task_tags tt JOIN tags t ON t.id = tt.tag_id
+                         WHERE tt.task_id = $1
+                           AND (t.id = g.id OR starts_with(t.name_key, g.name_key || '/')))
+          ORDER BY g.name_key, g.id"
     ))
     .bind(task_id)
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, created)| v1::Tag {
+        .map(|(id, name, created, pinned)| v1::Tag {
             id: Some(id),
             name: Some(name),
             created_at: Some(with_zone(&created)),
+            pinned_at: pinned.as_deref().map(with_zone),
         })
         .collect())
 }
@@ -358,7 +365,8 @@ async fn check_room(conn: &mut PgConnection, tasks: usize, active: usize) -> Res
 }
 
 /// Finds the snapshot's tags (by id, then by name) and re-creates the missing ones
-/// with their old ids, and the missing ancestors of a sub tag with new ids (TA003).
+/// with their old ids; an ancestor of a sub tag that is not in the snapshot (one made
+/// by an older version) gets a new id (TA003).
 /// Returns the tag's public id to internal id. A tag that exists
 /// under another id but the same name is used, so the unique name holds. The
 /// number of tags after the undo, ancestors included, is checked against
@@ -399,8 +407,9 @@ async fn relink_tags(
     for tag in missing {
         let parent = tag_store::ensure_parent(conn, &tag.name, None).await?;
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO tags (public_id, name, name_key, parent_id, created_at)
-             VALUES ($1::uuid, $2, $3, $4, COALESCE($5::text::timestamptz, clock_timestamp()))
+            "INSERT INTO tags (public_id, name, name_key, parent_id, created_at, pinned_at)
+             VALUES ($1::uuid, $2, $3, $4, COALESCE($5::text::timestamptz, clock_timestamp()),
+                     $6::text::timestamptz)
              RETURNING id",
         )
         .bind(&tag.id)
@@ -408,6 +417,7 @@ async fn relink_tags(
         .bind(&tag.key)
         .bind(parent)
         .bind(&tag.created_at)
+        .bind(&tag.pinned_at)
         .fetch_one(&mut *conn)
         .await?;
         ids.insert(tag.id.clone(), id);

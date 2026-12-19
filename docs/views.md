@@ -23,3 +23,13 @@ Views can filter tasks based on multiple of things. For all or any of the follow
 ## Tag views and sub tags
 
 Click a tag to see all tasks with that tag. A tag can have sub tags, written with `/`, for example `#trip` and `#trip/packing` (up to three levels). Only main tags are listed in the left pane. The view of a tag shows its own tasks and the tasks of all its sub tags, with links to the sub tags above the list. Custom views and events that use a tag include its sub tags too.
+
+You can pin a sub tag to get it in the left pane as well.
+
+## Pinned views
+
+Pin the views you use most to keep them at the top of the left pane. Right-click a custom view, an event or a tag in the left pane and choose **Pin**. On a phone, press and hold it instead. To pin a sub tag, open its main tag and right-click the sub tag above the list.
+
+What you pin moves to **Pinned Views**, in the order you pinned it. Right-click it and choose **Unpin** to move it back. Today, Tomorrow and All can't be pinned; they are always first under **Views**.
+
+A tag disappears when nothing uses it any more, also when it is pinned.

@@ -10,6 +10,7 @@
 
 mod export;
 mod phases;
+mod pins;
 mod restore;
 mod settings;
 mod sub_tags;

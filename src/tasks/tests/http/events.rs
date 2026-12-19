@@ -462,7 +462,7 @@ async fn pane_lists_events_after_custom_views(pool: PgPool) {
             .split_once("<h2>Tags</h2>")
             .unwrap()
             .0;
-        let order: Vec<usize> = ["All</a>", ">Custom one</a>", "First event", "Second event"]
+        let order: Vec<usize> = ["All</a>", ">Custom one<", "First event", "Second event"]
             .iter()
             .map(|s| views.find(s).unwrap_or_else(|| panic!("{path}: {s}")))
             .collect();

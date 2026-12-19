@@ -199,7 +199,6 @@ fn check_menu(path: &str, page: &str) {
         "href=\"/settings\"",
         "Create new View",
         "Create new Event",
-        "Pinned Views",
     ] {
         assert!(pane.contains(needle), "{path}: the pane keeps {needle}");
     }

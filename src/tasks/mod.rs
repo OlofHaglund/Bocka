@@ -20,6 +20,9 @@ pub mod delete_api;
 pub mod event_api;
 pub mod messages;
 pub mod phases;
+pub mod pin_api;
+#[cfg(feature = "ssr")]
+pub mod pin_store;
 pub mod recurrence;
 pub mod subtask_api;
 pub mod subtasks;

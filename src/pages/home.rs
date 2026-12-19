@@ -34,6 +34,7 @@ use super::{
     event_dialog::EventDialog,
     left_pane::{LeftPane, MenuButton},
     notifications::renew_on_server,
+    pinning::{PinError, Pinning},
     reminders::ReminderPopup,
     subtasks::{ConfirmSubtasks, SubtaskConfirm},
     tag_chips::TagChips,
@@ -45,7 +46,9 @@ use super::{
 };
 use crate::auth::messages::error_message;
 use crate::tasks::{
-    api::{CreateTask, Prefill, SetTaskCompleted, TagView, TaskList, TaskView, list_tasks},
+    api::{
+        CreateTask, PinnedItem, Prefill, SetTaskCompleted, TagView, TaskList, TaskView, list_tasks,
+    },
     messages::{task_error_message, task_notice_message},
     phases::Phase,
     recurrence::RecurText,
@@ -164,6 +167,7 @@ pub fn HomePage() -> impl IntoView {
     let subtask_confirm = SubtaskConfirm::new();
     provide_context(subtask_confirm);
     let deleting = Deleting::new(refresh);
+    let pinning = Pinning::new(refresh);
     // Connecting by dragging (TK010), reached by the rows through the context.
     let connecting = Connecting::new(refresh);
     let delaying = Delaying::new(refresh);
@@ -193,7 +197,7 @@ pub fn HomePage() -> impl IntoView {
                 {move || tasks.get().map(|result| match result {
                     Ok(list) => view! {
                         <LeftPane current=Some(View::parse(&list.view)) menu_open=menu_open
-                            views=list.views.clone() events=list.events.clone()
+                            pinned=list.pinned.clone() views=list.views.clone() events=list.events.clone()
                             tags=list.tags.clone() today=list.today.clone()
                             on_create_view=open_view_dialog
                             on_create_event=open_event_dialog on_menu=on_menu/>
@@ -226,6 +230,7 @@ pub fn HomePage() -> impl IntoView {
         <ViewDialog open=view_dialog_open today=today/>
         <EventDialog open=event_dialog_open today=today/>
         <ContextMenu state=menu on_delete=Callback::new(move |target| deleting.request(target))
+            on_pin=Callback::new(move |target| pinning.toggle(target))
             on_template=Callback::new(move |target| {
                 if let MenuTarget::Event { id, .. } = target {
                     saving.save_event(id);
@@ -241,6 +246,7 @@ pub fn HomePage() -> impl IntoView {
         <ConfirmSubtasks state=subtask_confirm/>
         <UndoBanner deleting=deleting/>
         <TemplateSavedBanner state=saving/>
+        <PinError state=pinning/>
     }
 }
 
@@ -297,6 +303,7 @@ fn TaskLists(
         event,
         sub_tags,
         parent_tag,
+        pinned,
         ..
     } = list;
     let parsed = View::parse(&view);
@@ -338,7 +345,7 @@ fn TaskLists(
             </header>
         }
     });
-    let family = tag_family(sub_tags, parent_tag);
+    let family = tag_family(sub_tags, parent_tag, &pinned, on_menu);
     view! {
         {header}
         {family}
@@ -450,8 +457,14 @@ fn PhaseSections(
 /// The links above the list of a tag view (TA003, `design/tags.md` "Sub tags"):
 /// "in #parent" for a sub tag and a "Sub tags" line with a link to each sub tag
 /// (every level, in the order given). Names are text nodes; each `href` is built
-/// from the tag handle only. Nothing when there is neither.
-fn tag_family(sub_tags: Vec<TagView>, parent: Option<TagView>) -> Option<impl IntoView> {
+/// from the tag handle only. A sub tag has the context menu with "Pin" or "Unpin"
+/// (VL004), since the pane lists only main tags. Nothing when there is neither.
+fn tag_family(
+    sub_tags: Vec<TagView>,
+    parent: Option<TagView>,
+    pinned: &[PinnedItem],
+    on_menu: Callback<MenuRequest>,
+) -> Option<impl IntoView + use<>> {
     if sub_tags.is_empty() && parent.is_none() {
         return None;
     }
@@ -466,7 +479,26 @@ fn tag_family(sub_tags: Vec<TagView>, parent: Option<TagView>) -> Option<impl In
     let subs = (!sub_tags.is_empty()).then(|| {
         let links = sub_tags
             .into_iter()
-            .map(|tag| view! { <li>{link(tag)}</li> })
+            .map(|tag| {
+                let target = MenuTarget::Tag {
+                    id: tag.id.clone(),
+                    pinned: pinned.contains(&PinnedItem::Tag(tag.clone())),
+                };
+                let on_key = target.clone();
+                view! {
+                    <li data-menu=""
+                        on:contextmenu=move |ev| {
+                            on_menu.run(MenuRequest::from_mouse(&ev, target.clone()));
+                        }
+                        on:keydown=move |ev| {
+                            if let Some(request) = MenuRequest::from_key(&ev, on_key.clone()) {
+                                on_menu.run(request);
+                            }
+                        }>
+                        {link(tag)}
+                    </li>
+                }
+            })
             .collect_view();
         view! {
             <nav class="sub-tags" aria-label="Sub tags">

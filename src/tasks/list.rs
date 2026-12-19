@@ -13,7 +13,7 @@ use sqlx::{PgConnection, PgPool};
 use super::{
     api::{EventLink, PhaseDates, Prefill, TagView, TaskList, TaskView, ViewLink},
     error::TaskError,
-    phase_store, recur_store,
+    phase_store, pin_store, recur_store,
     subtask_store::{self, Children},
     tag_store,
     views::View,
@@ -580,6 +580,7 @@ pub async fn list(
         View::Event(handle) => events.iter().find(|e| e.id == *handle).cloned(),
         _ => None,
     };
+    let pinned = pin_store::pinned(&mut tx, &events).await?;
     let pane_tags = tag_store::main_tags(&mut tx).await?;
     let (sub_tags, parent_tag) = match &view {
         View::Tag(handle) => tag_family(&mut tx, handle).await?,
@@ -598,6 +599,7 @@ pub async fn list(
         view: view.to_value(),
         active,
         completed,
+        pinned,
         views,
         events,
         event,

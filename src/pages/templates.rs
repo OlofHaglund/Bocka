@@ -18,6 +18,7 @@ use super::{
     dialog::Modal,
     event_dialog::EventDialog,
     left_pane::{LeftPane, MenuButton, PANE_ID},
+    pinning::{PinError, Pinning},
     template_dialogs::{EventTemplateDialog, TaskTemplateDialog},
     template_menu::{TemplateSavedBanner, TemplateSaving},
     view_dialog::ViewDialog,
@@ -57,6 +58,7 @@ pub fn TemplatesPage() -> impl IntoView {
     let pane = Resource::new(move || refresh.get(), |_| list_tasks("today".to_owned()));
     let menu = MenuState::new();
     let deleting = Deleting::new(refresh);
+    let pinning = Pinning::new(refresh);
     let saving = TemplateSaving::new();
     let templates = Resource::new(move || (reload.get(), saving.saved()), |_| list_templates());
     let view_dialog_open = RwSignal::new(false);
@@ -130,7 +132,7 @@ pub fn TemplatesPage() -> impl IntoView {
         <div class="home-layout" data-js=move || js.get().then_some("")>
             <Transition fallback=|| view! { <nav id=PANE_ID class="left-pane" aria-label="Views"></nav> }>
                 {move || pane.get().and_then(Result::ok).map(|list| view! {
-                    <LeftPane current=None templates_page=true menu_open=menu_open views=list.views
+                    <LeftPane current=None templates_page=true menu_open=menu_open pinned=list.pinned views=list.views
                         events=list.events tags=list.tags today=list.today
                         on_create_view=Callback::new(move |()| view_dialog_open.set(true))
                         on_create_event=Callback::new(move |()| {
@@ -154,6 +156,7 @@ pub fn TemplatesPage() -> impl IntoView {
         <ViewDialog open=view_dialog_open today=today/>
         <EventDialog open=event_dialog_open today=today template=event_template/>
         <ContextMenu state=menu on_delete=Callback::new(move |target| deleting.request(target))
+            on_pin=Callback::new(move |target| pinning.toggle(target))
             on_template=Callback::new(move |target| {
                 if let MenuTarget::Event { id, .. } = target {
                     saving.save_event(id);
@@ -161,6 +164,7 @@ pub fn TemplatesPage() -> impl IntoView {
             })/>
         <ConfirmDeleteView deleting=deleting current=Signal::derive(String::new)/>
         <TemplateSavedBanner state=saving/>
+        <PinError state=pinning/>
     }
 }
 

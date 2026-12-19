@@ -112,6 +112,11 @@ cycle), the subtask must have no subtasks of its own (`subtask_depth`) and no
 `recurrence` (`subtask_recur`), and a parent has at most 50 subtasks (the 51st is
 `subtask_limit`).
 
+The `pinned_at` of a tag, view or event (VL004, [views.md](views.md) "Pinning") is
+an optional instant added within version 1: when it was pinned. The export leaves
+it out for one that is not pinned; a file without it restores nothing as pinned. It
+may not be more than a day in the future (`backup_values`).
+
 `recurrence` is `null` for a task without a rule. A weekly rule on several
 weekdays also has `"weekdays": [1, 3, 5]` (ascending, 1 Monday to 7 Sunday), and
 `weekday` is its first day, so an app that doesn't know the list restores that

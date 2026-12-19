@@ -45,6 +45,8 @@ pub struct CheckedTag {
     pub key: String,
     /// Creation instant (RFC 3339), if the file has one.
     pub created_at: Option<String>,
+    /// When it was pinned (VL004), `None` when it is not.
+    pub pinned_at: Option<String>,
 }
 
 /// A checked repeat rule with its stored state.
@@ -100,6 +102,8 @@ pub struct CheckedView {
     pub view: NewView,
     /// Creation instant, if the file has one.
     pub created_at: Option<String>,
+    /// When it was pinned (VL004), `None` when it is not.
+    pub pinned_at: Option<String>,
 }
 
 /// A checked event.
@@ -114,6 +118,8 @@ pub struct CheckedEvent {
     pub phases: Vec<(String, Phase)>,
     /// Creation instant, if the file has one.
     pub created_at: Option<String>,
+    /// When it was pinned (VL004), `None` when it is not.
+    pub pinned_at: Option<String>,
 }
 
 /// A checked task template (TK008).
@@ -347,6 +353,7 @@ fn check_tag(
         name,
         key,
         created_at,
+        pinned_at: check_instant(tag.pinned_at.as_deref(), now, "tags", index)?,
     })
 }
 
@@ -547,6 +554,7 @@ fn check_view(
         id,
         view: checked,
         created_at: check_instant(view.created_at.as_deref(), now, "views", index)?,
+        pinned_at: check_instant(view.pinned_at.as_deref(), now, "views", index)?,
     })
 }
 
@@ -579,6 +587,7 @@ fn check_event(
         event: checked,
         phases,
         created_at: check_instant(event.created_at.as_deref(), now, "events", index)?,
+        pinned_at: check_instant(event.pinned_at.as_deref(), now, "events", index)?,
     })
 }
 

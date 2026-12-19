@@ -553,6 +553,8 @@ async fn pane_and_row_tag_links(pool: PgPool) {
         .map(str::to_owned)
         .collect();
     assert_eq!(links.len(), 3, "{links:?}");
+    // `<!>` is Leptos' placeholder for the dates that only an event has.
+    let tag_section = tag_section.replace("<!>", "");
     let texts: Vec<&str> = tag_section
         .split("</a>")
         .filter_map(|s| s.rsplit_once('>').map(|x| x.1))
@@ -565,7 +567,7 @@ async fn pane_and_row_tag_links(pool: PgPool) {
     }
     // Row links: same form, after the title button, never inside it.
     let row = html
-        .split("<li>")
+        .split("<li data-menu")
         .find(|r| r.contains("ROW-ONE"))
         .expect("row");
     let button_end = row.find("</button>").unwrap();

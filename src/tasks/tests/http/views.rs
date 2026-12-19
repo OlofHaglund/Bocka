@@ -383,7 +383,7 @@ async fn limits_over_http(pool: PgPool) {
 /// VL002 (rendering): the pane lists the three defaults and then the custom views
 /// (oldest first), each as `<a href="/?view=custom:<uuid>">` with the name as a
 /// text node, and `aria-current="page"` on the current one; the "Create new View"
-/// button is an enabled button in no form; Pinned Views stays an empty list.
+/// button is an enabled button in no form; nothing is pinned, so there is no Pinned Views.
 #[sqlx::test]
 async fn pane_lists_custom_views_after_the_defaults(pool: PgPool) {
     let token = login(&pool).await;
@@ -412,8 +412,10 @@ async fn pane_lists_custom_views_after_the_defaults(pool: PgPool) {
             .split("</nav>")
             .next()
             .unwrap();
+        // `<!>` is Leptos' placeholder for the dates that only an event has.
+        let nav = &nav.replace("<!>", "");
         let (pinned, rest) = nav.split_once("<h2>Views</h2>").unwrap();
-        assert!(!pinned.contains("<li"), "Pinned Views stays empty");
+        assert!(!pinned.contains("<li") && !nav.contains("Pinned Views"));
         let views = rest.split_once("<h2>Tags</h2>").unwrap().0;
         let order: Vec<usize> = [
             "Today</a>",

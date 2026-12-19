@@ -35,10 +35,10 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Abuse path:** 1) Send the `tz` cookie as `'; DROP TABLE tasks;--`, `Europe/Nowhere`, a 4 KB string, a POSIX zone string (`EST5EDT,M3.2.0,M11.1.0`), an interval such as `+99:00`, repeated or duplicate cookies, or valid but distant zones (`Pacific/Kiritimati`, `Etc/GMT+12`). 2) If the value reaches `AT TIME ZONE` unchecked, it errors (500 on every page load) or is injected; a valid distant zone shifts the day by up to 26 hours.
 - **Impact:** L. **Likelihood:** M.
 
-### VL001-A4 Inactive pane controls exposing an endpoint (now Pinned Views only)
+### VL001-A4 Inactive pane controls exposing an endpoint (none left)
 - **Actor:** Any client; a future developer.
 - **Target asset:** Server attack surface, data integrity.
-- **Goal:** Use the not-yet-built control (Pinned Views; Create new View and Tags became active in VL002 and TA002) as an unprotected write path.
+- **Goal:** Use a not-yet-built control (Create new View, Tags and Pinned Views became active in VL002, TA002 and VL004) as an unprotected write path.
 - **Abuse path:** 1) Click or script the disabled "Create new View" button, submit a form it might sit in, or call a server function named like `create_view`, `pin_view`, `list_tags`. 2) If a placeholder handler, route or server function was left behind without session, Origin check, validation or abuse cases, it can be called directly.
 - **Impact:** M. **Likelihood:** L.
 
@@ -63,7 +63,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A1 | `view` is parsed into the enum `View` (`today`, `tomorrow`, `all`, exact lowercase match); the enum selects one of fixed SQL texts; access depends only on the session; extra arguments are ignored; custom and tag views are named by strictly parsed handles (TA002-A1, VL002-A1). | Tests with each view and extra arguments (below). |
 | A2 | Unknown, malformed, repeated or oversized values fall back to Today without error; the raw value is never echoed, logged in full, put in SQL, a redirect target or a link; redirects are always `/?view=<canonical>`; pane links are built from the enum. | Rendering test that the hostile value is not in the response; no 500. |
 | A3 | Zone allow-list loaded from `pg_timezone_names`; length at most 64; anything else (including POSIX strings, offsets and abbreviations not in the list) is `UTC`; the zone is a bound parameter only; dates are computed in one statement together with the list. Changing the cookie only changes the owner's own view of "today" (GAP-41). | Test of every hostile value (below); count of fallbacks to UTC is logged at debug level without the value. |
-| A4 | The inactive control is markup only: Pinned Views renders a heading and an empty list; **no** server function, route or SQL exists for it; the story that activates one adds its function with session, `guard()`, validation and its own abuse cases (GAP-47). | Test that the server-function registry and routes contain only the known names; test the SSR HTML of the pane. |
+| A4 | No inactive control is left: each became active with its own story, which adds its function with session, `guard()`, validation and its own abuse cases. | Test that the server-function registry and routes contain only the known names; test the SSR HTML of the pane. |
 | A5 | `Cache-Control: private, no-store` on `/` with any query and on the server functions (conventions); the view is not a cache key for shared data because the page depends on the session and the `tz` cookie. | Header test on `/?view=today`, `?view=all` and `?view=zzz`. |
 | A6 | Two queries bounded by `LIMIT 500` and the `tasks(created_at, id)` index; instance caps (TK001); rate limiting at the ingress (optional, [deployment.md](../design/deployment.md)). | Slow-query log over 200 ms (TK002). |
 
@@ -83,7 +83,7 @@ Database tests (in `src/tasks/tests.rs`; time is set by `now` or backdated colum
 
 Rendering tests (SSR HTML):
 - The pane lists Today, Tomorrow, All as links to `/?view=today`, `/?view=tomorrow`, `/?view=all`; the current view has `aria-current="page"`; `/` shows Today first.
-- The pane has the headings Pinned Views, Views, Tags and a "Create new View" button (active since VL002); the Pinned Views list is empty.
+- The pane has the headings Views, Tags and a "Create new View" button (active since VL002), and first Pinned Views when something is pinned (VL004).
 - `GET /?view=<script>alert(1)</script>` does not contain `<script>alert` and shows Today.
 - Each of `/`, `/?view=today|tomorrow|all` authenticated has `Cache-Control: private, no-store`.
 - Redirects after create or check always go to `/?view=<today|tomorrow|all>`, also for hostile `view` input.

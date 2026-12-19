@@ -25,7 +25,7 @@ fn task_body(handle: &str) -> String {
 }
 
 /// A view made directly; returns its handle.
-async fn direct_view(pool: &PgPool, name: &str, k: i64) -> String {
+pub(super) async fn direct_view(pool: &PgPool, name: &str, k: i64) -> String {
     let form = ViewForm {
         name,
         match_mode: "all",
@@ -44,7 +44,7 @@ async fn direct_view(pool: &PgPool, name: &str, k: i64) -> String {
 }
 
 /// An event made directly (with a fresh tag named after it); returns its handle.
-async fn direct_event(pool: &PgPool, name: &str, k: i64) -> String {
+pub(super) async fn direct_event(pool: &PgPool, name: &str, k: i64) -> String {
     let (_, tag) = insert_tag(pool, &format!("tag{k}")).await;
     let form = EventForm {
         name,
@@ -388,11 +388,11 @@ fn menu_items(html: &str) -> usize {
         .count()
 }
 
-/// VL003, TK007: only custom views, events and task rows carry the context-menu hook
-/// (`data-menu`); the default views, tags and the buttons do not. Checked on `/`
+/// VL003, VL004, TK007: only custom views, events, tags and task rows carry the
+/// context-menu hook (`data-menu`); the default views and the buttons do not. Checked on `/`
 /// and `/settings`.
 #[sqlx::test]
-async fn only_views_events_and_task_rows_have_the_menu_hook(pool: PgPool) {
+async fn only_views_events_tags_and_task_rows_have_the_menu_hook(pool: PgPool) {
     let token = login(&pool).await;
     let router = super::app(&pool);
     let page = |path: &'static str| {
@@ -411,19 +411,22 @@ async fn only_views_events_and_task_rows_have_the_menu_hook(pool: PgPool) {
     direct_event(&pool, "Event one", 2).await;
     let html = page("/?view=all").await;
     let pane = nav(&html);
-    assert_eq!(menu_items(pane), 2, "{pane}");
+    // The view, the event and two tags (the event has its own).
+    assert_eq!(menu_items(pane), 4, "{pane}");
     let after_pane = html.split("</nav>").nth(1).unwrap();
     assert_eq!(menu_items(after_pane), 3, "one per task row");
-    // Each hooked pane item is a custom view or an event link, never a default or tag.
+    // Each hooked pane item is a custom view, event or tag link, never a default.
     for chunk in pane.split("<li").skip(1) {
         let hooked = chunk.starts_with(" data-menu");
         let href = attr(tags(chunk).first().copied().unwrap_or(""), "href").unwrap_or("");
-        let custom = href.starts_with("/?view=custom:") || href.starts_with("/?view=event:");
+        let custom = ["custom:", "event:", "tag:"]
+            .iter()
+            .any(|kind| href.starts_with(&format!("/?view={kind}")));
         assert_eq!(hooked, custom, "{href}");
     }
     let settings = page("/settings").await;
     // The settings pane streams in after the fallback `<nav>`, so count the page.
-    assert_eq!(menu_items(&settings), 2);
+    assert_eq!(menu_items(&settings), 4);
 }
 
 /// VL003-A3: a hostile view or event name is escaped in the pane markup, in the

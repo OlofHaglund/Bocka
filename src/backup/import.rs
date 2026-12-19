@@ -111,9 +111,9 @@ async fn insert_tags(
     for tag in tags {
         let parent = ensure_parent(conn, &tag.name, None).await?;
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO tags (public_id, name, name_key, parent_id, created_at)
+            "INSERT INTO tags (public_id, name, name_key, parent_id, created_at, pinned_at)
              VALUES ($1::text::uuid, $2, $3, $4,
-                     COALESCE($5::text::timestamptz, clock_timestamp()))
+                     COALESCE($5::text::timestamptz, clock_timestamp()), $6::text::timestamptz)
              RETURNING id",
         )
         .bind(&tag.id)
@@ -121,6 +121,7 @@ async fn insert_tags(
         .bind(&tag.key)
         .bind(parent)
         .bind(&tag.created_at)
+        .bind(&tag.pinned_at)
         .fetch_one(&mut *conn)
         .await?;
         ids.insert(tag.id.clone(), id);
@@ -251,10 +252,10 @@ async fn insert_views(
         let date = |d: Option<crate::tasks::validation::CalDate>| d.map(|d| d.to_string());
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO views (public_id, name, name_key, match_mode, start_from, start_to,
-                                due_from, due_to, window_basis, window_days, created_at)
+                                due_from, due_to, window_basis, window_days, created_at, pinned_at)
              VALUES ($1::text::uuid, $2, $3, $4, $5::text::date, $6::text::date,
                      $7::text::date, $8::text::date, $9, $10,
-                     COALESCE($11::text::timestamptz, clock_timestamp()))
+                     COALESCE($11::text::timestamptz, clock_timestamp()), $12::text::timestamptz)
              RETURNING id",
         )
         .bind(&item.id)
@@ -268,6 +269,7 @@ async fn insert_views(
         .bind(basis)
         .bind(days)
         .bind(&item.created_at)
+        .bind(&item.pinned_at)
         .fetch_one(&mut *conn)
         .await?;
         let tags: Vec<i64> = view.tags.iter().map(|t| tag_ids[t]).collect();
@@ -292,9 +294,10 @@ async fn insert_events(
     for item in &checked.events {
         let event = &item.event;
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO events (public_id, name, name_key, start_date, end_date, created_at)
+            "INSERT INTO events (public_id, name, name_key, start_date, end_date, created_at,
+                                 pinned_at)
              VALUES ($1::text::uuid, $2, $3, $4::text::date, $5::text::date,
-                     COALESCE($6::text::timestamptz, clock_timestamp()))
+                     COALESCE($6::text::timestamptz, clock_timestamp()), $7::text::timestamptz)
              RETURNING id",
         )
         .bind(&item.id)
@@ -303,6 +306,7 @@ async fn insert_events(
         .bind(event.start.to_string())
         .bind(event.end.to_string())
         .bind(&item.created_at)
+        .bind(&item.pinned_at)
         .fetch_one(&mut *conn)
         .await?;
         let tags: Vec<i64> = event.tags.iter().map(|t| tag_ids[t]).collect();

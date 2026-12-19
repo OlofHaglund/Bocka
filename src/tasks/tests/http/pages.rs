@@ -412,12 +412,12 @@ async fn pane_marks_the_current_view(pool: PgPool) {
     assert!(order[0] < order[1] && order[1] < order[2]);
 }
 
-/// VL001-A4, VL002 (rendering): the pane has the headings Pinned Views, Views and
-/// Tags; Pinned Views stays an empty list; Views has the three defaults; Tags is
+/// VL001-A4, VL002 (rendering): the pane has the headings Views and Tags, and no
+/// Pinned Views while nothing is pinned (VL004); Views has the three defaults; Tags is
 /// empty for a user with no tags; "Create new View" is an enabled button outside
 /// any `<form>`, with no `formaction`.
 #[sqlx::test]
-async fn pane_has_empty_pinned_views_and_an_active_create_view_button(pool: PgPool) {
+async fn pane_has_no_pinned_views_and_an_active_create_view_button(pool: PgPool) {
     let token = login(&pool).await;
     let reply = send(&super::app(&pool), Call::get("/").session(&token)).await;
     let html = markup(&reply.body);
@@ -429,7 +429,7 @@ async fn pane_has_empty_pinned_views_and_an_active_create_view_button(pool: PgPo
         .next()
         .unwrap();
     let (pinned, rest) = nav.split_once("<h2>Views</h2>").expect("headings");
-    assert!(pinned.contains("<h2>Pinned Views</h2>"));
+    assert!(!nav.contains("Pinned Views"));
     let (views, tags) = rest.split_once("<h2>Tags</h2>").expect("Tags heading");
     assert!(!pinned.contains("<li"), "{pinned}");
     assert_eq!(views.matches("<li>").count(), 3);

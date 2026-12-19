@@ -304,7 +304,7 @@ async fn logged_out_home_redirects_to_login(pool: PgPool) {
 }
 
 /// VL001-A4, VL002, TA001: the registered server functions of the task area are
-/// exactly the specified ones (nothing for pinning, deleting or editing views and
+/// exactly the specified ones (nothing for listing or editing views and
 /// tags), and no route with such names answers.
 #[sqlx::test]
 async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
@@ -349,14 +349,18 @@ async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
         "list_parent_candidates",
         // TK011 delaying.
         "delay_task",
+        // VL004 pinning.
+        "set_pinned",
     ];
     for p in &paths {
         let name = p
             .trim_start_matches("/api/")
             .trim_end_matches(|c: char| c.is_ascii_digit());
-        assert!(!name.contains("pin"), "unexpected server function {p}");
         assert!(!name.contains("setting"), "unexpected server function {p}");
-        if ["task", "tag", "view"].iter().any(|k| name.contains(k)) {
+        if ["task", "tag", "view", "pin"]
+            .iter()
+            .any(|k| name.contains(k))
+        {
             assert!(specified.contains(&name), "unexpected server function {p}");
         }
     }

@@ -23,6 +23,7 @@ mod mobile;
 mod overdue;
 mod pages;
 mod phases;
+mod pins;
 mod pwa;
 mod recurrence;
 mod sub_tags;

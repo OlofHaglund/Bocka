@@ -53,6 +53,17 @@ pub struct EventLink {
     pub paused: i64,
 }
 
+/// One entry of "Pinned Views" in the pane (VL004).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PinnedItem {
+    /// A custom view.
+    View(ViewLink),
+    /// An event.
+    Event(EventLink),
+    /// A main tag or sub tag.
+    Tag(TagView),
+}
+
 /// An active recurring task as sent to the browser for the event dialog's
 /// checklist (EV001).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -224,6 +235,10 @@ pub struct TaskList {
     pub active: Vec<TaskView>,
     /// Tasks completed today that match the view.
     pub completed: Vec<TaskView>,
+    /// The pinned views, events and tags, first pinned first (pane, VL004). They are
+    /// also in `views`, `events` and `tags` (a sub tag is not); the pane shows each
+    /// only once.
+    pub pinned: Vec<PinnedItem>,
     /// The custom views, oldest first (pane).
     pub views: Vec<ViewLink>,
     /// The events, oldest first (pane, listed after the custom views).

@@ -115,4 +115,16 @@ Prefilled tags are sent as tag handles in the extra field `tags` of `create_task
 - **Views** lists the three default views and then the custom views (oldest first), as links to `/?view=<value>`; the current one is marked (`aria-current="page"`). View names are text nodes.
 - **Tags** lists one link per tag (`/?view=tag:<uuid>`), also tags with no active task, sorted by name ignoring case; the current tag view is marked. Unused tags do not exist: the orphan cleanup removes them ([tags.md](tags.md)).
 - **Create new View** is a button that opens the create-view dialog (VL002). It is the only active control that creates something.
-- **Pinned Views** is rendered with its heading and no entries. It is inactive: no click handler, no form, no server function, no route behind it, because no user story covers pinning (GAP-47).
+- **Pinned Views** comes first and lists what the owner pinned. The heading is left out when nothing is pinned.
+
+## Pinning
+
+VL004. Owner decisions: a pinned entry **moves** to Pinned Views (it is listed only there until it is unpinned), and sub tags can be pinned too.
+
+- Custom views, events, main tags and sub tags can be pinned; the default views cannot (they always come first under Views).
+- "Pin" or "Unpin" is the first entry of the context menu ([deleting.md](deleting.md)) on the entries of the pane and on the links of the "Sub tags" line of a tag view. A tag's menu has nothing else. No confirmation and no success banner: the entry moves. A failure shows a banner.
+- Stored as `pinned_at` on `views`, `events` and `tags` (NULL: not pinned). Order: first pinned first; pinning again keeps the place, unpinning and pinning puts it last.
+- The pin goes with its row. A tag is deleted when nothing uses it ([tags.md](tags.md)), pinned or not; undoing the deletion of its last task brings back the pin.
+- `set_pinned(view, pinned)` takes a view value. There is no limit of its own: views, events and tags are limited already.
+- The server sends `pinned` next to the full lists; the pane leaves pinned entries out of their own list.
+- Backup: the optional field `pinned_at` ([backup-format.md](backup-format.md)).
