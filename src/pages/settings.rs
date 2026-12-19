@@ -13,7 +13,7 @@ use leptos::{form::ActionForm, html, prelude::*};
 use leptos_router::hooks::use_query_map;
 
 use super::{
-    UsernameField, browser, clear_on_error,
+    UsernameField, browser, clear_on_answer,
     context_menu::{ContextMenu, MenuState, MenuTarget},
     deleting::{ConfirmDeleteView, Deleting},
     event_dialog::EventDialog,
@@ -137,7 +137,10 @@ fn PasswordSection() -> impl IntoView {
     let current = NodeRef::<html::Input>::new();
     let password = NodeRef::<html::Input>::new();
     let repeat = NodeRef::<html::Input>::new();
-    clear_on_error(vec![current, password, repeat]);
+    clear_on_answer(
+        move || action.version().get(),
+        vec![current, password, repeat],
+    );
     view! {
         <section aria-labelledby="password-heading">
             <h2 id="password-heading">"Change password"</h2>

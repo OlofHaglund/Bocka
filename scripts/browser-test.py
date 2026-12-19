@@ -51,6 +51,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.parse
 
@@ -303,9 +304,69 @@ class App:
         raise CheckFailed(f"unexpected answer to GET /: {status}")
 
 
+class Gate:
+    """Passes connections on to the app, but holds back its WebAssembly file until
+    `open` is called: a slow network, as far as the page can tell."""
+
+    def __init__(self, app):
+        self.target = ("127.0.0.1", app.port)
+        self.opened = threading.Event()
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.base = f"http://localhost:{self.listener.getsockname()[1]}"
+
+    def __enter__(self):
+        threading.Thread(target=self._accept, daemon=True).start()
+        return self
+
+    def __exit__(self, *_):
+        self.opened.set()
+        self.listener.close()
+
+    def open(self):
+        self.opened.set()
+
+    def _accept(self):
+        with contextlib.suppress(OSError):  # closed at the end
+            while True:
+                connection = self.listener.accept()[0]
+                threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
+
+    def _serve(self, browser):
+        """One request per connection: passes it on, then the answer back."""
+        with contextlib.suppress(OSError), browser, browser.makefile("rb") as request:
+            lines = []
+            while (line := request.readline()) not in (b"\r\n", b""):
+                lines.append(line)
+            if not lines:
+                return
+            if lines[0].split()[1] == b"/pkg/bocka.wasm":
+                self.opened.wait()
+            names = {line.split(b":")[0].lower(): line.split(b":", 1)[1] for line in lines[1:]}
+            body = request.read(int(names.get(b"content-length", 0)))
+            lines = [line for line in lines if not line.lower().startswith(b"connection:")]
+            with socket.create_connection(self.target) as app:
+                app.sendall(b"".join(lines) + b"Connection: close\r\n\r\n" + body)
+                while data := app.recv(1 << 16):
+                    browser.sendall(data)
+
+
 # The look-up functions available to every piece of JavaScript the test runs.
 PRELUDE = r"""
 const [a, b] = arguments;
+// Whether the page's code runs (hydrated), for pages without `data-js`. The router
+// then looks at every click that reaches the window. This one is on a link that is
+// only made for it: the router reads its target, which is noted, and leaves a link
+// with a target alone. The link has no address, so the browser does nothing either.
+const codeRuns = () => {
+  let read = false;
+  const link = document.createElement('a');
+  Object.defineProperty(link, 'target', {get: () => { read = true; return '_blank'; }});
+  document.body.append(link);
+  link.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+  link.remove();
+  return read;
+};
+const value = (id) => document.getElementById(id)?.value;
 const all = (css, root = document) => root ? [...root.querySelectorAll(css)] : [];
 const seen = (el) => !!el && el.checkVisibility({visibilityProperty: true});
 const text = (el) => el ? el.textContent.trim() : '';
@@ -754,24 +815,24 @@ class Run:
                       start_date="2031-05-01", end_date="2031-05-04")
 
     def replace_text(self, what, field_id, new):
-        """Selects all text of a field in the open dialog and types over it."""
+        """Selects all text of a field and types over it."""
         field = f"document.getElementById('{field_id}')"
         self.b.click(what, field)
         self.b.press(CONTROL, "a")
         self.b.type(what, field, new)
 
-    def fill_password(self, *fields):
-        """Types the owner's password into the fields of the setup or login page.
-
-        These pages have no mark for "hydrated", but their code empties the password
-        fields when it starts. So a value set by the test disappears at that moment,
-        and only then the test types (a page that stops emptying them costs 3 s)."""
-        self.b.js("void (document.getElementById(a).value = 'probe')", fields[0])
-        with contextlib.suppress(CheckFailed):
-            self.b.wait("", "document.getElementById(a).value === ''", fields[0], timeout=3)
+    def fill_password(self, *fields, password=None):
+        """Types the owner's password (or `password`) into the fields, once the code
+        of the page runs."""
+        self.b.wait("the code of the page runs", "codeRuns()")
         for field in fields:
-            self.b.js("void (document.getElementById(a).value = '')", field)
-            self.b.type(f"the field {field}", f"document.getElementById('{field}')", self.password)
+            self.replace_text(f"the field {field}", field, password or self.password)
+
+    def refused(self, error, *fields, timeout=TIMEOUT):
+        """Presses Enter; the page must show the error and empty the fields."""
+        self.b.press(ENTER)
+        self.b.wait_equal("the error text", error, "text(document.querySelector('.error-banner'))")
+        self.b.wait_equal("the fields", [""] * len(fields), "a.map(value)", fields, timeout=timeout)
 
 
 # ---- scenarios ----------------------------------------------------------------
@@ -796,23 +857,36 @@ def setup(t):
         b.press(ENTER)
         b.wait_path("/")
         b.hydrated()
-    with t.step("without the session the login page opens; a wrong password is refused"):
+    with t.step("without the session the login page opens; a wrong password is refused and the field emptied"):
         b.command("WebDriver:DeleteAllCookies")
         b.command("WebDriver:Navigate", {"url": t.app.base + "/"})
         b.wait_path("/login.*")
-        right, t.password = t.password, "not the password"
-        try:
-            t.fill_password("password")
-        finally:
-            t.password = right
-        b.press(ENTER)
-        b.wait_equal("the error text", "Invalid password.", "text(document.querySelector('.error-banner'))")
+        t.fill_password("password", password="not the password")
+        t.refused("Invalid password.", "password")
+    with t.step("a second wrong password in a row empties the field too"):
+        t.fill_password("password", password="also not the password")
+        t.refused("Invalid password.", "password", timeout=3)
     with t.step("the right password logs in, also after a reload"):
         t.fill_password("password")
         b.press(ENTER)
         b.wait_path("/")
         b.reload()
         b.wait_path("/")
+    with t.step("a password typed before the page's code runs is kept and logs in"):
+        b.command("WebDriver:DeleteAllCookies")
+        with Gate(t.app) as gate:
+            # Not Navigate, which waits for the file that is held back.
+            b.js("void (location.href = a)", gate.base + "/login")
+            b.wait("the login page", "location.origin === a && document.getElementById('password')", gate.base)
+            b.type("the password", "document.getElementById('password')", t.password)
+            b.expect("the code does not run yet", "!codeRuns()")
+            gate.open()
+            b.wait("the code of the page runs", "codeRuns()")
+            b.expect("the typed password is still there", "value('password') === a", t.password)
+            b.press(ENTER)
+            b.wait_path("/")
+            b.hydrated()
+            b.go()  # the app itself again; the cookie is valid there too
 
 
 def create(t):
@@ -1363,6 +1437,24 @@ def theme(t):
             b.wait_equal("the chosen option", value, "document.querySelector('input[name=theme]:checked')?.value")
 
 
+def password(t):
+    """Changing the password with a wrong current one (AU007)."""
+    b = t.b
+    b.go("/settings")
+    fields = ("current", "password", "repeat")
+    def attempt(timeout=TIMEOUT):
+        t.fill_password("current", password="not the password")
+        t.fill_password("password", "repeat", password="a new password")
+        t.refused("Current password is wrong.", *fields, timeout=timeout)
+
+    with t.step("a wrong current password shows the error and empties all three fields"):
+        attempt()
+    with t.step("the same a second time in a row"):
+        attempt(timeout=3)
+    with t.step("the password is unchanged"):
+        t.app.login(t.password)
+
+
 def logout(t):
     """Logging out (AU003, APP004). Last: it ends the session."""
     b = t.b
@@ -1389,7 +1481,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, edit, tags, menu, views, edit_view, rename_tag, delete_tag, subtasks, mobile, theme, logout]
+SCENARIOS = [create, check, edit, tags, menu, views, edit_view, rename_tag, delete_tag, subtasks, mobile, theme, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------
