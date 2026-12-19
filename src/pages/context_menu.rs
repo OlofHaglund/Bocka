@@ -3,7 +3,7 @@
 //!
 //! One menu per page, drawn at the pointer (or at the element, for the keyboard)
 //! with the item "Delete" (not on a tag; "Pin" or "Unpin" on a custom view, event or
-//! tag, VL004; "Save as template" on an event, EV002; "Make
+//! tag, VL004; "Edit" on a custom view, VL005; "Save as template" on an event, EV002; "Make
 //! subtask of…" on a task and "Make independent" on a subtask, TK010; "Delay to
 //! tomorrow" and "Delay to…" on an active task, TK011). It opens on `contextmenu` (right-click, and long-press
 //! on touch through a small browser helper) and on the `ContextMenu` key or
@@ -221,13 +221,15 @@ pub fn MenuPopup(
 /// keyboard path of dragging); both close the menu and call their callback with
 /// the task's handle. With `on_tomorrow` and `on_delay`, an active task first gets
 /// "Delay to tomorrow" (when it is due before that) and "Delay to…" (TK011). With
-/// `on_pin`, a custom view, event or tag first gets "Pin" or "Unpin" (VL004). A tag
+/// `on_pin`, a custom view, event or tag first gets "Pin" or "Unpin" (VL004), and with
+/// `on_edit_view` a custom view then "Edit" (VL005, called with its handle). A tag
 /// has no "Delete".
 #[component]
 pub fn ContextMenu(
     state: MenuState,
     on_delete: Callback<MenuTarget>,
     #[prop(optional)] on_pin: Option<Callback<MenuTarget>>,
+    #[prop(optional)] on_edit_view: Option<Callback<String>>,
     #[prop(optional)] on_template: Option<Callback<MenuTarget>>,
     #[prop(optional)] on_make_subtask: Option<Callback<String>>,
     #[prop(optional)] on_make_independent: Option<Callback<String>>,
@@ -299,6 +301,10 @@ pub fn ContextMenu(
                     </li>
                 }
             };
+            let edit_view = on_edit_view.and_then(|callback| match &target {
+                MenuTarget::View { id, .. } => Some(item("Edit", callback, id.clone())),
+                _ => None,
+            });
             let make_subtask = on_make_subtask
                 .zip(task.clone())
                 .map(|(callback, id)| item("Make subtask of…", callback, id));
@@ -317,6 +323,7 @@ pub fn ContextMenu(
             view! {
                 <MenuPopup label="Actions" on_close=Callback::new(move |restore| state.close(restore))>
                     {pin}
+                    {edit_view}
                     {save}
                     {tomorrow}
                     {delay}

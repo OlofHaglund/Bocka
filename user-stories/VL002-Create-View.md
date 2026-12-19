@@ -17,7 +17,7 @@ What a custom view is (conditions, the combination setting, storage, evaluation,
 - **Server function:** `create_view(name, match_mode, tags, start_from, start_to, due_from, due_to, window_basis, window_days)` in `src/tasks/api.rs` (plain `#[server]`, all parameters `String`, so that parsing and every error code stay under our control: `match_mode` is `all` or `any`; `tags` is up to 10 tag handles separated by spaces; the four dates are the date field texts, empty is none (the range conditions, views.md); `window_basis` is `due`, `start` or empty; `window_days` is the text of an integer or empty). It returns the new view's `{ id, name }` or an error code, with no redirect; the dialog then goes to `/?view=custom:<id>`.
 - **Order inside:** `guard()`, session via `session::authenticate`, then validation (name, mode, window, dates and their order, tags: format, count, duplicates collapsed), at least one condition, then the `instance`-locked transaction: tag handles resolved with `public_id = $1` (any miss is `tag_gone` for the whole call), `view_limit`, `view_rate`, insert view, insert links. Nothing is written on any error.
 - **Dialog (AS-39):** "Create new View" in the pane opens a dialog with: a name, a tag select (the same select list and "+" behaviour as in the detail view, but only choosing existing tags: no tag is created here), a start date range and a due date range, each with a from and a to date (the app's calendar, both optional), "date into the future" (a choice of due date or start date and a number of days), and a choice "Match all" or "Match any" (default all), with a Create button. The dialog shows an error text next to the form and keeps the input.
-- **A view cannot be edited or deleted** (no story); see GAP-53.
+- Editing is VL005 and deleting VL003.
 - **List and pane:** `list_tasks` returns the custom views (name and handle) for the pane.
 - **Not created here:** no view uses a tag by name, no condition is free text, and no condition type exists beyond the four above.
 
@@ -71,7 +71,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Script with a valid session.
 - **Target asset:** Storage, pane size, the owner's ability to create views.
 - **Goal:** Create thousands of views, or duplicates with the same name (also in different case), or crash with a unique-violation 500.
-- **Abuse path:** 1) Call `create_view` in a loop, with 30 concurrent calls and the same name in different case (`Work`, `work`, `WORK`, `İstanbul`/`istanbul`). 2) Count views, check for duplicates and 500 responses. 3) Note that nothing can delete them (GAP-53).
+- **Abuse path:** 1) Call `create_view` in a loop, with 30 concurrent calls and the same name in different case (`Work`, `work`, `WORK`, `İstanbul`/`istanbul`). 2) Count views, check for duplicates and 500 responses. 3) Each has to be deleted by hand (VL003).
 - **Impact:** M. **Likelihood:** M.
 
 ### VL002-A8 Expensive view queries
@@ -100,7 +100,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | Abuse case | Preventive | Detective |
 |---|---|---|
 | A1 | View handle: random UUID, parsed strictly; every lookup is `public_id = $1`; a number or database id is never accepted; unknown and malformed give Today with the same response; `create_view` resolves every tag handle and fails as a whole (`tag_gone`) on a miss; the foreign keys `view_tags(view_id) -> views(id)` and `view_tags(tag_id) -> tags(id)` are the second layer. | Tests below; warning on `tag_gone`/unknown view handle. |
-| A2 | `guard()` first; POST only; SameSite=Lax; the 20-view and 5-per-minute limits bound the harm; no delete exists (GAP-53). | Origin rejections logged; log `view_limit`/`view_rate`. |
+| A2 | `guard()` first; POST only; SameSite=Lax; the 20-view and 5-per-minute limits bound the harm. | Origin rejections logged; log `view_limit`/`view_rate`. |
 | A3 | `session::authenticate`: none writes nothing and returns `unauthenticated`; `list_tasks` is 401 without a session; the page redirects to `/login`. | Log unauthenticated calls per IP; no 500. |
 | A4 | Conditions are typed columns (enums, `date`, `int`, UUID links), validated before the insert and constrained by `CHECK`s; the evaluation SQL is **fixed text** that reads the stored columns itself; no `format!` or string concatenation in view code; every request value is a bound parameter; `match_mode` and `window_basis` are parsed into enums and stored through bound text, not interpolated; the name is only data. | Code review: no `format!`/`concat!` of request or stored values into SQL except fixed literals; tests below. |
 | A5 | The name is a text node in the pane, the dialog and messages; no name in `href`, `title`, `aria-label`, `id`, `inner_html` or the document title; name has no control or format characters. | Rendering tests with hostile names in the pane and the dialog (below). |

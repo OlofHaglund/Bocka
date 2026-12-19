@@ -19,7 +19,8 @@ deleted (with a confirmation dialog); the three default views cannot.
 - The menu (`role="menu"`, items `role="menuitem"`) has "Delete" last (not for a tag, whose menu has only "Pin", [views.md](views.md) "Pinning"). Before it,
   an active task has "Delay to tomorrow" and "Delay to…" (TK011,
   [task-model.md](task-model.md)), a task "Make subtask of…" and a subtask
-  "Make independent" (TK010), and an event "Save as template" (EV002).
+  "Make independent" (TK010), a custom view "Edit" (VL005), and an event "Save
+  as template" (EV002).
   Focus moves into it; Up/Down, Enter, Escape (closes and returns focus) and
   a click outside work. Only one menu is open at a time.
 - No menu on the default views, tags, or anything else: the browser's own
@@ -67,5 +68,5 @@ deleted (with a confirmation dialog); the three default views cannot.
   Tasks are not changed: tasks already moved past an event stay where they
   are; future occurrences are no longer skipped. Tags that are now unused
   are cleaned up as usual.
-- This frees room under the 20 views-and-events limit (GAP-53, GAP-71).
+- This frees room under the 20 views-and-events limit.
 - If the deleted view is the one shown, the page goes to Today.

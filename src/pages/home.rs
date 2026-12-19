@@ -42,7 +42,7 @@ use super::{
     task_dialog::{DetailState, TaskDialog},
     task_rows::TaskRows,
     template_menu::{TemplateButton, TemplateSavedBanner, TemplateSaving},
-    view_dialog::ViewDialog,
+    view_dialog::{ViewDialog, ViewDialogState},
 };
 use crate::auth::messages::error_message;
 use crate::tasks::{
@@ -137,7 +137,7 @@ pub fn HomePage() -> impl IntoView {
     });
     let draft = Draft::new();
     let detail = DetailState::new(refresh);
-    let view_dialog_open = RwSignal::new(false);
+    let view_dialog = ViewDialogState::new(refresh);
     let event_dialog_open = RwSignal::new(false);
     // Hydrated only: the zone cookie (GAP-42), and an empty form after a create
     // that did not end in an error.
@@ -176,7 +176,7 @@ pub fn HomePage() -> impl IntoView {
     let save_event_template = Callback::new(move |event: String| saving.save_event(event));
     let on_menu = Callback::new(move |request: MenuRequest| menu.open(request));
     let open_task = Callback::new(move |handle: String| detail.show(handle));
-    let open_view_dialog = Callback::new(move |()| view_dialog_open.set(true));
+    let open_view_dialog = Callback::new(move |()| view_dialog.create());
     let open_event_dialog = Callback::new(move |()| event_dialog_open.set(true));
     let menu_open = RwSignal::new(false);
     let create_open = RwSignal::new(false);
@@ -227,10 +227,11 @@ pub fn HomePage() -> impl IntoView {
         </div>
         <TaskDialog state=detail view=shown_view today=today
             on_delete=Callback::new(move |task: String| deleting.delete_task(task))/>
-        <ViewDialog open=view_dialog_open today=today/>
+        <ViewDialog state=view_dialog today=today/>
         <EventDialog open=event_dialog_open today=today/>
         <ContextMenu state=menu on_delete=Callback::new(move |target| deleting.request(target))
             on_pin=Callback::new(move |target| pinning.toggle(target))
+            on_edit_view=Callback::new(move |view| view_dialog.edit(view))
             on_template=Callback::new(move |target| {
                 if let MenuTarget::Event { id, .. } = target {
                     saving.save_event(id);

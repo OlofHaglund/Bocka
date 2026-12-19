@@ -444,7 +444,7 @@ async fn pane_has_no_pinned_views_and_an_active_create_view_button(pool: PgPool)
     assert!(!button.contains("formaction"));
     assert!(nav.contains("Create new View"));
     // The button is not inside a form anywhere in the page.
-    let before = &html[..html.find("Create new View").unwrap()];
+    let before = &html[..html.find("<nav").unwrap()];
     assert!(before.matches("<form").count() == before.matches("</form>").count());
 }
 

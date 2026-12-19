@@ -444,10 +444,11 @@ async fn pane_lists_custom_views_after_the_defaults(pool: PgPool) {
         assert!(
             nav.contains("Create new View") && !nav.contains("<form") && !nav.contains("<input")
         );
-        let before_button = &html[..html.find("Create new View").unwrap()];
+        // The nav has no form (above) and is not inside one.
+        let before_nav = &html[..html.find("<nav").unwrap()];
         assert_eq!(
-            before_button.matches("<form").count(),
-            before_button.matches("</form>").count()
+            before_nav.matches("<form").count(),
+            before_nav.matches("</form>").count()
         );
     }
 }
@@ -462,7 +463,7 @@ async fn create_view_dialog_has_its_controls(pool: PgPool) {
     let page = send(&super::app(&pool), Call::get("/").session(&token)).await;
     let html = markup(&page.body);
     let start = html
-        .find("<dialog aria-label=\"Create new View\"")
+        .find("<dialog aria-label=\"Custom view\"")
         .expect("dialog");
     let dialog = html[start..].split("</dialog>").next().unwrap();
     for needle in [
@@ -480,6 +481,7 @@ async fn create_view_dialog_has_its_controls(pool: PgPool) {
         "aria-label=\"Add tag\"",
         "<button type=\"submit\">Create</button>",
         "aria-label=\"Close\"",
+        "<h2>Create new View</h2>",
     ] {
         assert!(dialog.contains(needle), "{needle}");
     }

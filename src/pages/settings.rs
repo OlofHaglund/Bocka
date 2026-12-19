@@ -21,7 +21,7 @@ use super::{
     notifications::NotificationsSection,
     pinning::{PinError, Pinning},
     template_menu::{TemplateSavedBanner, TemplateSaving},
-    view_dialog::ViewDialog,
+    view_dialog::{ViewDialog, ViewDialogState},
 };
 use crate::{
     auth::{
@@ -236,7 +236,7 @@ pub fn SettingsPage() -> impl IntoView {
     let deleting = Deleting::new(refresh);
     let pinning = Pinning::new(refresh);
     let saving = TemplateSaving::new();
-    let view_dialog_open = RwSignal::new(false);
+    let view_dialog = ViewDialogState::new(refresh);
     let event_dialog_open = RwSignal::new(false);
     let menu_open = RwSignal::new(false);
     let js = browser::hydrated();
@@ -254,7 +254,7 @@ pub fn SettingsPage() -> impl IntoView {
                 {move || pane.get().and_then(Result::ok).map(|list| view! {
                     <LeftPane current=None menu_open=menu_open pinned=list.pinned views=list.views events=list.events
                         tags=list.tags today=list.today
-                        on_create_view=Callback::new(move |()| view_dialog_open.set(true))
+                        on_create_view=Callback::new(move |()| view_dialog.create())
                         on_create_event=Callback::new(move |()| event_dialog_open.set(true))
                         on_menu=Callback::new(move |request| menu.open(request))/>
                 })}
@@ -272,10 +272,11 @@ pub fn SettingsPage() -> impl IntoView {
                 <LogoutSection/>
             </div>
         </div>
-        <ViewDialog open=view_dialog_open today=today/>
+        <ViewDialog state=view_dialog today=today/>
         <EventDialog open=event_dialog_open today=today/>
         <ContextMenu state=menu on_delete=Callback::new(move |target| deleting.request(target))
             on_pin=Callback::new(move |target| pinning.toggle(target))
+            on_edit_view=Callback::new(move |view| view_dialog.edit(view))
             on_template=Callback::new(move |target| {
                 if let MenuTarget::Event { id, .. } = target {
                     saving.save_event(id);

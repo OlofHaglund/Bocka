@@ -1,5 +1,5 @@
-//! Database use cases for custom views (VL002, VL003, `design/views.md`): creating
-//! and deleting one.
+//! Database use cases for custom views (VL002, VL003, VL005, `design/views.md`): creating,
+//! reading, changing and deleting one.
 //! Evaluating a view is in [`super::list`].
 //!
 //! Conditions are stored as typed columns and
@@ -8,7 +8,7 @@
 use sqlx::{PgConnection, PgPool};
 
 use super::{
-    api::ViewLink,
+    api::{TagView, ViewDetail, ViewLink},
     custom_views::{NewView, ViewError, ViewForm, validate_view},
     edit::date_text,
     error::TaskError,
@@ -181,6 +181,167 @@ async fn insert_view(
         }
         Err(e) => Err(e.into()),
     }
+}
+
+/// The view row of the edit dialog: internal id, name, mode, the four dates, the
+/// window's basis and days.
+type DetailRow = (
+    i64,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<i32>,
+);
+
+/// The custom view named by `handle` with its conditions (VL005). A malformed or
+/// unknown handle, and the handle of a tag, task or event, is
+/// [`TaskError::ViewGone`].
+pub async fn get_view(pool: &PgPool, handle: &str) -> Result<ViewDetail, TaskError> {
+    let Some(handle) = super::validation::parse_handle(handle) else {
+        return Err(view_gone());
+    };
+    let mut tx = pool.begin().await?;
+    // One snapshot, so a save in between cannot give old dates with new tags.
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let row: Option<DetailRow> = sqlx::query_as(
+        "SELECT id, name, match_mode, to_char(start_from, 'YYYY-MM-DD'),
+                to_char(start_to, 'YYYY-MM-DD'), to_char(due_from, 'YYYY-MM-DD'),
+                to_char(due_to, 'YYYY-MM-DD'), window_basis, window_days
+           FROM views WHERE public_id = $1::uuid",
+    )
+    .bind(&handle)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((id, name, match_mode, start_from, start_to, due_from, due_to, basis, days)) = row
+    else {
+        return Err(view_gone());
+    };
+    let tags: Vec<(String, String)> = sqlx::query_as(
+        "SELECT g.public_id::text, g.name
+           FROM view_tags vt JOIN tags g ON g.id = vt.tag_id
+          WHERE vt.view_id = $1
+          ORDER BY g.name_key, g.id",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(ViewDetail {
+        id: handle,
+        name,
+        match_mode,
+        tags: tags
+            .into_iter()
+            .map(|(id, name)| TagView { id, name })
+            .collect(),
+        start_from: start_from.unwrap_or_default(),
+        start_to: start_to.unwrap_or_default(),
+        due_from: due_from.unwrap_or_default(),
+        due_to: due_to.unwrap_or_default(),
+        window_basis: basis.unwrap_or_default(),
+        window_days: days.map(|d| d.to_string()).unwrap_or_default(),
+    })
+}
+
+/// Validates the form, then replaces the name and conditions of the custom view
+/// named by `handle` (VL005).
+///
+/// Validation first, as for a create. Then, in one transaction that locks the
+/// instance row: the view is found ([`TaskError::ViewGone`], also for the handle of
+/// a tag, task or event), the tag handles are resolved (`tag_gone` on any miss), a
+/// name that another view or an event has is `view_name_taken` (its own name in
+/// another case is fine), the row is updated and its tag links are replaced. Tags
+/// the view no longer uses and nothing else does are deleted. The handle, creation
+/// time and pin stay. On any error nothing is written.
+pub async fn update_view(
+    pool: &PgPool,
+    handle: &str,
+    form: &ViewForm<'_>,
+) -> Result<ViewLink, TaskError> {
+    let new = validate_view(form).inspect_err(|e| {
+        leptos::logging::warn!(
+            "view change rejected: code={} name_length={}",
+            e.code(),
+            form.name.chars().count()
+        );
+    })?;
+    let Some(handle) = super::validation::parse_handle(handle) else {
+        return Err(view_gone());
+    };
+    let mut tx = pool.begin().await?;
+    lock_instance(&mut tx).await?;
+    let found: Option<(i64, String)> =
+        sqlx::query_as("SELECT id, name_key FROM views WHERE public_id = $1::uuid")
+            .bind(&handle)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((id, old_key)) = found else {
+        return Err(view_gone());
+    };
+    let tag_ids = resolve_tags(&mut tx, &new.tags).await?;
+    if new.name_key != old_key && name_in_use(&mut tx, &new.name_key).await? {
+        leptos::logging::warn!("view name taken");
+        return Err(ViewError::NameTaken.into());
+    }
+    let (basis, days) = match new.window {
+        Some((basis, days)) => (Some(basis.as_str()), Some(days)),
+        None => (None, None),
+    };
+    sqlx::query(
+        "UPDATE views SET name = $2, name_key = $3, match_mode = $4,
+                start_from = $5::text::date, start_to = $6::text::date,
+                due_from = $7::text::date, due_to = $8::text::date,
+                window_basis = $9, window_days = $10
+          WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&new.name)
+    .bind(&new.name_key)
+    .bind(new.mode.as_str())
+    .bind(date_text(new.start.from))
+    .bind(date_text(new.start.to))
+    .bind(date_text(new.due.from))
+    .bind(date_text(new.due.to))
+    .bind(basis)
+    .bind(days)
+    .execute(&mut *tx)
+    .await?;
+    let removed: Vec<i64> = sqlx::query_scalar(
+        "DELETE FROM view_tags WHERE view_id = $1 AND tag_id <> ALL($2::bigint[])
+         RETURNING tag_id",
+    )
+    .bind(id)
+    .bind(&tag_ids)
+    .fetch_all(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO view_tags (view_id, tag_id)
+         SELECT $1, t FROM unnest($2::bigint[]) AS t
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(id)
+    .bind(&tag_ids)
+    .execute(&mut *tx)
+    .await?;
+    for tag in removed {
+        super::tag_store::delete_if_unused(&mut tx, tag).await?;
+    }
+    tx.commit().await?;
+    leptos::logging::log!(
+        "view changed: name_length={} tags={}",
+        new.name.chars().count(),
+        tag_ids.len()
+    );
+    Ok(ViewLink {
+        id: handle,
+        name: new.name,
+    })
 }
 
 /// Deletes the custom view named by `handle` (VL003). Only a row of `views` can be

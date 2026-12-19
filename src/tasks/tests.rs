@@ -19,6 +19,7 @@ mod create;
 mod delay;
 mod delete;
 mod edit;
+mod edit_view;
 mod events;
 mod http;
 mod list;

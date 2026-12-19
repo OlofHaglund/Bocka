@@ -8,9 +8,10 @@ use std::path::Path;
 
 /// The server functions that change nothing the caller controls, so they need no
 /// `Origin` check; they must start with [`READ_START`].
-const READ_ONLY: [&str; 9] = [
+const READ_ONLY: [&str; 10] = [
     "due_reminders",
     "get_task_detail",
+    "get_view",
     "list_parent_candidates",
     "list_recurring_tasks",
     "list_task_choices",
@@ -195,6 +196,8 @@ fn every_other_route_checks_the_origin() {
     for (path, signature, start) in OTHER_ROUTES {
         let handler = files
             .iter()
+            // The file with the route: another one may have a function of that name.
+            .filter(|f| f.contains(&format!("\"{path}\"")))
             .find_map(|f| f.split_once(signature))
             .unwrap()
             .1;

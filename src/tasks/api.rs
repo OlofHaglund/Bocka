@@ -37,6 +37,32 @@ pub struct ViewLink {
     pub name: String,
 }
 
+/// A custom view with its conditions, for the edit dialog (VL005). The values are the
+/// field values of `create_view`, with the tags as handle and name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewDetail {
+    /// The view's handle.
+    pub id: String,
+    /// The view's name; render as text only.
+    pub name: String,
+    /// `all` or `any`.
+    pub match_mode: String,
+    /// The view's tags, sorted by name ignoring case.
+    pub tags: Vec<TagView>,
+    /// Start range, first day (`YYYY-MM-DD`, empty: none).
+    pub start_from: String,
+    /// Start range, last day.
+    pub start_to: String,
+    /// Due range, first day.
+    pub due_from: String,
+    /// Due range, last day.
+    pub due_to: String,
+    /// `due`, `start` or empty.
+    pub window_basis: String,
+    /// The number of days, or empty.
+    pub window_days: String,
+}
+
 /// An event as sent to the browser, for the pane, the event view's header and as
 /// the result of `create_event` (EV001).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
