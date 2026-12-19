@@ -14,6 +14,10 @@ Rules that apply across user stories and areas.
 - State-changing server functions resolve the session token with `session::authenticate`. Without a valid session they write nothing and redirect to `/login`.
 - Read-only server functions check the request's `Option<Authenticated>` extension (set by `session_layer`). `None` is an error with status 401, never rows and never a 500.
 
+## JavaScript
+
+- Bocka requires JavaScript and WebAssembly (owner decision): dialogs, menus, pinning and reminders need them. Plain form posts and the menu link that work without them only cover the time before the page is hydrated; new features need no such fallback.
+
 ## Requests
 
 - Every state-changing server function starts with `auth::http::guard()`, which runs the Origin check. Read-only ones don't need it. A test goes through every server function and fails for one that is neither guarded nor on its list of read-only functions. Two on that list store something that is not taken from the arguments: `list_tasks` (the time zone from the owner's own `tz` cookie) and `push_public_key` (the key pair, made on first use).
