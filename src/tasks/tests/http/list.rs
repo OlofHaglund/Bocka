@@ -353,6 +353,13 @@ async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
         "delay_task",
         // VL004 pinning.
         "set_pinned",
+        // VL005 editing a view.
+        "get_view",
+        "update_view",
+        // TA004 renaming and deleting a tag.
+        "get_tag_usage",
+        "rename_tag",
+        "delete_tag",
     ];
     for p in &paths {
         let name = p
