@@ -68,7 +68,7 @@ compose and with Kubernetes.
 
 ## Operations
 
-- Backup: `pg_dump` through `exec` into the `db`/`postgres` container (README).
+- Backup: the owner's own responsibility (decided by the owner); Bocka makes none by itself. The user guide says so and describes Settings → Backup (APP001). `pg_dump` through `exec` into the `db`/`postgres` container works too.
 - Restore: `psql` through `exec` into an empty database.
 - Upgrade Postgres major version: dump, recreate the volume with the new image, restore.
 - Reset the password: `exec` into the app container, `bocka reset-password` (AU008).

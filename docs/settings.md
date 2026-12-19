@@ -7,6 +7,13 @@ nav_order: 6
 
 Open the settings with the gear icon at the bottom of the left pane.
 
+## Backup and restore
+
+Bocka does not make backups by itself, so download one regularly and keep it on another device.
+
+- **Download backup** saves a file with all your tasks, tags, views, events and templates. Anyone who gets the file can read everything in it, so store it somewhere safe. Your password is not in the file.
+- **Restore** replaces everything in Bocka with what is in the file. Choose the file, enter your current password and press **Restore**. This cannot be undone, so download a fresh backup first if you are unsure.
+
 ## Logging out
 
 A device stays logged in until it has not been used for 90 days, and at most for a year.
