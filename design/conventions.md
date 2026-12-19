@@ -81,6 +81,10 @@ Never log user-written content. Log ids and lengths instead. Never log handles o
 
 `/` (with any query) and the server functions under `/api/` get `Cache-Control: private, no-store`, so a proxy, a shared cache or the back button on a shared device doesn't show the owner's data to the next person after logout. Pages also send `Referrer-Policy: same-origin`, so a view handle in the URL is not passed to other sites (see Security headers). Every other response (scripts, WebAssembly, styles) gets `Cache-Control: no-cache`: the browser keeps the file but asks whether it changed, so a page never runs the code of an older version after an upgrade.
 
+## Thread stacks
+
+Rendering a page on the server uses a lot of stack, because the whole page is one deeply nested type. The home page needs more than Tokio's default of 2 MiB in a debug build (an overflow stops the whole server), so the server gives each worker thread 16 MiB (`WORKER_STACK_BYTES` in `main.rs`) and the tests do the same (`RUST_MIN_STACK` in `.cargo/config.toml`). The memory is only reserved, not used. A release build needs between 0.5 and 1 MiB for a list of 500 tasks (measured 2026-12-19). The view code is not restructured to need less.
+
 ## Security headers
 
 `src/security_headers.rs` adds these to every response (pages, server functions, `/settings/*`, static files, `/sw.js`, `/healthz`):

@@ -5,7 +5,8 @@
 #![recursion_limit = "256"]
 
 /// Stack size of the runtime's worker threads. The server-side render of the
-/// home page needs more than the 2 MiB default in a debug build (GAP-59).
+/// home page needs more than the 2 MiB default in a debug build
+/// (`design/conventions.md`, "Thread stacks").
 #[cfg(feature = "ssr")]
 const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 

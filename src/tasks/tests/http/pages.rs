@@ -677,36 +677,6 @@ async fn hidden_due_date_is_full_and_no_native_date_input(pool: PgPool) {
     );
 }
 
-/// TK002 (production behaviour): the server renders the home page on a thread with
-/// the default 2 MiB stack (Tokio workers and test threads use it). The test runs
-/// the same request on a thread with exactly that stack. The suite's other page
-/// tests run on larger stacks (`RUST_MIN_STACK` in `.cargo/config.toml`), because
-/// this one aborts the whole process.
-#[sqlx::test]
-#[ignore = "BUG: rendering the home page overflows a default 2 MiB thread stack in a debug build (the process aborts with 'has overflowed its stack')"]
-async fn home_page_renders_on_a_default_sized_stack(pool: PgPool) {
-    let token = login(&pool).await;
-    add(&pool, "a row", None, None).await;
-    let options = (*pool.connect_options()).clone();
-    let status = std::thread::Builder::new()
-        .stack_size(2 * 1024 * 1024)
-        .spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            runtime.block_on(async move {
-                let pool = PgPool::connect_with(options).await.unwrap();
-                let reply = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
-                reply.status
-            })
-        })
-        .unwrap()
-        .join()
-        .unwrap();
-    assert_eq!(status, StatusCode::OK);
-}
-
 // ------------------------------------------------- no header, settings link
 
 /// AS-47: `/` has no header, no password link and no log out control.

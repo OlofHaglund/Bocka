@@ -11,7 +11,7 @@ Bocka, a self-hosted to-do list web application. Leptos 0.8 (Rust, SSR + hydrati
 ## Layout
 
 - `Cargo.toml`: dependencies, `ssr`/`hydrate` features and cargo-leptos settings.
-- `.cargo/config.toml`: test settings: 6 threads (more overload Postgres in the database tests) and a larger stack (GAP-59).
+- `.cargo/config.toml`: test settings: 6 threads (more overload Postgres in the database tests) and a larger stack (`design/conventions.md` "Thread stacks").
 - `src/main.rs`: server entry point (config, database, axum routes) and the `reset-password` subcommand (AU008).
 - `src/lib.rs`: module list and the browser (`hydrate`) entry point.
 - `src/app.rs`: Leptos UI: HTML shell (`<html data-theme>` from the `theme` cookie), router and pages (`/`, `/login`, `/setup`, `/settings`, `/templates`).
