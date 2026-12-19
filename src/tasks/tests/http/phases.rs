@@ -599,7 +599,8 @@ async fn hostile_event_names_in_the_detail(pool: PgPool) {
     let detail: serde_json::Value = serde_json::from_str(&r.body).unwrap();
     assert_eq!(detail["events"][0]["name"], name);
     assert_eq!(detail["events"][0]["id"], ev.as_str());
-    // The component's markup (browser-rendered; GAP-52): the name is a child of
+    // The component's markup (rendered in the browser, which is not tested
+    // automatically): the name is a child of
     // the label, the id comes from the handle.
     let source = include_str!("../../../pages/task_dialog.rs");
     let body = source

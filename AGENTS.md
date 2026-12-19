@@ -31,6 +31,7 @@ Bocka, a self-hosted to-do list web application. Leptos 0.8 (Rust, SSR + hydrati
 - `scripts/check-workflow.sh`: static checks of the release workflow (PB001), including `actionlint`.
 - `.github/workflows/container-image.yml`: build, smoke test and publish the image (PB001, `design/release.md`). `.github/dependabot.yml`: update PRs for the pinned actions.
 - `scripts/smoke-deploy.sh`: DP001 smoke test: builds the image and checks the Kubernetes manifest (`podman kube play`) and `compose.yaml` (skipped without a compose tool). Options `--skip-build` (needs a current image), `--only image|kube|compose`.
+- `scripts/browser-test.py`: browser regression test with headless Firefox (Python standard library only) against the built app and a throwaway database: creating, checking and editing tasks, the calendar, tag autocomplete, the context menu, dragging, views, the mobile layout, theme and logout. Options `--build`, `--only`, `--list`.
 - `style/main.css`, `public/`: stylesheet and static assets (`public/sw.js`, the service worker for push and the offline page, served at `/sw.js`; `manifest.webmanifest`, `icons/`, `offline.html` and `offline.css` for the installed app, `design/pwa.md`).
 - `.env.example`: configuration template (copy to `.env`, git-ignored).
 - `Containerfile`, `.containerignore`/`.dockerignore`: the app image (multi-stage, distroless runtime without a shell, non-root UID 10001, no secrets). `compose.yaml`: app + Postgres as one pod-like stack. `deploy/kubernetes/`: `bocka.yaml` (PVC, Deployment, Service), `secret.example.yaml`, `ingress.example.yaml`. See `design/deployment.md` and the README "Self-hosting" section.
@@ -105,6 +106,7 @@ Run each once and read the summary (save long output to a file):
 - `cargo clippy --features ssr --all-targets` and `cargo clippy --lib --features hydrate --target wasm32-unknown-unknown`
 - `cargo fmt --check`
 - `cargo leptos build` (the real build: debug builds erase component types, so code that passes clippy can still fail here)
+- Before a release and after changes to the pages (`src/pages/`, `style/`): `scripts/browser-test.py` after `cargo leptos build` (needs Firefox and the dev Postgres)
 - After dependency changes: `cargo audit`
 - After packaging or server-start changes: `scripts/smoke-deploy.sh`
 - After workflow or tag changes: `scripts/check-workflow.sh`

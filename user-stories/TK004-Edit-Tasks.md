@@ -107,7 +107,7 @@ Database tests (in `src/tasks/tests/edit.rs`):
 
 Rendering tests (SSR HTML and component tests):
 - Each row has the title as a button text node, a checkbox with `aria-labelledby` equal to that button's id and no title in any attribute; hostile titles (`" onfocus=alert(1) x="`, `<script>`, `<img onerror=...>`) are escaped in the row and in the dialog (field content and status line), and appear in no attribute.
-- The title button is not inside the checkbox's `<label>`; clicking the checkbox ticks and does not open the dialog; clicking the title opens the dialog and does not tick (browser test, GAP-52).
+- The title button is not inside the checkbox's `<label>`; clicking the checkbox ticks and does not open the dialog; clicking the title opens the dialog and does not tick (browser test, `scripts/browser-test.py`).
 - The dialog has no Save or Cancel button; no task handle appears in the URL while it is open.
 
 ### Assumptions / known gaps

@@ -135,7 +135,7 @@ Database tests (in `src/tasks/tests/views.rs`; time and zone as in the VL001 tes
 Rendering tests (SSR HTML and component tests):
 - The pane lists the three default views and then the custom views, each as `<a href="/?view=custom:<uuid>">` with the name as a text node and `aria-current="page"` on the current one. The "Create new View" button is enabled, opens the dialog, and sits in no `<form>` that submits elsewhere; Pinned Views stays an empty list.
 - A hostile name (`<script>alert(1)</script>`, `" onmouseover=x x="`, `javascript:alert(1)`) is escaped text in the pane, the dialog and messages, in no attribute, `href`, `id` or the page title, and in no URL.
-- The create-view dialog form has a Create button, a name, tag select, two date fields, window basis and days, and Match all/any (browser test, GAP-52).
+- The create-view dialog form has a Create button, a name, tag select, two date fields, window basis and days, and Match all/any (server-rendered markup). `scripts/browser-test.py` creates a view with a name and a tag in a browser; the dates, the window and Match any are not tested automatically in a browser.
 
 ### Assumptions / known gaps
 

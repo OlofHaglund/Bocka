@@ -454,7 +454,8 @@ async fn pane_lists_custom_views_after_the_defaults(pool: PgPool) {
 
 /// VL002 (rendering): the create-view dialog is in the page with a form that has a
 /// Create button, a name, tag select, two date fields per range, window basis and
-/// days, and Match all/any. (Behaviour in the browser is not covered, GAP-52.)
+/// days, and Match all/any. (Creating a view with a name and a tag in the browser is
+/// covered by `scripts/browser-test.py`; the dates, window and Match any are not.)
 #[sqlx::test]
 async fn create_view_dialog_has_its_controls(pool: PgPool) {
     let token = login(&pool).await;

@@ -10,6 +10,7 @@ is described in [deployment.md](deployment.md) "Image".
 | `.github/workflows/container-image.yml` | Build, smoke test and publish. |
 | `.github/dependabot.yml` | Weekly update pull requests for the pinned actions (`github-actions` ecosystem). |
 | `scripts/image-tags.sh` | Prints the image tags for a git ref, one per line, or fails. The workflow's only place for tag logic. |
+| `scripts/browser-test.py` | Browser regression test, run by hand before tagging (not in the workflow). |
 | `scripts/check-workflow.sh` | Static checks of the workflow (PB001 validation checks), including `actionlint`. |
 
 ## Triggers and tags
@@ -57,5 +58,6 @@ Settings:
 - Create the `release` environment with `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`; set the `DOCKERHUB_NAMESPACE` variable.
 - Rulesets: protect `main` (pull requests, no force push) and `v*` tags (only the owner may create; no deletion or update).
 - After the first publish, make the GHCR package public.
+- Before tagging: `scripts/browser-test.py --build` on the commit to release (needs Firefox and the dev Postgres, `scripts/db.sh up`). No line may say FAIL; a KNOWN BUG line is a decision of the maintainer.
 - Release: `git tag v1.2.3 && git push origin v1.2.3`.
 - Verify: `gh attestation verify oci://ghcr.io/<owner>/bocka:v1.2.3 --owner <owner>`.

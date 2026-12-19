@@ -142,7 +142,7 @@ Database tests (in `src/tasks/tests/tags.rs`):
 Rendering tests:
 - Tag names and the `Create new tag <name>` line are escaped text; a hand-inserted hostile name (`<script>`, `" onmouseover=x x="`, inserted directly in the table for the test) appears in no attribute, `href`, `id` or `inner_html` in the pane, the row, the autocomplete list, the chips and the "+" list.
 - No tag name appears in any URL, redirect, or error text.
-- The autocomplete list shows `Create new tag <name>` only when no tag matches, has `role="listbox"`, and Escape closes it first and the dialog second (browser test, GAP-52).
+- The autocomplete list shows `Create new tag <name>` only when no tag matches, has `role="listbox"`, and Escape closes it first and the dialog second (browser test, `scripts/browser-test.py`).
 
 ### Assumptions / known gaps
 

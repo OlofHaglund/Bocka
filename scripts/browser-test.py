@@ -1,0 +1,1241 @@
+#!/usr/bin/env python3
+"""Browser regression test: the behaviour that exists only in the browser.
+
+Usage:
+  scripts/browser-test.py [--build] [--only SCENARIO[,SCENARIO...]] [--list]
+
+  --build   run `cargo leptos build` first (otherwise the newest existing build
+            is tested: target/debug/bocka or target/release/bocka, target/site)
+  --only X  run only these scenarios (the first-run setup always runs)
+  --list    list the scenarios and exit
+
+Run it before a release and after changes to the pages (design/release.md).
+
+It starts the built app on a free port with a throwaway database in the dev
+Postgres container (start that first: scripts/db.sh up) and drives a headless
+Firefox with an empty profile over Marionette, the remote protocol built into
+Firefox. Clicks, keys and pointer moves are sent as input to the browser, not as
+JavaScript events; JavaScript is used to look at the page, and the one exception
+(dropping with the mouse, see `drag_with_mouse`) is explained there.
+
+A WARNING about "could not compile" is a rare fault of Firefox or of the computer,
+not of the app: see `Browser.compile_fault`.
+
+Every step prints PASS, FAIL or KNOWN BUG. After a FAIL the rest of that scenario
+is left out, the other scenarios still run, and a screenshot is saved in
+target/browser-test/. Uncaught errors and console errors of the page also fail,
+and so do panics in the server log. The exit status is 1 if anything FAILed, 2 if
+the test could not run, 130 after Ctrl-C.
+
+Isolation: the binary and the site files are copied to a temporary directory in
+target/ first (a rebuild can't change them during the run), which also holds the
+Firefox profile and its home directory. The owner password is random. The app, Firefox,
+the directory and the database are always removed at the end, and nothing else.
+
+Needs: Python 3 (standard library only), firefox, podman.
+"""
+
+import argparse
+import base64
+import contextlib
+import datetime
+import http.client
+import json
+import os
+import pathlib
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SHOTS = ROOT / "target" / "browser-test"
+# What the build is made from; used for the "sources are newer" warning.
+SOURCES = ["src", "style", "public", "migrations", "Cargo.toml", "Cargo.lock"]
+# Longest wait for a condition, in seconds, and the pause between two looks.
+TIMEOUT = 10.0
+POLL = 0.03
+
+# WebDriver key codes.
+ENTER, TAB, ESCAPE = "\ue007", "\ue004", "\ue00c"
+SHIFT, CONTROL, F10 = "\ue008", "\ue009", "\ue03a"
+UP, DOWN, END, BACKSPACE = "\ue013", "\ue015", "\ue010", "\ue003"
+# The key that marks an element reference in WebDriver JSON.
+ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
+
+
+class CannotRun(Exception):
+    """The test can't run at all (no build, no database, no browser)."""
+
+
+class CheckFailed(Exception):
+    """An expectation about the app did not hold."""
+
+
+class StopScenario(Exception):
+    """A step failed; the rest of its scenario depends on it."""
+
+
+class MarionetteError(Exception):
+    """An error answer from Firefox; `kind` is the WebDriver error name."""
+
+    def __init__(self, kind, message):
+        super().__init__(f"{kind}: {message}")
+        self.kind = kind
+
+
+# ---- the app, its database and Firefox ----------------------------------------
+
+
+def run_quiet(command, **kwargs):
+    """Runs a command in its own session (Ctrl-C must not cut off a clean-up)."""
+    return subprocess.run(
+        command, capture_output=True, text=True, start_new_session=True, **kwargs
+    )
+
+
+def stop_group(process, grace=5):
+    """Stops a process started with its own session, and all its children."""
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, sig)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(wait)
+        # The children may outlive the main process for a moment.
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(POLL)
+
+
+def newest_build():
+    """The binary to test: the newer of the debug and the release build.
+
+    `target/site` holds the browser part of the latest build only, so the other
+    binary would not fit it.
+    """
+    binaries = [ROOT / "target" / kind / "bocka" for kind in ("debug", "release")]
+    binaries = [path for path in binaries if path.is_file()]
+    site = ROOT / "target" / "site"
+    if not binaries or not (site / "pkg" / "bocka.wasm").is_file():
+        raise CannotRun("no build found: run `cargo leptos build`, or use --build")
+    binary = max(binaries, key=lambda path: path.stat().st_mtime)
+    built = min(binary.stat().st_mtime, (site / "pkg" / "bocka.wasm").stat().st_mtime)
+    newer = [
+        path
+        for source in SOURCES
+        for path in ([ROOT / source] if (ROOT / source).is_file() else (ROOT / source).rglob("*"))
+        # Unit tests (`src/**/tests*`) are not part of the build.
+        if path.is_file() and "tests" not in path.parts and path.name != "tests.rs"
+        if path.stat().st_mtime > built
+    ]
+    if newer:
+        print(
+            f"WARNING: {len(newer)} source file(s) are newer than the build, e.g. "
+            f"{newer[0].relative_to(ROOT)}: this tests the OLD build (use --build)"
+        )
+    return binary, site
+
+
+class Database:
+    """A throwaway database in the dev Postgres container of scripts/db.sh."""
+
+    def __init__(self):
+        # Read .env as scripts/db.sh does: by the shell. Nothing of it is printed.
+        names = ["POSTGRES_USER", "POSTGRES_PASSWORD", "DB_PORT", "DB_CTR"]
+        script = 'set -a; . "$0"; set +a; for n; do printf "%s\\0" "${!n}"; done'
+        env_file = ROOT / ".env"
+        if not env_file.is_file():
+            raise CannotRun(".env not found (see README: cp .env.example .env)")
+        out = run_quiet(["bash", "-c", script, str(env_file), *names])
+        values = dict(zip(names, out.stdout.split("\0")))
+        self.user, self.password = values["POSTGRES_USER"], values["POSTGRES_PASSWORD"]
+        if not self.user or not self.password:
+            raise CannotRun("POSTGRES_USER and POSTGRES_PASSWORD must be set in .env")
+        self.port = values["DB_PORT"] or "5432"
+        self.container = values["DB_CTR"] or "bocka-db"
+        self.name = f"bocka_browser_test_{secrets.token_hex(6)}"
+        self.created = False
+
+    def _psql(self, sql):
+        """Runs one statement; psql's own error text never holds the password."""
+        command = ["podman", "exec", self.container, "psql", "-U", self.user]
+        return run_quiet([*command, "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-qc", sql])
+
+    def create(self):
+        """Creates the database; the caller calls `drop` whatever happens next."""
+        self.created = True
+        result = self._psql(f'CREATE DATABASE "{self.name}"')
+        if result.returncode != 0:
+            self.created = False
+            raise CannotRun(
+                f"cannot create a database in container {self.container} "
+                f"(scripts/db.sh up?): {result.stderr.strip()[:300]}"
+            )
+
+    def drop(self):
+        """Drops the database of this run, if it was made."""
+        if self.created:
+            result = self._psql(f'DROP DATABASE IF EXISTS "{self.name}" WITH (FORCE)')
+            if result.returncode != 0:
+                print(f"WARNING: could not drop database {self.name}: {result.stderr.strip()[:300]}")
+
+    def url(self):
+        """The connection string for the app. Secret: only for its environment."""
+        return f"postgres://{self.user}:{self.password}@127.0.0.1:{self.port}/{self.name}"
+
+
+class App:
+    """The server under test, running from copies of the binary and the site."""
+
+    def __init__(self, work, binary, site, database):
+        shutil.copy2(binary, work / "bocka")
+        self.site = shutil.copytree(site, work / "site")
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        self.base = f"http://localhost:{self.port}"
+        self.log_path = work / "server.log"
+        environment = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "DATABASE_URL": database.url(),
+            "LEPTOS_SITE_ADDR": f"127.0.0.1:{self.port}",
+            "LEPTOS_SITE_ROOT": str(work / "site"),
+            "LEPTOS_OUTPUT_NAME": "bocka",
+            "RUST_BACKTRACE": "1",
+        }
+        with open(self.log_path, "wb") as log:
+            # The directory has no .env, so the app can't pick up the project's.
+            self.process = subprocess.Popen(
+                [work / "bocka"], cwd=work, env=environment, start_new_session=True,
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            )
+
+    def wait_ready(self):
+        """Waits until the server answers /healthz."""
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                break
+            with contextlib.suppress(OSError, http.client.HTTPException):
+                if self.request("GET", "/healthz")[0] == 200:
+                    return
+            time.sleep(POLL)
+        raise CannotRun("the app did not start:\n" + self.log_path.read_text(errors="replace")[-1500:])
+
+    def request(self, method, path, form=None, session=None):
+        """One plain HTTP request (no browser): status, headers, body."""
+        headers = {"Accept": "text/html", "Origin": self.base, "Host": f"localhost:{self.port}"}
+        body = None
+        if form is not None:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            body = urllib.parse.urlencode(form)
+        if session:
+            headers["Cookie"] = f"session={session}"
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        try:
+            connection.request(method, path, body, headers)
+            answer = connection.getresponse()
+            return answer.status, answer.headers, answer.read().decode(errors="replace")
+        finally:
+            connection.close()
+
+    def sends_right_wasm(self):
+        """Whether the browser code arrives exactly as it was built."""
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)) as c:
+            c.request("GET", "/pkg/bocka.wasm")
+            return c.getresponse().read() == (self.site / "pkg" / "bocka.wasm").read_bytes()
+
+    def login(self, password):
+        """Logs in over HTTP like another device; returns its session token."""
+        page = self.request("GET", "/login")[2]
+        action = re.search(r'action="(/api/login\w*)"', page)
+        if not action:
+            raise CheckFailed("no login form in /login")
+        form = {"username": "owner", "password": password}
+        _, headers, _ = self.request("POST", action[1], form)
+        for cookie in headers.get_all("Set-Cookie") or []:
+            found = re.match(r"session=([^;]+)", cookie)
+            if found:
+                return found[1]
+        raise CheckFailed("the login over HTTP gave no session cookie")
+
+    def logged_in(self, session):
+        """Whether `session` still opens the home page."""
+        status, headers, _ = self.request("GET", "/", session=session)
+        if status == 200:
+            return True
+        if headers.get("Location", "").startswith("/login"):
+            return False
+        raise CheckFailed(f"unexpected answer to GET /: {status}")
+
+
+# The look-up functions available to every piece of JavaScript the test runs.
+PRELUDE = r"""
+const [a, b] = arguments;
+const all = (css, root = document) => root ? [...root.querySelectorAll(css)] : [];
+const seen = (el) => !!el && el.checkVisibility({visibilityProperty: true});
+const text = (el) => el ? el.textContent.trim() : '';
+// A visible button or link with exactly this text.
+const button = (label, root = document) =>
+  all('button, a', root).find((el) => seen(el) && text(el) === label);
+const dialog = () => document.querySelector('dialog[open]');
+// A task row: its own title (not a nested subtask's), its own checkbox.
+const titleOf = (li) => li.querySelector(':scope > form button.task-title');
+const boxOf = (li) => li?.querySelector(':scope > form input[type=checkbox]');
+const rowsIn = (css) => all(css).filter((li) => titleOf(li));
+const activeRows = () => rowsIn('.task-list li').filter((li) => !li.closest('.completed-area'));
+const doneRows = () => rowsIn('.completed-area li');
+const named = (rows, name) => rows.find((li) => text(titleOf(li)) === name);
+const active = (name) => named(activeRows(), name);
+const done = (name) => named(doneRows(), name);
+const names = (rows) => rows.map((li) => text(titleOf(li)));
+const parentName = (name) => {
+  const up = active(name)?.parentElement.closest('li');
+  return up ? text(titleOf(up)) : '';
+};
+const menuItems = () => all('.context-menu [role=menuitem]');
+const menuItem = (label) => menuItems().find((el) => text(el) === label);
+const paneLink = (label) => all('#left-pane .pane-list a').find((el) => text(el) === label);
+const paneHeading = (label) => text(paneLink(label)?.closest('ul').previousElementSibling);
+const options = (id) => {
+  const list = document.getElementById(id);
+  return seen(list) ? all('[role=option]', list).map(text) : [];
+};
+"""
+
+
+class Browser:
+    """A headless Firefox with a new profile, driven over Marionette."""
+
+    def __init__(self, work, app):
+        self.app = app
+        self.base = app.base
+        self.errors = []
+        self.compile_faults = 0
+        self.socket = None
+        self.buffer = b""
+        self.last_id = 0
+        self.profile = work / "profile"
+        home = work / "home"
+        self.profile.mkdir()
+        home.mkdir()
+        preferences = {
+            # Port 0: Firefox picks a free one and writes it to a file in the profile.
+            "marionette.port": 0,
+            # Uncaught errors and console messages of pages go to Firefox's output.
+            "browser.dom.window.dump.enabled": True,
+            "devtools.console.stdout.content": True,
+            # ... but not those of Firefox itself.
+            "devtools.console.stdout.chrome": False,
+            # Nothing but the page under test: no start page, updates or telemetry.
+            "browser.startup.page": 0,
+            "browser.startup.homepage_override.mstone": "ignore",
+            "browser.shell.checkDefaultBrowser": False,
+            "browser.aboutwelcome.enabled": False,
+            "app.normandy.enabled": False,
+            "app.update.disabledForTesting": True,
+            "datareporting.policy.dataSubmissionEnabled": False,
+            "toolkit.telemetry.server": "",
+            "extensions.update.enabled": False,
+            "extensions.getAddons.cache.enabled": False,
+            "network.captive-portal-service.enabled": False,
+            "network.connectivity-service.enabled": False,
+            "services.settings.server": "data:,#remote-settings-dummy/v1",
+            "browser.safebrowsing.update.enabled": False,
+            "signon.rememberSignons": False,
+            "ui.prefersReducedMotion": 1,
+        }
+        (self.profile / "user.js").write_text(
+            "".join(f'user_pref("{k}", {json.dumps(v)});\n' for k, v in preferences.items())
+        )
+        # A time zone where it is about noon now, so "today" can't change during a run.
+        ahead = 12 - datetime.datetime.now(datetime.timezone.utc).hour
+        zone = f"Etc/GMT{-ahead:+d}" if ahead else "Etc/UTC"
+        environment = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(home),
+            "TMPDIR": str(home),
+            "LANG": "C.UTF-8",
+            "TZ": zone,
+            "MOZ_CRASHREPORTER_DISABLE": "1",
+        }
+        self.log_path = work / "firefox.log"
+        self.log_read = 0
+        command = ["firefox", "--headless", "--marionette", "--no-remote"]
+        with open(self.log_path, "wb") as log:
+            self.process = subprocess.Popen(
+                [*command, "--profile", str(self.profile)], cwd=home, env=environment,
+                start_new_session=True, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            )
+
+    # -- protocol: "<length>:<JSON>", commands [0, id, name, parameters],
+    #    answers [1, id, error, result]
+
+    def connect(self):
+        """Connects to Firefox once it is up, and opens a session."""
+        port_file = self.profile / "MarionetteActivePort"
+        deadline = time.monotonic() + 40
+        while self.socket is None:
+            if self.process.poll() is not None or time.monotonic() > deadline:
+                log = self.log_path.read_text(errors="replace")[-1500:]
+                raise CannotRun("Firefox did not start:\n" + log)
+            with contextlib.suppress(OSError, ValueError):
+                port = int(port_file.read_text())
+                self.socket = socket.create_connection(("127.0.0.1", port), timeout=60)
+            time.sleep(POLL)
+        self._receive()  # the greeting
+        self.command("WebDriver:NewSession", {"strictFileInteractability": False})
+        self.command("WebDriver:SetTimeouts", {"implicit": 0, "pageLoad": 30000, "script": 10000})
+        self.resize(1200, 900)
+
+    def _receive(self):
+        while True:
+            length, colon, rest = self.buffer.partition(b":")
+            if colon and len(rest) >= int(length):
+                self.buffer = rest[int(length):]
+                return json.loads(rest[: int(length)])
+            data = self.socket.recv(1 << 16)
+            if not data:
+                raise CannotRun("Firefox closed the connection")
+            self.buffer += data
+
+    def command(self, name, parameters=None):
+        """Sends one command and returns its result."""
+        self.last_id += 1
+        message = json.dumps([0, self.last_id, name, parameters or {}]).encode()
+        self.socket.sendall(b"%d:%s" % (len(message), message))
+        while True:
+            _, number, error, result = self._receive()
+            if number == self.last_id:
+                break
+        if error:
+            raise MarionetteError(error["error"], error["message"])
+        return result["value"] if isinstance(result, dict) and "value" in result else result
+
+    # -- looking at the page
+
+    def js(self, expression, *args):
+        """The value of a JavaScript expression (with the PRELUDE's functions)."""
+        script = f"{PRELUDE}\nreturn ({expression});"
+        return self.command("WebDriver:ExecuteScript", {"script": script, "args": list(args)})
+
+    def wait(self, what, expression, *args, timeout=TIMEOUT):
+        """Waits until the expression is true; returns its value."""
+        deadline = time.monotonic() + timeout
+        while True:
+            last = None
+            try:
+                value = self.js(expression, *args)
+                if value:
+                    return value
+            except MarionetteError as error:
+                # A page that is being replaced; a mistake in the test shows in `last`.
+                last = str(error).splitlines()[0]
+            if time.monotonic() > deadline:
+                raise CheckFailed(f"not within {timeout:g} s: {what}" + (f" ({last})" if last else ""))
+            time.sleep(POLL)
+
+    def wait_equal(self, what, expected, expression, *args, timeout=TIMEOUT):
+        """Waits until the expression equals `expected`; a failure shows its value."""
+        try:
+            self.wait(what, f"JSON.stringify({expression}) === JSON.stringify(b)",
+                      args[0] if args else None, expected, timeout=timeout)
+        except CheckFailed as error:
+            found = self.js(expression, *args)
+            raise CheckFailed(f"{error}: expected {expected!r}, found {found!r}") from None
+
+    def expect(self, what, expression, *args):
+        """Checks now, without waiting."""
+        if not self.js(expression, *args):
+            raise CheckFailed(what)
+
+    def wait_path(self, pattern):
+        """Waits until path and query of the address match the pattern completely."""
+        self.wait(f"the address matches {pattern}",
+                  "new RegExp('^(?:' + a + ')$').test(location.pathname + location.search)", pattern)
+
+    # -- input
+
+    def _on_element(self, what, expression, args, act):
+        """Waits for an element and acts on it; again if it was replaced meanwhile.
+
+        The list is drawn anew after every save. These errors all come before any
+        input was sent, so trying again never clicks twice.
+        """
+        deadline = time.monotonic() + TIMEOUT
+        again = {"stale element reference", "element click intercepted", "no such element",
+                 "element not interactable", "move target out of bounds"}
+        while True:
+            element = self.wait(what, expression, *args)
+            try:
+                return act(element)
+            except MarionetteError as error:
+                if error.kind not in again or time.monotonic() > deadline:
+                    raise CheckFailed(f"{what}: {str(error).splitlines()[0]}") from None
+            time.sleep(POLL)
+
+    def click(self, what, expression, *args):
+        """A left click of the mouse on the element the expression gives."""
+        self._on_element(what, expression, args, lambda element: self.command(
+            "WebDriver:ElementClick", {"id": element[ELEMENT]}))
+
+    def type(self, what, expression, keys):
+        """Focuses the field and types at its end."""
+        self._on_element(what, expression, (), lambda element: self.command(
+            "WebDriver:ElementSendKeys", {"id": element[ELEMENT], "text": keys}))
+
+    def press(self, *keys):
+        """Presses keys together (Shift, F10) wherever the focus is."""
+        actions = [{"type": "keyDown", "value": key} for key in keys]
+        actions += [{"type": "keyUp", "value": key} for key in reversed(keys)]
+        self.command("WebDriver:PerformActions",
+                     {"actions": [{"type": "key", "id": "keyboard", "actions": actions}]})
+
+    def pointer(self, actions, kind="mouse"):
+        """Sends pointer input (moves, presses, pauses)."""
+        source = {"type": "pointer", "id": kind, "parameters": {"pointerType": kind}}
+        self.command("WebDriver:PerformActions", {"actions": [{**source, "actions": actions}]})
+
+    def right_click(self, what, expression, *args):
+        """A right click on the element; waits until the context menu has focus."""
+        def act(element):
+            self.command("WebDriver:ExecuteScript", {
+                "script": "arguments[0].scrollIntoView({block: 'nearest'})", "args": [element]})
+            self.pointer([
+                {"type": "pointerMove", "origin": element, "x": 0, "y": 0, "duration": 0},
+                {"type": "pointerDown", "button": 2},
+                {"type": "pointerUp", "button": 2},
+            ])
+        self._on_element(what, expression, args, act)
+        self.wait("the context menu is open", "menuItems().includes(document.activeElement)")
+
+    def choose(self, label):
+        """Clicks an item of the open context menu."""
+        self.click(f"menu item {label}", "menuItem(a)", label)
+
+    # -- pages
+
+    def go(self, path="/?view=all"):
+        """Loads a page of the app and waits until its code runs (hydration)."""
+        self.command("WebDriver:Navigate", {"url": self.base + path})
+        self.hydrated()
+
+    def reload(self):
+        """Reloads: what is shown now comes from the database."""
+        self.command("WebDriver:Refresh")
+        self.hydrated()
+
+    def hydrated(self):
+        """Waits until the page's code runs; loads it again after a compile fault."""
+        here = "document.querySelector('.home-layout[data-js]')"
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            with contextlib.suppress(CheckFailed):
+                return self.wait("the page is hydrated", here, timeout=0.5)
+            if self.compile_fault():
+                self.command("WebDriver:Refresh")
+                deadline = time.monotonic() + TIMEOUT
+        raise CheckFailed(f"not within {TIMEOUT:g} s: the page is hydrated")
+
+    def resize(self, width, height):
+        self.command("WebDriver:SetWindowRect", {"width": width, "height": height})
+
+    def screenshot(self, name):
+        """Saves a screenshot of the window; returns its path."""
+        SHOTS.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        path = SHOTS / f"{stamp}-{re.sub(r'[^a-z0-9]+', '-', name.lower())[:60].strip('-')}.png"
+        image = self.command("WebDriver:TakeScreenshot", {"full": False})
+        path.write_bytes(base64.b64decode(image))
+        return path
+
+    def read_errors(self):
+        """Adds the new uncaught errors and console errors of pages to `errors`."""
+        log = self.log_path.read_bytes()[self.log_read:]
+        # Only whole lines; the rest of the last one comes with the next look.
+        log = log[: log.rfind(b"\n") + 1]
+        self.log_read += len(log)
+        # Errors in Firefox's own code have resource:, chrome: or moz- addresses.
+        own = re.compile(r"JavaScript error: (resource:|chrome:|moz-|,)")
+        wanted = re.compile(r"JavaScript error: |console\.(error|assert): ")
+        # A panic's stack of bare WebAssembly addresses is left out.
+        self.errors += [
+            line.split("\\n\\nStack:")[0][:400]
+            for line in log.decode(errors="replace").splitlines()
+            if wanted.match(line) and not own.match(line)
+        ]
+
+    def compile_fault(self):
+        """Whether Firefox just failed to compile code that is known to be good.
+
+        About once in 1000 page loads (seen with Firefox 162 and a debug build of
+        32 MB) Firefox calls the WebAssembly file invalid, each time at another place,
+        although it compiled the same file before and after. The cause is not known (a
+        bug in Firefox, or faulty memory in the computer). If the server still sends
+        exactly the built file, the app is not to blame: that is printed as a WARNING
+        and the page may be loaded again. It is forgiven once per run, so a build that
+        is really broken fails.
+        """
+        self.read_errors()
+        faults = [e for e in self.errors if "CompileError: wasm validation error" in e]
+        if not faults or self.compile_faults or not self.app.sends_right_wasm():
+            return False
+        self.compile_faults += 1
+        self.errors.remove(faults[0])
+        print(f"WARNING: Firefox could not compile the app's code, page loaded again  [{faults[0]}]")
+        return True
+
+    def page_errors(self):
+        """Uncaught errors and console errors of pages since the last call."""
+        self.compile_fault()
+        errors, self.errors = self.errors, []
+        return errors
+
+
+# ---- running steps and scenarios ----------------------------------------------
+
+
+class Run:
+    """The state of one run: the app, the browser, the results."""
+
+    def __init__(self, app, browser):
+        self.app = app
+        self.b = browser
+        self.password = secrets.token_hex(16)
+        self.scenario = ""
+        self.failures = 0
+        self.known = 0
+        self.passed = 0
+
+    def result(self, word, text):
+        print(f"{word:<9} {self.scenario:<13} {text}", flush=True)
+
+    def fail(self, text, reason):
+        self.failures += 1
+        self.result("FAIL", f"{text}  [{reason}]")
+
+    @contextlib.contextmanager
+    def step(self, text, known_bug=None):
+        """One checked step. `known_bug` is the description of a bug in the app that
+        makes it fail: it is then reported as KNOWN BUG and the scenario goes on."""
+        try:
+            yield
+        except (CheckFailed, MarionetteError) as error:
+            reason = " ".join(str(error).split())[:400]
+            if known_bug:
+                self.known += 1
+                self.result("KNOWN BUG", f"{text}  [{known_bug}: {reason}]")
+                return
+            self.fail(text, reason)
+            with contextlib.suppress(MarionetteError):
+                print(f"          screenshot: {self.b.screenshot(f'{self.scenario} {text}')}")
+            raise StopScenario from None
+        self.passed += 1
+        self.result("PASS", text + ("  (known bug not seen this time: once it is fixed, remove its mark)" if known_bug else ""))
+
+    def run(self, name, scenario):
+        """Runs one scenario; returns whether it got to its end."""
+        self.scenario = name
+        complete = True
+        try:
+            scenario(self)
+        except StopScenario:
+            complete = False
+            print(f"          the rest of {name} was left out")
+        except (CheckFailed, MarionetteError) as error:
+            # Between two steps: preparing the data for the next one.
+            complete = False
+            self.fail("preparing a step", " ".join(str(error).split())[:400])
+            with contextlib.suppress(MarionetteError):
+                print(f"          screenshot: {self.b.screenshot(name)}")
+        # An error can be the reason for a failed step, so it is always looked at.
+        self.look_for_errors()
+        return complete
+
+    def look_for_errors(self):
+        """Fails if pages had uncaught or console errors since the last look."""
+        errors = self.b.page_errors()
+        if errors:
+            self.fail("no errors in the browser console", " | ".join(errors[:3]))
+
+    # -- what several scenarios do
+
+    def add_task(self, title):
+        """Types a task into the create form and presses Enter; waits for its row
+        and the emptied field. Tags (`#word`) are not part of the shown title."""
+        shown = re.sub(r"\s*#\S+", "", title)
+        self.b.type("the create field", "document.getElementById('title')", title)
+        if "#" in title:
+            # Enter before the tag list is there is a step of its own in `tags`.
+            self.b.wait("the tag list", "options('title-tag-list').length")
+        self.b.press(ENTER)
+        self.b.wait(f"a row for {shown!r}", "active(a)", shown)
+        self.b.wait_equal("the create field is empty", "", "document.getElementById('title').value")
+
+    def in_new_tag(self, tag, *titles):
+        """Opens the view of a new tag with these tasks in it, so the scenario sees
+        only its own tasks."""
+        self.b.go()
+        self.add_task(f"{titles[0]} #{tag}")
+        self.b.click(f"the tag #{tag} in the pane", "paneLink(a)", f"#{tag}")
+        self.b.wait_path("/[?]view=tag:[0-9a-f-]{36}")
+        self.b.wait_equal("only the first task is listed", [titles[0]], "names(activeRows())")
+        for title in titles[1:]:
+            self.add_task(title)
+
+    def open_task(self, title):
+        """Clicks a title and waits for the loaded dialog, its title field focused."""
+        self.b.click(f"the title {title!r}", "titleOf(active(a) || done(a))", title)
+        self.b.wait_equal("the dialog shows the task", title,
+                          "document.activeElement.id === 'detail-title' && document.activeElement.value")
+
+    def saved(self):
+        """Waits until the open dialog says that the last change is saved."""
+        self.b.wait_equal("the status line says Saved", "Saved", "text(dialog()?.querySelector('.status-line'))")
+
+    def close_dialog(self):
+        """Presses Escape and waits until no dialog is open."""
+        self.b.press(ESCAPE)
+        self.b.wait("the dialog is closed", "!dialog()")
+
+    def fill_password(self, *fields):
+        """Types the owner's password into the fields of the setup or login page.
+
+        These pages have no mark for "hydrated", but their code empties the password
+        fields when it starts. So a value set by the test disappears at that moment,
+        and only then the test types (a page that stops emptying them costs 3 s)."""
+        self.b.js("void (document.getElementById(a).value = 'probe')", fields[0])
+        with contextlib.suppress(CheckFailed):
+            self.b.wait("", "document.getElementById(a).value === ''", fields[0], timeout=3)
+        for field in fields:
+            self.b.js("void (document.getElementById(a).value = '')", field)
+            self.b.type(f"the field {field}", f"document.getElementById('{field}')", self.password)
+
+
+# ---- scenarios ----------------------------------------------------------------
+
+
+def setup(t):
+    """First-run setup and login (AU006, AU002)."""
+    b = t.b
+    with t.step("the error collector sees an uncaught error and a console error"):
+        page = "<script>console.error('probe-console');throw new Error('probe-uncaught')</script>"
+        b.command("WebDriver:Navigate", {"url": "data:text/html," + urllib.parse.quote(page)})
+        found, deadline = "", time.monotonic() + TIMEOUT
+        while not ("probe-console" in found and "probe-uncaught" in found):
+            if time.monotonic() > deadline:
+                raise CheckFailed(f"Firefox did not report them: {found!r}")
+            found += "\n".join(b.page_errors())
+            time.sleep(POLL)
+    with t.step("a new instance asks for a password, and Enter opens the home page"):
+        b.command("WebDriver:Navigate", {"url": t.app.base + "/"})
+        b.wait_path("/setup")
+        t.fill_password("password", "repeat")
+        b.press(ENTER)
+        b.wait_path("/")
+        b.hydrated()
+    with t.step("without the session the login page opens; a wrong password is refused"):
+        b.command("WebDriver:DeleteAllCookies")
+        b.command("WebDriver:Navigate", {"url": t.app.base + "/"})
+        b.wait_path("/login.*")
+        right, t.password = t.password, "not the password"
+        try:
+            t.fill_password("password")
+        finally:
+            t.password = right
+        b.press(ENTER)
+        b.wait_equal("the error text", "Invalid password.", "text(document.querySelector('.error-banner'))")
+    with t.step("the right password logs in, also after a reload"):
+        t.fill_password("password")
+        b.press(ENTER)
+        b.wait_path("/")
+        b.reload()
+        b.wait_path("/")
+
+
+def create(t):
+    """Creating tasks (TK001)."""
+    b = t.b
+    b.go()
+    with t.step("Enter creates a task and empties the field"):
+        t.add_task("Plain task")
+        b.reload()
+        b.wait_equal("exactly one row", 1, "activeRows().filter((li) => text(titleOf(li)) === 'Plain task').length")
+        b.expect("the new task has no due date", "!active('Plain task').querySelector('.task-due')")
+    with t.step("a date picked in the calendar is saved with the task"):
+        b.type("the create field", "document.getElementById('title')", "Task with a date")
+        b.click("the calendar button", "document.getElementById('date-popover-button')")
+        b.click("the due date field", "document.getElementById('due_date_button')")
+        today = b.wait("today in the calendar", "document.querySelector('.calendar-day.today')?.ariaLabel")
+        # The 15th of next month: exists in every month, and tests the month buttons.
+        b.click("the next month", "document.querySelector('.calendar [aria-label=\"Next month\"]')")
+        year, month = int(today[:4]), int(today[5:7])
+        year, month = (year, month + 1) if month < 12 else (year + 1, 1)
+        date = f"{year}-{month:02}-15"
+        shown = date if date[:4] != today[:4] else date[5:]
+        b.click(f"the day {date}", "document.querySelector(`.calendar-day[aria-label=\"${a}\"]`)", date)
+        b.wait_equal("the field shows the date", shown, "text(document.getElementById('due_date_button'))")
+        b.wait("the calendar is closed", "!document.querySelector('.calendar')")
+        b.type("the create field", "document.getElementById('title')", ENTER)
+        b.wait("the new row", "active('Task with a date')")
+        b.reload()
+        b.wait_equal("the row shows the date", shown, "text(active('Task with a date').querySelector('.task-due'))")
+
+
+def check(t):
+    """Checking tasks (TK003) and checkbox versus title (TK004)."""
+    b = t.b
+    t.in_new_tag("checking", "First", "Second", "Third")
+    b.reload()
+    first, *rest = b.js("names(activeRows())")
+    state = "[names(activeRows()), names(doneRows()), activeRows().some((li) => boxOf(li).checked)]"
+    with t.step("checking the first task completes it; the next one is not shown checked"):
+        # Regression: the next task took over the row and its ticked checkbox.
+        b.click("the first checkbox", "boxOf(active(a))", first)
+        b.wait("the task is under Completed today", "done(a)", first)
+        b.wait_equal("[active, completed, an active row is ticked]", [rest, [first], False], state)
+        b.expect("the completed task is ticked", "boxOf(done(a)).checked", first)
+        b.reload()
+        b.wait_equal("the same after a reload", [rest, [first], False], state)
+    with t.step("clicking a checkbox does not open the dialog"):
+        b.expect("no dialog is open", "!dialog()")
+    with t.step("unchecking brings the task back, not ticked"):
+        b.click("the completed checkbox", "boxOf(done(a))", first)
+        b.wait("the task is active again", "active(a)", first)
+        b.wait_equal("[active, completed, an active row is ticked]", [[first, *rest], [], False], state)
+        b.reload()
+        b.wait_equal("the same after a reload", [[first, *rest], [], False], state)
+    with t.step("clicking a title opens the dialog and does not check the task"):
+        t.open_task(first)
+        t.close_dialog()
+        b.reload()
+        b.wait_equal("nothing is checked", [[first, *rest], [], False], state)
+
+
+def edit(t):
+    """The detail dialog with auto-save (TK004) and Markdown (TK005)."""
+    b = t.b
+    t.in_new_tag("editing", "Old title")
+    with t.step("a changed title is saved when the field loses focus"):
+        t.open_task("Old title")
+        b.press(CONTROL, "a")
+        b.type("the title field", "document.getElementById('detail-title')", "New title")
+        b.press(TAB)
+        t.saved()
+    rendered = ("dialog()?.querySelector('.description-rendered strong')?.textContent === 'bold'"
+                " && all('.description-rendered li', dialog()).map(text).join() === 'one,two'")
+    with t.step("the description is saved on blur and shown as Markdown"):
+        b.click("the description", "document.getElementById('detail-description')")
+        b.type("the description", "document.getElementById('detail-description')",
+               f"Some **bold** text{ENTER}{ENTER}- one{ENTER}- two")
+        b.press(TAB)
+        b.wait("the rendered description", rendered)
+        b.expect("the text area is gone", "!document.getElementById('detail-description')")
+    with t.step("Escape closes the dialog; title and description are still there after a reload"):
+        t.close_dialog()
+        b.wait_equal("the row has the new title", ["New title"], "names(activeRows())")
+        b.reload()
+        t.open_task("New title")
+        b.wait("the rendered description", rendered)
+    with t.step("Escape in a changed field saves it too"):
+        b.press(END)
+        b.type("the title field", "document.getElementById('detail-title')", " again")
+        t.close_dialog()
+        b.wait_equal("the row has the new title", ["New title again"], "names(activeRows())")
+        b.reload()
+        b.wait_equal("the same after a reload", ["New title again"], "names(activeRows())")
+
+
+def tags(t):
+    """Tag autocomplete by keyboard (TA001)."""
+    b = t.b
+    t.in_new_tag("zebra", "Has the tag")
+    b.go()
+    field = "document.getElementById('title')"
+    with t.step("the list offers a new tag only when no tag matches"):
+        b.type("the create field", field, "Use #zeq")
+        b.wait_equal("the offer", ["Create new tag zeq"], "options('title-tag-list')")
+        b.expect("the list is a listbox", "document.getElementById('title-tag-list').role === 'listbox'")
+        b.press(BACKSPACE)
+        b.wait_equal("the matching tag", ["#zebra"], "options('title-tag-list')")
+    with t.step("arrow and Enter take the tag, the next Enter creates the task with it"):
+        b.press(DOWN)
+        b.wait("the tag is marked for assistive technology",
+               "text(document.getElementById(document.getElementById('title').getAttribute("
+               "'aria-activedescendant'))) === '#zebra'")
+        b.press(ENTER)
+        b.wait_equal("the completed text", "Use #zebra", field + ".value.trim()")
+        b.wait_equal("the list is closed", [], "options('title-tag-list')")
+        b.expect("the task is not created yet", "!active('Use')")
+        b.press(ENTER)
+        b.wait_equal("the row has the tag", ["#zebra"], "all('.task-tag', active('Use')).map(text)")
+        b.reload()
+        b.wait_equal("the same after a reload", ["#zebra"], "all('.task-tag', active('Use')).map(text)")
+    with t.step("in the dialog, Escape closes the list first and the dialog second"):
+        t.open_task("Use")
+        b.press(END)
+        b.type("the title field", "document.getElementById('detail-title')", " #zeb")
+        b.wait_equal("the list", ["#zebra"], "options('detail-title-list')")
+        b.press(ESCAPE)
+        b.wait_equal("the list is closed", [], "options('detail-title-list')")
+        b.expect("the dialog is still open", "!!dialog()")
+        t.close_dialog()
+    b.go()
+    t.look_for_errors()
+    with t.step("Enter right after typing a tag causes no error"):
+        b.type("the create field", field, "Fast #zebra" + ENTER)
+        b.wait("the new row", "active('Fast')")
+        # The error comes 150 ms after the last key, if it comes.
+        with contextlib.suppress(CheckFailed):
+            b.wait("", "false", timeout=0.5)
+        errors = b.page_errors()
+        if errors:
+            raise CheckFailed(errors[0])
+
+
+def menu(t):
+    """The context menu: delete, delay, pin (TK007, TK011, VL004) and its keys."""
+    b = t.b
+    t.in_new_tag("menus", "Keep me", "Remove me", "Delay me")
+    with t.step("right-click, Delete removes the task and Undo brings it back"):
+        b.right_click("the row", "titleOf(active('Keep me'))")
+        b.choose("Delete")
+        b.wait("the task is gone", "!active('Keep me')")
+        b.click("Undo", "button('Undo')")
+        b.wait("the task is back", "active('Keep me')")
+        b.reload()
+        b.wait("the same after a reload", "active('Keep me')")
+    with t.step("a deleted task stays deleted after a reload"):
+        b.right_click("the row", "titleOf(active('Remove me'))")
+        b.choose("Delete")
+        b.wait("the undo banner", "button('Undo')")
+        b.reload()
+        b.wait("the list", "active('Keep me')")
+        b.expect("the task is gone", "!active('Remove me') && !done('Remove me')")
+    with t.step("Delay to tomorrow moves the due date"):
+        b.right_click("the row", "titleOf(active('Delay me'))")
+        b.choose("Delay to tomorrow")
+        b.wait("the banner", "all('.notice-banner').some((el) => text(el).startsWith('Delayed to '))")
+        b.go("/?view=tomorrow")
+        b.wait("the task is in Tomorrow", "active('Delay me')?.querySelector('.task-due')")
+        b.expect("the other task is not", "!active('Keep me')")
+    with t.step("Pin moves a tag to Pinned Views, Unpin back"):
+        for item, heading in (("Pin", "Pinned Views"), ("Unpin", "Tags")):
+            b.right_click("the tag in the pane", "paneLink('#menus')")
+            b.choose(item)
+            b.wait_equal(f"the heading after {item}", heading, "paneHeading('#menus')")
+            b.reload()
+            b.wait_equal("the same after a reload", heading, "paneHeading('#menus')")
+    with t.step("Shift+F10 opens the menu, arrows move in it, Escape returns the focus"):
+        b.go()
+        # A click on the title would open the dialog, so the focus starts on the
+        # checkbox before it, and Tab moves on to the title.
+        b.js("boxOf(active('Keep me')).focus()")
+        b.press(TAB)
+        b.expect("the title has focus", "document.activeElement === titleOf(active('Keep me'))")
+        b.press(SHIFT, F10)
+        at = "menuItems().indexOf(document.activeElement)"
+        b.wait_equal("the first item has focus", 0, at)
+        b.press(DOWN)
+        b.wait_equal("arrow down", 1, at)
+        b.press(UP)
+        b.press(UP)
+        b.wait("arrow up from the first goes to the last", f"{at} === menuItems().length - 1")
+        b.press(ESCAPE)
+        b.wait("the menu is closed", "!document.querySelector('.context-menu')")
+        b.expect("the title has focus again", "document.activeElement === titleOf(active('Keep me'))")
+
+
+def views(t):
+    """The create-view dialog (VL002)."""
+    b = t.b
+    t.in_new_tag("viewing", "Seen in the view")
+    with t.step("the create-view dialog creates a view and opens it"):
+        b.click("Create new View", "button('Create new View')")
+        b.type("the name", "document.getElementById('view-name')", "My view")
+        b.click("the + button", "dialog().querySelector('.tag-add')")
+        b.type("the tag field", "document.getElementById('view-tag-input')", "viewi")
+        b.wait_equal("the tags to choose", ["#viewing"], "options('view-tag-list')")
+        b.press(DOWN)
+        b.press(ENTER)
+        b.wait_equal("the chosen tag", 1, "all('.chip', dialog()).length")
+        b.click("Create", "button('Create', dialog())")
+        b.wait_path("/[?]view=custom:[0-9a-f-]{36}")
+        b.wait("the dialog is closed", "!dialog()")
+    with t.step("the view is in the pane and shows only matching tasks, also after a reload"):
+        for _ in range(2):
+            b.wait_equal("the current entry", "page", "paneLink('My view')?.getAttribute('aria-current')")
+            b.wait_equal("its tasks", ["Seen in the view"], "names(activeRows())")
+            b.reload()
+
+
+def handle_of(t, title):
+    """The drag handle of a row."""
+    return t.b.wait(f"the handle of {title!r}", "active(a)?.querySelector('.drag-handle')", title)
+
+
+def drag_with_finger(t, source, target):
+    """A long press on the handle of one row, then a move onto another row. Touch
+    dragging is the app's own code on pointer events, so all of this is real input."""
+    row = t.b.wait(f"the row {target!r}", "titleOf(active(a))", target)
+    t.b.pointer([
+        {"type": "pointerMove", "origin": handle_of(t, source), "x": 0, "y": 0, "duration": 0},
+        {"type": "pointerDown", "button": 0},
+        {"type": "pause", "duration": 600},  # the app's long press is 500 ms
+        {"type": "pointerMove", "origin": row, "x": 0, "y": 0, "duration": 100},
+        {"type": "pointerUp", "button": 0},
+    ], kind="touch")
+
+
+def drag_with_mouse(t, source, target):
+    """Drags the handle of one row onto another row with the mouse (HTML drag and drop).
+
+    Press and moves are real input: Firefox itself starts the drag and sends the
+    trusted `dragstart` and `dragover` events. Marionette can't drop, though: on
+    release it ends the drag without a `drop` event. So only that last event is made
+    in JavaScript, under the same condition as in a browser: the page must have
+    accepted the last real `dragover` on the target.
+    """
+    b = t.b
+    # The row stops the event on its way up, so it is watched on its way down.
+    b.js("""void (window.__over = null, window.__watching ||= (
+        document.addEventListener('dragover', (ev) => { window.__over = ev; }, true), true))""")
+    row = b.wait(f"the row {target!r}", "titleOf(active(a))", target)
+    handle = handle_of(t, source)
+
+    def move(origin, x, y, duration):
+        return {"type": "pointerMove", "origin": origin, "x": x, "y": y, "duration": duration}
+
+    try:
+        b.pointer([
+            move(handle, 0, 0, 0), {"type": "pointerDown", "button": 0},
+            move(handle, 6, 6, 40), move(handle, 12, 12, 40),
+            move(row, 0, 0, 100), move(row, 5, 0, 40),
+        ])
+        b.expect("the target row is marked as a place to drop",
+                 "active(a).classList.contains('drop-target')", target)
+        b.wait("the page accepts a drop on the target row",
+               "__over?.isTrusted && __over.defaultPrevented && active(a).contains(__over.target)", target)
+        b.js("""void __over.target.dispatchEvent(new DragEvent('drop', {
+            bubbles: true, cancelable: true, clientX: __over.clientX, clientY: __over.clientY}))""")
+    finally:
+        b.pointer([{"type": "pointerUp", "button": 0}])
+
+
+def subtasks(t):
+    """Subtasks: dragging (TK010) and completing the parent (TK009)."""
+    b = t.b
+    t.in_new_tag("nesting", "Parent", "Touched", "Dragged")
+    moved = "all('.move-banner span').map(text)[0]"
+    with t.step("a long press on the handle and a move with the finger make a subtask"):
+        drag_with_finger(t, "Touched", "Parent")
+        b.wait_equal("the banner", "Moved to subtasks of Parent.", moved)
+        b.wait_equal("its parent", "Parent", "parentName('Touched')")
+        b.reload()
+        b.wait_equal("the same after a reload", "Parent", "parentName('Touched')")
+    with t.step("dragging with the mouse makes a subtask, Undo takes it back"):
+        drag_with_mouse(t, "Dragged", "Parent")
+        b.wait_equal("the banner", "Moved to subtasks of Parent.", moved)
+        b.wait_equal("its parent", "Parent", "parentName('Dragged')")
+        b.click("Undo", "button('Undo')")
+        b.wait_equal("its parent after Undo", "", "active('Dragged') ? parentName('Dragged') : null")
+        b.reload()
+        b.wait_equal("the same after a reload", "", "active('Dragged') ? parentName('Dragged') : null")
+    question = "text(dialog()?.querySelector('h2')) === 'Are all subtasks done?'"
+    with t.step("checking the parent asks about its open subtasks; No leaves all open"):
+        b.click("the parent's checkbox", "boxOf(active('Parent'))")
+        b.wait("the question", question)
+        b.click("No", "button('No', dialog())")
+        b.wait("the question is closed", "!dialog()")
+        b.expect("the parent is open and not ticked", "boxOf(active('Parent')).checked === false")
+        b.reload()
+        b.wait("the same after a reload", "active('Parent') && active('Touched')")
+    with t.step("Yes completes the parent and its subtasks, and no other task"):
+        b.click("the parent's checkbox", "boxOf(active('Parent'))")
+        b.wait("the question", question)
+        b.click("Yes", "button('Yes, complete all', dialog())")
+        b.wait("both are completed", "done('Parent') && done('Touched')")
+        b.reload()
+        b.wait("the same after a reload", "done('Parent') && done('Touched')")
+        b.wait_equal("the open tasks", ["Dragged"], "names(activeRows())")
+
+
+def mobile(t):
+    """The narrow layout (AS-64)."""
+    b = t.b
+    try:
+        b.resize(500, 800)
+        b.go()
+        pane = "seen(document.getElementById('left-pane'))"
+        with t.step("the hamburger opens the pane, a link in it navigates and closes it"):
+            b.wait("the window is narrow", "innerWidth <= 700")
+            b.expect("the pane is hidden", f"!{pane}")
+            b.click("the hamburger", "document.getElementById('menu-button')")
+            b.wait("the pane is shown", pane)
+            b.click("Tomorrow", "paneLink('Tomorrow')")
+            b.wait_path("/[?]view=tomorrow")
+            b.wait("the pane is hidden again", f"!{pane}")
+        with t.step("the + button shows the create form with the cursor in it"):
+            b.go()
+            b.expect("the form is hidden", "!seen(document.getElementById('title'))")
+            b.click("the + button", "document.getElementById('create-toggle')")
+            b.wait("the field has focus",
+                   "seen(document.getElementById('title')) && document.activeElement.id === 'title'")
+            t.add_task("Made on a phone")
+            b.reload()
+            b.wait("the same after a reload", "active('Made on a phone')")
+    finally:
+        b.resize(1200, 900)
+
+
+def theme(t):
+    """The theme switch (APP007)."""
+    b = t.b
+    b.go("/settings")
+    with t.step("the chosen theme is used at once and after a reload"):
+        look = "[document.documentElement.dataset.theme, getComputedStyle(document.body).backgroundColor]"
+        for value, colour in (("dark", "rgb(19, 19, 22)"), ("light", "rgb(245, 245, 247)")):
+            b.click(f"the choice {value}", "document.querySelector(`input[name=theme][value=${a}]`)", value)
+            b.wait_equal("theme and background", [value, colour], look)
+            b.reload()
+            b.wait_equal("the same after a reload", [value, colour], look)
+            b.wait_equal("the chosen option", value, "document.querySelector('input[name=theme]:checked')?.value")
+
+
+def logout(t):
+    """Logging out (AU003, APP004). Last: it ends the session."""
+    b = t.b
+    b.go("/settings")
+    with t.step("Log out on all other devices ends a second session, not this one"):
+        other = t.app.login(t.password)
+        if not t.app.logged_in(other):
+            raise CheckFailed("the second session did not work before")
+        b.click("the button", "button('Log out on all other devices')")
+        b.wait_equal("the notice", "Logged out on all other devices.", "text(document.querySelector('.notice-banner'))")
+        if t.app.logged_in(other):
+            raise CheckFailed("the second session still works")
+        b.go("/settings")
+    with t.step("Log out ends the session, also for a copy of its cookie"):
+        token = b.command("WebDriver:GetCookies")
+        token = next(cookie["value"] for cookie in token if cookie["name"] == "session")
+        if not t.app.logged_in(token):
+            raise CheckFailed("the copied cookie did not work before")
+        b.click("the button", "button('Log out')")
+        b.wait_path("/login.*")
+        b.command("WebDriver:Navigate", {"url": t.app.base + "/"})
+        b.wait_path("/login.*")
+        if t.app.logged_in(token):
+            raise CheckFailed("the copied cookie still works")
+
+
+SCENARIOS = [create, check, edit, tags, menu, views, subtasks, mobile, theme, logout]
+
+
+# ---- main ---------------------------------------------------------------------
+
+
+def arguments():
+    parser = argparse.ArgumentParser(
+        description="Browser regression test of the built app (see the top of this file)."
+    )
+    parser.add_argument("--build", action="store_true", help="run `cargo leptos build` first")
+    parser.add_argument("--only", default="", metavar="NAMES", help="scenarios to run, separated by commas")
+    parser.add_argument("--list", action="store_true", help="list the scenarios and exit")
+    options = parser.parse_args()
+    if options.list:
+        for scenario in SCENARIOS:
+            print(f"{scenario.__name__:<10} {scenario.__doc__.splitlines()[0]}")
+        sys.exit(0)
+    wanted = [name for name in options.only.split(",") if name]
+    unknown = set(wanted) - {scenario.__name__ for scenario in SCENARIOS}
+    if unknown:
+        parser.error(f"unknown scenario: {', '.join(sorted(unknown))} (see --list)")
+    options.scenarios = [s for s in SCENARIOS if not wanted or s.__name__ in wanted]
+    return options
+
+
+def test(options, undo):
+    """Starts everything and runs the scenarios. Each started thing first puts its
+    clean-up on `undo`."""
+    if options.build:
+        if subprocess.run(["cargo", "leptos", "build"], cwd=ROOT).returncode != 0:
+            raise CannotRun("`cargo leptos build` failed")
+    for tool in ("firefox", "podman"):
+        if not shutil.which(tool):
+            raise CannotRun(f"{tool} is not installed")
+    binary, site = newest_build()
+    print(f"testing {binary.relative_to(ROOT)}")
+    started = time.monotonic()
+    # Not in /tmp, which is often in memory: a debug build alone is 400 MB.
+    work = pathlib.Path(tempfile.mkdtemp(prefix="bocka-browser-test-", dir=ROOT / "target"))
+    undo.append(lambda: shutil.rmtree(work, ignore_errors=True))
+    database = Database()
+    undo.append(database.drop)
+    database.create()
+    app = App(work, binary, site, database)
+    undo.append(lambda: stop_group(app.process))
+    browser = Browser(work, app)
+    undo.append(lambda: stop_group(browser.process))
+    app.wait_ready()
+    browser.connect()
+
+    t = Run(app, browser)
+    if t.run("setup", setup):
+        for scenario in options.scenarios:
+            t.run(scenario.__name__, scenario)
+    else:
+        print("          nothing else can be tested without a login")
+    t.scenario = "server"
+    panics = [line for line in app.log_path.read_text(errors="replace").splitlines() if "panicked" in line]
+    if panics or app.process.poll() is not None:
+        t.fail("the server ran without a panic", " | ".join(panics[:3]) or "it stopped")
+    print(
+        f"{t.passed} passed, {t.failures} failed, {t.known} known bug(s), "
+        f"{browser.compile_faults} compile fault(s) "
+        f"in {time.monotonic() - started:.0f} s"
+    )
+    return 1 if t.failures else 0
+
+
+def stop(signum, _frame):
+    """Ctrl-C, SIGTERM and SIGHUP end the run, with the clean-up."""
+    raise KeyboardInterrupt
+
+
+def main():
+    options = arguments()
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop)
+    undo = []
+    try:
+        code = test(options, undo)
+    except (CannotRun, OSError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        code = 2
+    except KeyboardInterrupt:
+        print("stopped; cleaning up", file=sys.stderr)
+        code = 130
+    finally:
+        # A second Ctrl-C must not leave anything behind.
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        for action in reversed(undo):
+            try:
+                action()
+            except Exception as error:  # the other clean-ups must still run
+                print(f"WARNING: clean-up: {error}", file=sys.stderr)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()
