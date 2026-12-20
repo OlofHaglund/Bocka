@@ -1,7 +1,7 @@
 # Settings
 
 The settings page (APP001–APP004). It replaces the inactive settings icon
-(AS-47; closes GAP-68). Assumptions and gaps: AS-55, AS-56, GAP-80, GAP-81 in
+(AS-47; closes GAP-68). Assumptions and gaps: AS-55, AS-56, GAP-80 in
 [known-gaps.md](../known-gaps.md).
 
 ## Page
@@ -56,6 +56,9 @@ changed, backup restored with counts) and `?error=` codes.
   time zone. Reminders whose fire time has already passed are marked as sent
   (`reminded_for = due_date`), so a restore never sends a burst of
   notifications.
+- No copy of the replaced data is kept, and a restore can't be undone (owner
+  decision, 2026-12-20): the page warns, asks for the password, and has the
+  download right above the form.
 - Success redirects to `/settings?notice=restored`, with a banner such as
   "Backup restored: 120 tasks, 14 tags, 3 views, 1 event." (counts only).
 
