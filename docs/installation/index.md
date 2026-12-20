@@ -14,6 +14,10 @@ The application is small enough to be hosted on free-tier solutions in the cloud
 
 Other services have not been tested but should work.
 
+## On your own computer
+
+Without HTTPS, Bocka only works on the computer it runs on, at `http://localhost:3000`, and not in every browser. Firefox and Chrome work. Browsers built on WebKit, such as Safari and GNOME Web, don't keep you logged in there: use another browser, or set up HTTPS.
+
 ## On the internet
 
 Bocka must be reached over HTTPS, through a reverse proxy that you set up yourself. Finish the first setup before you make it public: the first person to open a new Bocka chooses the password.

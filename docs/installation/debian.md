@@ -148,7 +148,7 @@ curl -v http://localhost:3000
 
 For a first time installation you should see a 307 Temporary Redirect.
 
-If the plan is to only use Bocka locally you can stop here and go to http://localhost:3000/setup for setting a password and start using the application.
+If the plan is to only use Bocka locally you can stop here and go to http://localhost:3000/setup for setting a password and start using the application. Use Firefox or Chrome for this: browsers built on WebKit, such as Safari and GNOME Web, don't keep you logged in without HTTPS.
 
 ## Make Bocka Public
 
