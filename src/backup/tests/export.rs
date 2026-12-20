@@ -615,3 +615,92 @@ async fn the_last_day_round_trips(pool: PgPool) {
         ]
     );
 }
+
+/// task-model.md "Joining characters": a joined emoji in a task, a view and an event
+/// is stored byte for byte and survives export and restore.
+#[sqlx::test]
+async fn joined_emoji_round_trip(pool: PgPool) {
+    use crate::tasks::{
+        custom_views::ViewForm,
+        edit::update_description,
+        event_store::create_event,
+        events::EventForm,
+        recurrence::RecurFields,
+        service::{NewTask, create},
+        view_store::create_view,
+    };
+    /// The stored title, description, view name and event name.
+    async fn stored(pool: &PgPool) -> (String, String, String, String) {
+        sqlx::query_as(
+            "SELECT (SELECT title FROM tasks), (SELECT description FROM tasks),
+                    (SELECT name FROM views), (SELECT name FROM events)",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+    let (router, token) = owner(&pool).await;
+    let coder = "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}";
+    let persian = "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0645}";
+    let want = (
+        format!("Call {coder}"),
+        format!("{persian}\n{coder}"),
+        format!("View {coder}"),
+        format!("Event {coder}"),
+    );
+    create(
+        &pool,
+        &NewTask {
+            title: &format!("{} #Work", want.0),
+            due: "",
+            start: "",
+            tags: "",
+            recur: RecurFields::default(),
+            remind: "",
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let task: String = sqlx::query_scalar("SELECT public_id::text FROM tasks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    update_description(&pool, &task, &want.1).await.unwrap();
+    let tag: String = sqlx::query_scalar("SELECT public_id::text FROM tags")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let view = ViewForm {
+        name: &want.2,
+        match_mode: "all",
+        tags: &tag,
+        start_from: "",
+        start_to: "",
+        due_from: "",
+        due_to: "",
+        window_basis: "",
+        window_days: "",
+    };
+    create_view(&pool, &view, None).await.unwrap();
+    let event = EventForm {
+        name: &want.3,
+        start: "2026-12-10",
+        end: "2026-12-12",
+        tags: &tag,
+        pauses: "",
+    };
+    create_event(&pool, &event, None).await.unwrap();
+    assert_eq!(stored(&pool).await, want);
+
+    let before = exported(&router, &token).await;
+    let raw = download(&router, Some(&token)).await.body;
+    let reply = restore(&router, Restore::new(&token, raw.into_bytes())).await;
+    assert!(
+        reply.location().starts_with("/settings?notice=restored"),
+        "{}",
+        reply.location()
+    );
+    assert_eq!(stored(&pool).await, want);
+    assert_eq!(exported(&router, &token).await, before);
+}

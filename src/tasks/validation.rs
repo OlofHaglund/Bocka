@@ -12,14 +12,14 @@ pub enum TitleError {
     Empty,
     /// More than [`TITLE_MAX`] characters.
     TooLong,
-    /// Contains a control (Cc) or format (Cf) character.
+    /// Contains a control (Cc) or hidden ([`has_hidden_chars`]) character.
     BadChars,
 }
 
 /// Trims `raw` and checks it; returns the title to store.
 ///
 /// Checks run in this order: trim (Unicode whitespace, inner whitespace is
-/// kept), empty, longer than [`TITLE_MAX`] characters, control or format
+/// kept), empty, longer than [`TITLE_MAX`] characters, control or hidden
 /// characters. The title is otherwise stored byte for byte (markup is escaped
 /// on output, not here).
 pub fn validate_title(raw: &str) -> Result<String, TitleError> {
@@ -30,16 +30,38 @@ pub fn validate_title(raw: &str) -> Result<String, TitleError> {
     if title.chars().count() > TITLE_MAX {
         return Err(TitleError::TooLong);
     }
-    if title.chars().any(|c| c.is_control() || is_format_char(c)) {
+    if title.chars().any(char::is_control) || has_hidden_chars(title) {
         return Err(TitleError::BadChars);
     }
     Ok(title.to_owned())
 }
 
+/// True when `text` has an invisible format character (Cf).
+///
+/// One exception: the zero-width joiner and non-joiner hold together emoji such as
+/// 👩‍💻 and belong to the spelling of Persian and other languages. They are allowed
+/// between two visible characters outside ASCII, so a word in plain Latin letters
+/// still cannot hide one and look like another.
+pub fn has_hidden_chars(text: &str) -> bool {
+    let visible = |c: char| !c.is_ascii() && !c.is_whitespace() && !is_format_char(c);
+    let mut previous = None;
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        let joins = matches!(c, '\u{200C}' | '\u{200D}')
+            && previous.is_some_and(visible)
+            && rest.peek().copied().is_some_and(visible);
+        if is_format_char(c) && !joins {
+            return true;
+        }
+        previous = Some(c);
+    }
+    false
+}
+
 /// True for Unicode general category Cf (format characters such as zero-width
 /// and bidi controls). The standard library has no category lookup, so this is
 /// the Cf list of Unicode 16 written out.
-pub fn is_format_char(c: char) -> bool {
+fn is_format_char(c: char) -> bool {
     matches!(u32::from(c),
         0x00AD
         | 0x0600..=0x0605
@@ -204,7 +226,7 @@ pub enum DescriptionError {
 /// Order: `\r\n` and `\r` become `\n`; trim Unicode whitespace (empty after that
 /// is `None`, not an error); more than [`DESCRIPTION_MAX`] characters is
 /// [`DescriptionError::TooLong`]; a control character other than `\n` and tab, or
-/// any format character, is [`DescriptionError::BadChars`]. The text is stored as
+/// any hidden character ([`has_hidden_chars`]), is [`DescriptionError::BadChars`]. The text is stored as
 /// typed and only ever shown as text.
 pub fn validate_description(raw: &str) -> Result<Option<String>, DescriptionError> {
     let normalised = raw.replace("\r\n", "\n").replace('\r', "\n");
@@ -215,8 +237,8 @@ pub fn validate_description(raw: &str) -> Result<Option<String>, DescriptionErro
     if text.chars().count() > DESCRIPTION_MAX {
         return Err(DescriptionError::TooLong);
     }
-    let bad = |c: char| (c.is_control() && c != '\n' && c != '\t') || is_format_char(c);
-    if text.chars().any(bad) {
+    let control = |c: char| c.is_control() && c != '\n' && c != '\t';
+    if text.chars().any(control) || has_hidden_chars(text) {
         return Err(DescriptionError::BadChars);
     }
     Ok(Some(text.to_owned()))

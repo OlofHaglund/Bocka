@@ -5,7 +5,7 @@
 use super::{
     error::TaskError,
     tags::{TAGS_PER_TASK, TagError, name_key},
-    validation::{CalDate, DateError, is_format_char, parse_date, parse_handle},
+    validation::{CalDate, DateError, has_hidden_chars, parse_date, parse_handle},
 };
 
 /// Longest view name, in characters.
@@ -23,7 +23,7 @@ pub enum ViewError {
     NameEmpty,
     /// The name is longer than [`NAME_MAX`] characters.
     NameLong,
-    /// The name has a control or format character.
+    /// The name has a control or hidden character.
     NameChars,
     /// A view already exists with this name (ignoring case).
     NameTaken,
@@ -162,7 +162,7 @@ pub struct NewView {
 }
 
 /// Trims and checks a view name: 1 to [`NAME_MAX`] characters, no control or
-/// format characters. Returns the trimmed name.
+/// hidden characters. Returns the trimmed name.
 pub fn validate_name(raw: &str) -> Result<String, ViewError> {
     let name = raw.trim_matches(char::is_whitespace);
     if name.is_empty() {
@@ -171,7 +171,7 @@ pub fn validate_name(raw: &str) -> Result<String, ViewError> {
     if name.chars().take(NAME_MAX + 1).count() > NAME_MAX {
         return Err(ViewError::NameLong);
     }
-    if name.chars().any(|c| c.is_control() || is_format_char(c)) {
+    if name.chars().any(char::is_control) || has_hidden_chars(name) {
         return Err(ViewError::NameChars);
     }
     Ok(name.to_owned())

@@ -60,7 +60,7 @@ One fixed SQL text per list query (active and completed), joined to the view row
 
 ### Name, limits, creation
 
-- Name: trimmed, 1 to 50 characters, no control (Cc) or format (Cf) characters; unique ignoring case (`name_key` = Unicode lowercase). Errors: `view_name_empty`, `view_name_long`, `view_name_chars`, `view_name_taken`.
+- Name: trimmed, 1 to 50 characters, no control (Cc) or format (Cf) characters except [joining characters](task-model.md#joining-characters); unique ignoring case (`name_key` = Unicode lowercase). Errors: `view_name_empty`, `view_name_long`, `view_name_chars`, `view_name_taken`.
 - At most **20 custom views** per instance (`view_limit`) and at most **5 created per rolling minute** (`view_rate`). Deleting a view or event (VL003) frees room; editing one (VL005) does not count towards either limit.
 - Other errors: `view_empty` (no condition), `view_mode` (not `all` or `any`), `view_window` (basis not `due`/`start`, days not an integer 1 to 365, or one of the two missing), `view_tags` (more than 10 tags), `tag_gone` (a tag handle that is malformed or unknown: the whole call fails and nothing is written), plus `date_invalid`, `date_range`, `date_order`.
 - Creation runs in the `instance`-locked transaction (conventions): limit, rate, insert view, insert links. The unique index on `name_key` decides a name race: the loser gets `view_name_taken`.

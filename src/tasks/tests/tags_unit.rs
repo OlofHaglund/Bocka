@@ -4,7 +4,7 @@
 use crate::tasks::{
     tags::{
         ActiveToken, TagError, TitleInputError, active_token, complete_token, is_tag_char,
-        name_key, parse_title, rename_in_text, validate_tag_name,
+        is_tag_prefix, name_key, parse_title, rename_in_text, validate_tag_name,
     },
     validation::TitleError,
 };
@@ -283,6 +283,21 @@ fn tag_name_validation() {
             TagError::Name,
             "{bad:?}"
         );
+    }
+}
+
+/// task-model.md "Joining characters": a tag never holds a joiner, also not where a
+/// title may, so two tags can't look alike that way. Such a `#word` stays in the title.
+#[test]
+fn tags_never_hold_a_joiner() {
+    for j in ['\u{200C}', '\u{200D}'] {
+        let name = format!("\u{0645}\u{06CC}{j}\u{062E}\u{0648}");
+        for bad in [&name, &format!("a{j}b"), &format!("work/{name}")] {
+            assert_eq!(validate_tag_name(bad), Err(TagError::Name), "{bad:?}");
+            assert!(!is_tag_prefix(bad), "{bad:?}");
+        }
+        let typed = format!("x #{name}");
+        assert_eq!(split(&typed).unwrap(), (typed, Vec::new()));
     }
 }
 

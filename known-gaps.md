@@ -94,7 +94,6 @@ may be missing from the sequence.
 | GAP-18 | The login throttle (also used by setup and change password) is check-then-record, not atomic, so concurrent requests can exceed a limit by a few attempts. | AU002-A1, AU007-A2 | Accepted | Fine for abuse control; use a locked counter if exactness ever matters. |
 | GAP-20 | A rejected Origin shows as a redirect to `?error=origin`, not an HTTP 403. | AU002-A3 | Accepted | Same outcome: nothing is changed. |
 | GAP-21 | Every request that carries a session cookie costs one database lookup (all paths except `/pkg/`). | AU003 | Accepted | Add a short-lived cache if load requires it. |
-| GAP-34 | Titles are not moderated and may contain any text without control or format characters (offensive words, URLs, look-alike letters). Rejecting format characters (Cf) also rejects zero-width joiner emoji sequences and some scripts that need them. | TK001-A1, TK001-A6 | Accepted | Only the owner sees titles. Relax the Cf rule to an allow-list if users complain. |
 | GAP-36 | The list page is not paginated: up to 500 active and 500 completed tasks (up to about 800 KB) are rendered in one response. | TK002-A4 | Accepted | Add pagination or "load more" when the cap is raised or deleting exists. |
 | GAP-37 | No idempotency on create: a double submit creates two tasks with the same title (duplicates are allowed). | TK001-A8 | Accepted | The rate limit bounds it. |
 | GAP-39 | Tasks are never removed on a schedule. | TK001-A7 | Accepted | Storage is bounded by 2000 rows. |

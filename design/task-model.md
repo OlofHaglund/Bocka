@@ -14,9 +14,13 @@ Applied in this order (`tasks::validation`):
 1. Trim leading and trailing Unicode whitespace (`char::is_whitespace`). Inner whitespace is kept as typed.
 2. Empty after trimming: error `title_empty`.
 3. More than **200 characters** (Unicode scalar values, `chars().count()`, not bytes or graphemes): error `title_long`.
-4. Contains any control character (Unicode category Cc: includes NUL, newline, tab, DEL) or any format character (category Cf: includes zero-width and bidi override characters such as U+200B, U+202E, U+2066): error `title_chars`. The title is a single line.
+4. Contains any control character (Unicode category Cc: includes NUL, newline, tab, DEL) or any format character (category Cf: includes zero-width and bidi override characters such as U+200B, U+202E, U+2066): error `title_chars`. The title is a single line. One exception, see "Joining characters" below.
 
 A title typed with `#word` tokens is split into title and tags before these rules apply to the rest (order of checks in [tags.md](tags.md)). The 200-character limit applies to the text as typed.
+
+### Joining characters
+
+The zero-width joiner (U+200D) and non-joiner (U+200C) hold together emoji such as 👩‍💻 and belong to the spelling of Persian and other languages. They are allowed between two visible characters that are both outside ASCII (`has_hidden_chars`). Anywhere else they are refused like the other format characters, so a word in plain Latin letters can't hide one and look the same as another. The rule is the same for titles, descriptions and the names of views, events and templates. Tags can't hold them, because a tag has only letters, digits, `_` and `-`: a `#word` with one stays plain text in the title. The flags of England, Scotland and Wales are still refused: they are spelled with invisible tag characters, which can hide text.
 
 ## Description
 
@@ -25,7 +29,7 @@ Optional text for details (TK005). Plain text, may have several lines. Applied i
 1. Normalise line breaks: `\r\n` and `\r` become `\n`.
 2. Trim leading and trailing Unicode whitespace. Empty after trimming: no description (stored as `NULL`); this is not an error.
 3. More than **2000 characters** (Unicode scalar values, after step 1): error `description_long`.
-4. Contains a control character (Cc) other than newline (`\n`) and tab, or any format character (Cf): error `description_chars` (NUL is a Cc character, which Postgres cannot store).
+4. Contains a control character (Cc) other than newline (`\n`) and tab, or any format character (Cf) except joining characters (above): error `description_chars` (NUL is a Cc character, which Postgres cannot store).
 
 It is stored as typed (the Markdown source) and edited as plain text in a `<textarea>` (set as the element's content or property, never as an attribute). When it is **not being edited** it is shown rendered as Markdown (TK005, below). It is **not** part of the task list payload (rows do not show it); only the detail view loads it. It is never logged (length only).
 
