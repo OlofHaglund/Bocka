@@ -7,11 +7,12 @@ is described in [deployment.md](deployment.md) "Image".
 
 | Path | Purpose |
 |---|---|
-| `.github/workflows/container-image.yml` | Build, smoke test and publish. |
+| `.github/workflows/container-image.yml` | Run the checks, then build, smoke test and publish. |
+| `.github/workflows/checks.yml` | Formatting, clippy and the test suite; for pull requests, and called by the release workflow. |
 | `.github/dependabot.yml` | Weekly update pull requests for the pinned actions (`github-actions` ecosystem). |
 | `scripts/image-tags.sh` | Prints the image tags for a git ref, one per line, or fails. The workflow's only place for tag logic. |
 | `scripts/browser-test.py` | Browser regression test, run by hand before tagging (not in the workflow). |
-| `scripts/check-workflow.sh` | Static checks of the workflow (PB001 validation checks), including `actionlint`. |
+| `scripts/check-workflow.sh` | Static checks of both workflows (PB001 validation checks), including `actionlint`. |
 
 ## Triggers and tags
 
@@ -20,7 +21,8 @@ is described in [deployment.md](deployment.md) "Image".
 | Push to `main` (a merge) | `main`, `main-<7-char sha>` | GHCR and Docker Hub |
 | Push of tag `vX.Y.Z` | `vX.Y.Z`, `latest` | GHCR and Docker Hub |
 | Push of tag `vX.Y.Z-<pre>` (for example `-rc.1`) | `vX.Y.Z-<pre>` only | GHCR and Docker Hub |
-| Any other tag or branch, pull requests | nothing (the workflow does not run, or `image-tags.sh` fails) | none |
+| Pull request | nothing (only the checks run) | none |
+| Any other tag or branch | nothing (the workflow does not run, or `image-tags.sh` fails) | none |
 
 - Tag pattern: `^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$`, at most 64 characters. The image tag is the git tag unchanged (Docker tags allow `[A-Za-z0-9_.-]`, so the pattern fits).
 - `latest` is lowercase: it is the tag a pull without a tag uses.
@@ -32,9 +34,20 @@ is described in [deployment.md](deployment.md) "Image".
 - Docker Hub: `docker.io/<DOCKERHUB_NAMESPACE>/bocka`. `DOCKERHUB_NAMESPACE` is a repository (or environment) variable; `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` are secrets of the `release` environment. The token is a Docker Hub personal access token with the Read & Write scope. A personal token covers all repositories of the account; only an organisation access token can be limited to one repository (GAP-93).
 - If the Docker Hub variable or secrets are missing, the publish job fails before pushing anything (no silent half-release).
 
+## Checks
+
+`checks.yml` has two jobs that run side by side:
+
+- `lint`: `cargo fmt --check` and clippy for the server and the browser, where a warning is an error.
+- `tests`: `cargo leptos build`, then `scripts/db.sh test`. `cargo-leptos` is cached between runs (same version as in the `Containerfile`).
+
+The release workflow calls it as the job `checks`, and `image` needs that job, so nothing is published when a check fails. Pull requests run it directly. It is a file of its own so that the release workflow never has a pull-request trigger: the checks run code nobody has reviewed yet, so they get no secrets, no environment and only `contents: read`. Nothing they build or cache is used in the image.
+
+The toolchain is `stable`, so a new Rust version can bring new warnings that stop a release until they are fixed. When a test fails with `HANG:` (`conventions.md`, "Page renders that hang in tests"), use "Re-run failed jobs".
+
 ## Job layout
 
-One job, `image`, on `ubuntu-24.04`, because the image that is tested must be the image that is pushed:
+After the checks, one job, `image`, on `ubuntu-24.04`, because the image that is tested must be the image that is pushed:
 
 1. Checkout (no credentials kept: `persist-credentials: false`).
 2. `scripts/image-tags.sh "$GITHUB_REF" "$GITHUB_SHA"` → tags; fails the run for a ref that is not a release.

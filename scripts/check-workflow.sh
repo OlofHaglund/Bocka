@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Static checks of the release workflow (PB001 "Validation checks (tests)",
-# "Workflow (static check)"; design/release.md).
+# Static checks of the GitHub workflows: the release workflow and the checks
+# workflow it calls (PB001 "Validation checks (tests)", "Workflow (static
+# check)"; design/release.md).
 #
 # Usage:
-#   scripts/check-workflow.sh [--no-actionlint] [--no-tag-tests] [WORKFLOW]
+#   scripts/check-workflow.sh [--no-actionlint] [--no-tag-tests]
+#                             [--checks FILE] [WORKFLOW]
 #
-#   WORKFLOW          default .github/workflows/container-image.yml
+#   WORKFLOW          the release workflow,
+#                     default .github/workflows/container-image.yml
+#   --checks FILE     the checks workflow,
+#                     default .github/workflows/checks.yml
 #   --no-actionlint   skip actionlint (it is SKIPped anyway when neither the
 #                     binary nor podman/docker with its image is available)
 #   --no-tag-tests    do not run scripts/test-image-tags.sh at the end
@@ -32,6 +37,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 2
 
 WORKFLOW=".github/workflows/container-image.yml"
+CHECKS=".github/workflows/checks.yml"
 DEPENDABOT=".github/dependabot.yml"
 RUN_ACTIONLINT=1
 RUN_TAG_TESTS=1
@@ -39,7 +45,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --no-actionlint) RUN_ACTIONLINT=0 ;;
     --no-tag-tests) RUN_TAG_TESTS=0 ;;
-    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
+    --checks) [ $# -ge 2 ] || { echo "--checks needs a file" >&2; exit 2; }; CHECKS="$2"; shift ;;
+    -h|--help) sed -n '2,/^set /{/^#/p}' "$ROOT/scripts/check-workflow.sh"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) WORKFLOW="$1" ;;
   esac
@@ -52,7 +59,9 @@ fail() { printf 'FAIL  %-9s %s\n' "$1" "$2"; FAILS=$((FAILS + 1)); }
 skip() { printf 'SKIP  %-9s %s\n' "$1" "$2"; }
 
 command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 2; }
-[ -f "$WORKFLOW" ] || { echo "no workflow file $WORKFLOW" >&2; exit 2; }
+for file in "$WORKFLOW" "$CHECKS"; do
+  [ -f "$file" ] || { echo "no workflow file $file" >&2; exit 2; }
+done
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
@@ -81,7 +90,9 @@ if [ "${CHECK_WORKFLOW_YQ:-0}" != 1 ] && python3 -I -c 'import yaml' >/dev/null 
   LOADER=pyyaml
   echo "YAML parser: PyYAML"
 else
-  if m1="$(to_json "$WORKFLOW" "$WORK/workflow.json")" && to_json "$DEPENDABOT" "$WORK/dependabot.json" >/dev/null; then
+  if m1="$(to_json "$WORKFLOW" "$WORK/workflow.json")" \
+    && to_json "$CHECKS" "$WORK/checks.json" >/dev/null \
+    && to_json "$DEPENDABOT" "$WORK/dependabot.json" >/dev/null; then
     LOADER=json
     echo "YAML parser: $m1"
   else
@@ -92,13 +103,14 @@ fi
 
 if [ -n "$LOADER" ]; then
   # The checks print PASS/FAIL/SKIP lines; FAIL lines are counted below.
-  python3 -I - "$LOADER" "$WORKFLOW" "$DEPENDABOT" "$WORK/workflow.json" "$WORK/dependabot.json" \
+  python3 -I - "$LOADER" "$WORKFLOW" "$CHECKS" "$DEPENDABOT" \
+    "$WORK/workflow.json" "$WORK/checks.json" "$WORK/dependabot.json" \
     >"$WORK/py.out" 2>&1 <<'PY'
 import json
 import re
 import sys
 
-loader, wf_path, db_path, wf_json, db_json = sys.argv[1:6]
+loader, wf_path, checks_path, db_path, wf_json, checks_json, db_json = sys.argv[1:8]
 
 
 def out(status, ident, msg):
@@ -143,23 +155,42 @@ def load(path, json_path):
         return json.load(f)
 
 
-try:
-    wf = load(wf_path, wf_json)
-except Exception as e:  # noqa: BLE001
-    bad("PB001", f"workflow does not parse: {e}")
-    sys.exit(0)
-check(isinstance(wf, dict), "PB001", "workflow parses to a mapping (no duplicate keys)")
-if not isinstance(wf, dict):
-    sys.exit(0)
+class Workflow:
+    """A parsed workflow. `tag` starts the messages about the checks workflow."""
 
-with open(wf_path, encoding="utf-8") as f:
-    raw = f.read()
+    def __init__(self, path, json_path, tag):
+        self.tag = tag
+        self.data = load(path, json_path)
+        with open(path, encoding="utf-8") as f:
+            self.raw = f.read()
+        if not isinstance(self.data, dict):
+            raise ValueError("not a mapping")
+        jobs_ = self.data.get("jobs")
+        self.jobs = jobs_ if isinstance(jobs_, dict) else {}
+        # YAML 1.1 (PyYAML) reads the key `on` as True.
+        on = self.data.get("on", self.data.get(True))
+        if isinstance(on, dict):
+            self.events = on
+        else:
+            self.events = {e: None for e in ([on] if isinstance(on, str) else on or [])}
 
-# YAML 1.1 (PyYAML) reads the key `on` as True.
-on = wf.get("on", wf.get(True))
-jobs = wf.get("jobs") or {}
-if not isinstance(jobs, dict):
-    jobs = {}
+
+def open_workflow(path, json_path, tag):
+    """The workflow, or None (and a FAIL line) when it does not parse."""
+    try:
+        w = Workflow(path, json_path, tag)
+    except Exception as e:  # noqa: BLE001
+        bad("PB001", f"{tag}workflow does not parse: {e}")
+        return None
+    ok("PB001", f"{tag}workflow parses to a mapping (no duplicate keys)")
+    return w
+
+
+release = open_workflow(wf_path, wf_json, "")
+checks = open_workflow(checks_path, checks_json, "checks.yml: ")
+if release is None or checks is None:
+    sys.exit(0)
+wf, raw, jobs = release.data, release.raw, release.jobs
 
 
 def steps_of(job):
@@ -197,6 +228,8 @@ BUILD_RE = re.compile(r"\b(podman|docker|buildah)[ \t]+(build|buildx[ \t]+build|
 
 def any_line(rx, script):
     return any(rx.search(l) for l in code_lines(script))
+
+
 LOGIN_ACTIONS = ("docker/login-action", "redhat-actions/podman-login")
 PUSH_ACTIONS = ("docker/build-push-action", "redhat-actions/push-to-registry")
 
@@ -219,13 +252,110 @@ def is_build(step):
     return any_line(BUILD_RE, run_of(step))
 
 
+# ------------------------------------------ checks shared by both workflows
+def check_triggers(w, allowed):
+    names = " and ".join(f"`{e}`" for e in sorted(allowed))
+    check(set(w.events) == allowed, "PB001-A2", f"{w.tag}the triggers are exactly {names}",
+          f"triggers: {sorted(map(str, w.events))}")
+    for forbidden in ("pull_request_target", "workflow_run", "pull_request", "workflow_dispatch",
+                      "repository_dispatch", "issue_comment", "schedule"):
+        if forbidden not in allowed:
+            check(forbidden not in w.events, "PB001-A2", f"{w.tag}no `{forbidden}` trigger")
+    check("pull_request_target" not in w.raw and "workflow_run" not in w.raw, "PB001-A2",
+          f"{w.tag}the text never mentions pull_request_target or workflow_run")
+
+
+SHA_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[^@\s]+)?@[0-9a-f]{40}$")
+TRUSTED_OWNERS = {"actions", "docker", "redhat-actions"}
+# The one use without a pin: it comes from the same commit as its caller.
+LOCAL_CHECKS = "./.github/workflows/checks.yml"
+
+
+def check_uses(w, local_jobs=()):
+    """Every use is pinned; only the jobs in `local_jobs` may call LOCAL_CHECKS."""
+    all_uses = []
+    for jname, job in w.jobs.items():
+        if isinstance(job, dict) and "uses" in job and jname not in local_jobs:
+            all_uses.append((f"job {jname}", job["uses"]))
+        for i, step in enumerate(steps_of(job)):
+            if isinstance(step, dict) and "uses" in step:
+                all_uses.append((f"{jname}: {label(step, i)}", step["uses"]))
+    check(bool(all_uses), "PB001-A1", f"{w.tag}workflow uses {len(all_uses)} action(s)")
+    for where, uses in all_uses:
+        uses_s = str(uses)
+        check(bool(SHA_RE.match(uses_s)), "PB001-A1",
+              f"{w.tag}`{uses_s}` is pinned to a 40-hex commit SHA ({where})")
+        owner = uses_s.split("/")[0]
+        check(owner in TRUSTED_OWNERS, "PB001-A1",
+              f"{w.tag}`{owner}/...` is a well-known action owner ({', '.join(sorted(TRUSTED_OWNERS))})")
+    lines = [l for l in w.raw.splitlines() if re.match(r"^\s*(-\s+)?uses:", l)]
+    check(len(lines) == len(all_uses) + len(local_jobs), "PB001-A1",
+          f"{w.tag}every `uses:` line in the text is a parsed action (none hidden in a string)",
+          f"{len(lines)} lines vs {len(all_uses) + len(local_jobs)} parsed")
+    for l in lines:
+        if local_jobs and re.fullmatch(r"\s*uses:\s*" + re.escape(LOCAL_CHECKS) + r"\s*(#.*)?", l):
+            continue
+        check(bool(re.search(r"@[0-9a-f]{40}\s+#\s*v\d+(\.\d+)*\S*\s*$", l)), "PB001-A1",
+              f"{w.tag}`uses:` line has a `# vX.Y.Z` version comment: {l.strip()}")
+
+
+def check_top_permissions(w):
+    check(w.data.get("permissions") == {"contents": "read"}, "PB001-A3",
+          f"{w.tag}top-level permissions are exactly `contents: read`",
+          f"got {w.data.get('permissions')!r}")
+    check("write-all" not in w.raw, "PB001-A3", f"{w.tag}the text never says write-all")
+
+
+def check_no_write(w, jname):
+    """The job has no permissions of its own, or a list without any `write`."""
+    perms = w.jobs[jname].get("permissions")
+    good = perms is None or (isinstance(perms, dict) and set(perms.values()) <= {"read", "none"})
+    check(good, "PB001-A3", f"{w.tag}job {jname} (not publishing) has no write permission",
+          f"got {perms!r}")
+
+
+def check_expressions(w):
+    for jname, job in w.jobs.items():
+        for i, step in enumerate(steps_of(job)):
+            r = run_of(step)
+            if r:
+                check("${{" not in r, "PB001-A8",
+                      f"{w.tag}{jname}: `{label(step, i)}` run script has no `${{{{ }}}}`")
+        defaults = (job.get("defaults") or {}) if isinstance(job, dict) else {}
+        check("${{" not in as_text(defaults), "PB001-A8", f"{w.tag}job {jname}: no expression in defaults")
+    check("${{" not in as_text(w.data.get("defaults") or {}), "PB001-A8",
+          f"{w.tag}no expression in top-level defaults")
+    # Text that a stranger can choose must not appear at all.
+    for risky in ("github.event.head_commit.message", "github.event.pull_request.title",
+                  "github.event.pull_request.body", "github.event.pull_request.head.ref",
+                  "github.event.pull_request.head.label", "github.head_ref", "github.event.commits"):
+        check(risky not in w.raw, "PB001-A8", f"{w.tag}workflow never reads `{risky}`")
+
+
+def check_runners(w, called_jobs=()):
+    """GitHub-hosted runner and a timeout. A job that calls a workflow has neither."""
+    for jname, job in w.jobs.items():
+        if jname in called_jobs:
+            continue
+        ro = job.get("runs-on")
+        check(isinstance(ro, str) and bool(re.fullmatch(r"(ubuntu|macos|windows)-[\w.-]+", ro)),
+              "PB001-A2", f"{w.tag}job {jname} runs on a GitHub-hosted runner ({ro})")
+        check(job.get("timeout-minutes") is not None, "PB001-A4", f"{w.tag}job {jname} has timeout-minutes")
+
+
+def check_checkouts(w):
+    checkouts = [(j, s) for j, job in w.jobs.items() for s in steps_of(job)
+                 if str(s.get("uses", "")).startswith("actions/checkout@")]
+    check(bool(checkouts), "PB001-A6", f"{w.tag}the workflow checks out the repository")
+    for j, s in checkouts:
+        pc = (s.get("with") or {}).get("persist-credentials")
+        check(pc is False or pc == "false", "PB001-A6", f"{w.tag}{j}: checkout has persist-credentials: false",
+              f"got {pc!r}")
+
+
 # ---------------------------------------------------------------- A2 triggers
-events = on if isinstance(on, dict) else ({on: None} if isinstance(on, str) else {e: None for e in on or []})
-check(set(events) == {"push"}, "PB001-A2", "the only trigger is `push`",
-      f"triggers: {sorted(map(str, events))}")
-for forbidden in ("pull_request_target", "workflow_run", "pull_request", "workflow_dispatch",
-                  "repository_dispatch", "issue_comment", "schedule"):
-    check(forbidden not in events, "PB001-A2", f"no `{forbidden}` trigger")
+events = release.events
+check_triggers(release, {"push"})
 push = events.get("push") if isinstance(events.get("push"), dict) else {}
 check(push.get("branches") == ["main"], "PB001-A2", "push branches are exactly [main]",
       f"branches: {push.get('branches')!r}")
@@ -234,37 +364,14 @@ check(push.get("tags") == ["v*"], "PB001-A2", "push tags are exactly [\"v*\"]",
 check(set(push) <= {"branches", "tags"}, "PB001-A2",
       "push filter has no other keys (branches-ignore, tags-ignore, paths ...)",
       f"keys: {sorted(push)}")
-check(raw.count("pull_request_target") == 0 and "workflow_run" not in raw, "PB001-A2",
-      "the text never mentions pull_request_target or workflow_run")
 
 # --------------------------------------------------------------- A1 pinning
-SHA_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(/[^@\s]+)?@[0-9a-f]{40}$")
-TRUSTED_OWNERS = {"actions", "docker", "redhat-actions"}
-all_uses = []
-for jname, job in jobs.items():
-    if isinstance(job, dict) and job.get("uses"):
-        all_uses.append((f"job {jname}", job["uses"]))
-    for i, step in enumerate(steps_of(job)):
-        if isinstance(step, dict) and "uses" in step:
-            all_uses.append((f"{jname}: {label(step, i)}", step["uses"]))
-check(bool(all_uses), "PB001-A1", f"workflow uses {len(all_uses)} action(s)")
-for where, uses in all_uses:
-    uses_s = str(uses)
-    check(bool(SHA_RE.match(uses_s)), "PB001-A1", f"`{uses_s}` is pinned to a 40-hex commit SHA ({where})")
-    owner = uses_s.split("/")[0]
-    check(owner in TRUSTED_OWNERS, "PB001-A1",
-          f"`{owner}/...` is a well-known action owner ({', '.join(sorted(TRUSTED_OWNERS))})")
-uses_lines = [l for l in raw.splitlines() if re.match(r"^\s*(-\s+)?uses:", l)]
-check(len(uses_lines) == len(all_uses), "PB001-A1",
-      "every `uses:` line in the text is a parsed action (none hidden in a string)",
-      f"{len(uses_lines)} lines vs {len(all_uses)} parsed")
-for l in uses_lines:
-    check(bool(re.search(r"@[0-9a-f]{40}\s+#\s*v\d+(\.\d+)*\S*\s*$", l)), "PB001-A1",
-          f"`uses:` line has a `# vX.Y.Z` version comment: {l.strip()}")
+local_jobs = [j for j, job in jobs.items() if isinstance(job, dict) and job.get("uses") == LOCAL_CHECKS]
+check(len(local_jobs) == 1, "PB001-A4", f"exactly one job calls {LOCAL_CHECKS}", f"jobs: {local_jobs}")
+check_uses(release, local_jobs)
 
 # ----------------------------------------------------------- A3 permissions
-check(wf.get("permissions") == {"contents": "read"}, "PB001-A3",
-      "top-level permissions are exactly `contents: read`", f"got {wf.get('permissions')!r}")
+check_top_permissions(release)
 publish_jobs = [j for j, job in jobs.items() if any(is_push(s) for s in steps_of(job))]
 check(len(publish_jobs) == 1, "PB001-A4", "exactly one job pushes images",
       f"pushing jobs: {publish_jobs}")
@@ -272,30 +379,33 @@ publish = publish_jobs[0] if publish_jobs else None
 for jname, job in jobs.items():
     perms = job.get("permissions") if isinstance(job, dict) else None
     check(perms not in ("write-all", "read-all") , "PB001-A3", f"job {jname}: permissions are not write-all/read-all")
-    writes = sorted(k for k, v in perms.items() if v == "write") if isinstance(perms, dict) else []
     if jname == publish:
         expected = {"contents": "read", "packages": "write", "id-token": "write", "attestations": "write"}
         check(perms == expected, "PB001-A3",
               f"publish job {jname}: permissions are exactly {expected}", f"got {perms!r}")
     else:
-        check(not writes, "PB001-A3", f"job {jname} (not publishing) has no write permission",
-              f"writes: {writes}")
-check("write-all" not in raw, "PB001-A3", "the text never says write-all")
+        check_no_write(release, jname)
 
 # ------------------------------------------------- A8 no expressions in run
-for jname, job in jobs.items():
-    for i, step in enumerate(steps_of(job)):
-        r = run_of(step)
-        if r:
-            check("${{" not in r, "PB001-A8", f"{jname}: `{label(step, i)}` run script has no `${{{{ }}}}`")
-    defaults = (job.get("defaults") or {}) if isinstance(job, dict) else {}
-    check("${{" not in as_text(defaults), "PB001-A8", f"job {jname}: no expression in defaults")
-check("${{" not in as_text(wf.get("defaults") or {}), "PB001-A8", "no expression in top-level defaults")
-# Untrusted event fields must not appear anywhere but env:/with:/settings, and
-# the commit message, PR title or head ref not at all.
-for risky in ("github.event.head_commit.message", "github.event.pull_request.title",
-              "github.event.pull_request.body", "github.head_ref", "github.event.commits"):
-    check(risky not in raw, "PB001-A8", f"workflow never reads `{risky}`")
+check_expressions(release)
+
+# ------------------------------------------- A4 the checks run before the image
+for jname in local_jobs:
+    job = jobs[jname]
+    for key, why in (("if", "a skipped job would not check anything"),
+                     ("continue-on-error", "a failure would not count"),
+                     ("secrets", "the checks run unreviewed code"),
+                     ("with", "the checks take no inputs")):
+        check(key not in job, "PB001-A3" if key == "secrets" else "PB001-A4",
+              f"job {jname} (calls the checks) has no `{key}:`", why)
+if publish:
+    needs = jobs[publish].get("needs") or []
+    needs = [needs] if isinstance(needs, str) else needs
+    check(any(j in needs for j in local_jobs), "PB001-A4",
+          f"publish job {publish} needs the job that calls the checks", f"needs: {needs}")
+    check("if" not in jobs[publish], "PB001-A4",
+          f"publish job {publish} has no `if:` (it could run after a failure)",
+          f"if: {jobs[publish].get('if')!r}")
 
 # -------------------------------------------------- A4 smoke test before push
 for jname, job in jobs.items():
@@ -399,10 +509,7 @@ if publish:
     envn = envn.get("name") if isinstance(envn, dict) else envn
     check(envn == "release", "PB001-A2", f"publish job {publish} uses `environment: release`",
           f"got {envn!r}")
-    check(job.get("timeout-minutes") is not None, "PB001-A4", f"publish job {publish} has timeout-minutes")
-for jname, job in jobs.items():
-    ro = job.get("runs-on") if isinstance(job, dict) else None
-    check("self-hosted" not in as_text(ro), "PB001-A2", f"job {jname} runs on a GitHub-hosted runner ({ro})")
+check_runners(release, local_jobs)
 
 SECRET_REF = re.compile(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)(\s*(!=|==)\s*'')?")
 check("secrets." not in as_text(wf.get("env") or {}), "PB001-A3", "no secret in the top-level env")
@@ -444,13 +551,7 @@ for jname, job in jobs.items():
             check("--secret" not in r, "PB001-A6", "build step mounts no --secret")
 
 # ------------------------------------------------------- A6 checkout creds
-checkouts = [(j, i, s) for j, job in jobs.items() for i, s in enumerate(steps_of(job))
-             if str(s.get("uses", "")).startswith("actions/checkout@")]
-check(bool(checkouts), "PB001-A6", "the workflow checks out the repository")
-for j, i, s in checkouts:
-    pc = (s.get("with") or {}).get("persist-credentials")
-    check(pc is False or pc == "false", "PB001-A6", f"{j}: checkout has persist-credentials: false",
-          f"got {pc!r}")
+check_checkouts(release)
 
 # --------------------------------------------------- A7 labels, attestation
 if publish:
@@ -479,6 +580,121 @@ if publish:
     check("--expect-labels" in sr or "SMOKE_EXPECT_LABELS" in sev, "PB001-A7",
           "smoke test checks the OCI labels (--expect-labels or SMOKE_EXPECT_LABELS)")
 
+# ------------------------------------------------------ the checks workflow
+check_triggers(checks, {"pull_request", "workflow_call"})
+check(not checks.events.get("workflow_call"), "PB001-A2",
+      f"{checks.tag}`workflow_call` takes no inputs and no secrets",
+      f"got {checks.events.get('workflow_call')!r}")
+check(not checks.events.get("pull_request"), "PB001-A2",
+      f"{checks.tag}`pull_request` has no filter (every pull request is checked)",
+      f"got {checks.events.get('pull_request')!r}")
+check_uses(checks)
+check_top_permissions(checks)
+check_expressions(checks)
+check_runners(checks)
+check_checkouts(checks)
+
+
+def texts(node):
+    """Every key and value as text. YAML comments are gone; shell comments are
+    dropped too, unless they hold an expression, which GitHub still fills in."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield str(k)
+            if k == "run" and isinstance(v, str):
+                yield from (l for l in v.splitlines() if "${{" in l)
+                yield from code_lines(v)
+            else:
+                yield from texts(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from texts(v)
+    else:
+        yield str(node)
+
+
+# Expressions ignore case. toJSON(github) holds the token as well.
+TOKEN_REF = re.compile(r"\bsecrets\b|\bgithub\s*\.\s*token\b|\bgithub\s*\[|\bgithub_token\b"
+                       r"|tojson\(\s*github\s*\)", re.I)
+found = [t for t in texts(checks.data) if TOKEN_REF.search(t)]
+check(not found, "PB001-A3", f"{checks.tag}no reference to secrets or the GitHub token", f"{found}")
+PUBLISH_RE = re.compile(r"\bgit[ \t]+(\S+[ \t]+)*?push\b|\bgh[ \t]+release\b|\bcargo[ \t]+(publish|login)\b")
+for jname, job in checks.jobs.items():
+    check_no_write(checks, jname)
+    check("environment" not in job, "PB001-A2", f"{checks.tag}job {jname} has no `environment:`")
+    # A skipped job counts as passed for the workflow that calls this one.
+    check("if" not in job, "PB001-A4", f"{checks.tag}job {jname} has no `if:`")
+    soft = [label(s, i) for i, s in enumerate(steps_of(job)) if "continue-on-error" in s]
+    check("continue-on-error" not in job and not soft, "PB001-A4",
+          f"{checks.tag}job {jname} and its steps have no continue-on-error", f"steps: {soft}")
+    sends = [label(s, i) for i, s in enumerate(steps_of(job))
+             if is_login(s) or is_push(s) or any_line(PUBLISH_RE, run_of(s))]
+    check(not sends, "PB001-A2", f"{checks.tag}job {jname} logs in nowhere and pushes nothing", f"steps: {sends}")
+
+# The steps that must run. The first pattern finds the step. The second is the
+# whole script, so `|| true`, a pipe, `set +e` or a skipped test cannot hide.
+LOCKED = r"( --locked)?"
+REQUIRED = {
+    "formatting": (r"\bcargo fmt\b", r"cargo fmt( --all)? --check"),
+    "clippy (server)": (r"\bcargo clippy\b.*--features ssr\b",
+                        rf"cargo clippy{LOCKED} --features ssr --all-targets -- -D warnings"),
+    "clippy (browser)": (r"\bcargo clippy\b.*--features hydrate\b",
+                         rf"cargo clippy{LOCKED} --lib --features hydrate"
+                         r" --target wasm32-unknown-unknown -- -D warnings"),
+    "build": (r"\bcargo leptos build\b", r"cargo leptos build"),
+    "tests": (r"\bscripts/db\.sh test\b", rf"scripts/db\.sh test{LOCKED}"),
+}
+where = {}
+for what, (find, exact) in REQUIRED.items():
+    hits = [(j, i, s) for j, job in checks.jobs.items() for i, s in enumerate(steps_of(job))
+            if any_line(re.compile(find), run_of(s))]
+    check(len(hits) == 1, "PB001-A4", f"{checks.tag}exactly one step runs the {what}",
+          f"steps: {[label(s, i) for _, i, s in hits]}")
+    for j, i, s in hits:
+        where[what] = (j, i)
+        script = "\n".join(code_lines(run_of(s))).strip()
+        check(bool(re.fullmatch(exact, script)), "PB001-A4",
+              f"{checks.tag}{what}: the script is only the expected command, its failure is not hidden",
+              f"got {script!r}")
+        odd = sorted({"if", "shell", "working-directory"} & set(s))
+        check(not odd, "PB001-A4", f"{checks.tag}{what}: the step has no if:, shell: or working-directory:",
+              f"has {odd}")
+check("defaults" not in checks.data and not any("defaults" in job for job in checks.jobs.values()),
+      "PB001-A4", f"{checks.tag}no `defaults:` (a custom shell could hide a failure)")
+if "build" in where and "tests" in where:
+    check(where["build"][0] == where["tests"][0] and where["build"][1] < where["tests"][1], "PB001-A4",
+          f"{checks.tag}the build runs before the tests, in the same job", f"{where}")
+
+# The cargo-leptos version, also when the workflow keeps it in a variable.
+LEPTOS_RE = re.compile(r"cargo install\b.*\bcargo-leptos(?:@|\b.*--version[ =])\s*\"?([^\s\"]+)")
+with open("Containerfile", encoding="utf-8") as f:
+    image_versions = set(LEPTOS_RE.findall(f.read()))
+check(len(image_versions) == 1, "PB001-A4", "the Containerfile installs one cargo-leptos version",
+      f"{sorted(image_versions)}")
+versions = []
+for jname, job in checks.jobs.items():
+    for i, step in enumerate(steps_of(job)):
+        for l in code_lines(run_of(step)):
+            m = LEPTOS_RE.search(l)
+            if not m:
+                continue
+            env = {**(checks.data.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
+            var = re.fullmatch(r"\$\{?(\w+)\}?", m.group(1))
+            versions.append(str(env.get(var.group(1))) if var else m.group(1))
+            # A cache hit skips the install, so the key must hold the version.
+            for s in steps_of(job)[:i]:
+                w = s.get("with") or {}
+                if "cargo-leptos" in str(w.get("path", "")):
+                    check(m.group(1) in str(w.get("key")) if not var else
+                          bool(re.search(r"\benv\." + var.group(1) + r"\b", str(w.get("key")))),
+                          "PB001-A4", f"{checks.tag}the cargo-leptos cache key holds the version",
+                          f"key {w.get('key')!r}")
+                    check("restore-keys" not in w, "PB001-A4",
+                          f"{checks.tag}the cargo-leptos cache has no restore-keys (could be another version)")
+check(bool(versions) and set(versions) == image_versions, "PB001-A4",
+      f"{checks.tag}cargo-leptos has the same version as in the Containerfile",
+      f"{versions} vs {sorted(image_versions)}")
+
 # ------------------------------------------------------- A1 dependabot
 try:
     db = load(db_path, db_json)
@@ -503,20 +719,34 @@ PY
 fi
 
 # ---- actionlint ----------------------------------------------------------------
-if [ "$RUN_ACTIONLINT" = 1 ]; then
+# run_actionlint FILE: checks one file. The container only sees the repository,
+# so a file from elsewhere goes in through stdin.
+run_actionlint() {
+  local file="$1" engine rc how
   engine="$(container_engine)"
   if command -v actionlint >/dev/null 2>&1; then
-    if actionlint -no-color "$WORKFLOW" >"$WORK/al.out" 2>&1; then pass PB001 "actionlint passes"
-    else cat "$WORK/al.out"; fail PB001 "actionlint reports problems (above)"; fi
+    how="actionlint"
+    actionlint -no-color "$file" >"$WORK/al.out" 2>&1
   elif [ -n "$engine" ]; then
-    "$engine" run --rm -v "$ROOT:/repo:Z" -w /repo docker.io/rhysd/actionlint:latest -no-color "$WORKFLOW" >"$WORK/al.out" 2>&1
-    rc=$?
-    if [ "$rc" = 0 ]; then pass PB001 "actionlint passes ($engine image)"
-    elif [ "$rc" = 1 ]; then cat "$WORK/al.out"; fail PB001 "actionlint reports problems (above)"
-    else skip PB001 "actionlint image could not run (rc=$rc): $(tail -2 "$WORK/al.out" | tr '\n' ' ')"; fi
+    how="$engine image"
+    local path; path="$(realpath "$file")"
+    case "$path" in
+      "$ROOT"/*) "$engine" run --rm -v "$ROOT:/repo:Z" -w /repo docker.io/rhysd/actionlint:latest \
+        -no-color "${path#"$ROOT"/}" >"$WORK/al.out" 2>&1 ;;
+      *) "$engine" run --rm -i docker.io/rhysd/actionlint:latest -no-color - <"$file" >"$WORK/al.out" 2>&1 ;;
+    esac
   else
-    skip PB001 "actionlint: neither the binary nor podman/docker is available"
+    skip PB001 "actionlint: neither the binary nor podman/docker is available"; return
   fi
+  rc=$?
+  if [ "$rc" = 0 ]; then pass PB001 "actionlint passes on $file ($how)"
+  elif [ "$rc" = 1 ]; then cat "$WORK/al.out"; fail PB001 "actionlint reports problems in $file (above)"
+  else skip PB001 "actionlint could not run on $file (rc=$rc): $(tail -2 "$WORK/al.out" | tr '\n' ' ')"; fi
+}
+
+if [ "$RUN_ACTIONLINT" = 1 ]; then
+  run_actionlint "$WORKFLOW"
+  run_actionlint "$CHECKS"
 else
   skip PB001 "actionlint (--no-actionlint)"
 fi

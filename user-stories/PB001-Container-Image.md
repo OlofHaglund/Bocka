@@ -15,6 +15,8 @@ Design in [release.md](../design/release.md); the image itself in
 - Minimal means distroless: no shell and no package manager in the image. The
   `sh` wrapper that built `DATABASE_URL` is replaced by the app itself.
 - One architecture: `linux/amd64`.
+- The code checks and the tests run on GitHub, for pull requests too; an image is
+  only published when they pass.
 
 ## Abuse Cases
 
@@ -81,9 +83,9 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | Abuse case | Preventive | Detective |
 |---|---|---|
 | A1 | Every action is pinned to a full 40-character commit SHA, with the version in a comment. Only well-known actions (GitHub's own `actions/*` and the registry logins). Secrets are only passed to the steps that need them. | The workflow check fails on any `uses:` that is not pinned to a SHA. Dependabot (`github-actions` ecosystem) proposes updates as reviewable pull requests. |
-| A2 | Triggers are `push` to `main` and `push` of tags matching `v*` only. No `pull_request_target` and no `workflow_run`. Docker Hub secrets live in a GitHub environment (`release`) that only `main` and `v*` tags may use. The README tells the owner to protect `main` and `v*` tags with a ruleset. | The workflow check fails on any other trigger. Every published image carries the commit SHA as a label and a provenance attestation that names the workflow and the ref. |
+| A2 | The release workflow's triggers are `push` to `main` and `push` of tags matching `v*` only. Pull requests run `checks.yml` only, which has no secrets, no environment and a read-only token, and whose output never reaches an image. No `pull_request_target` and no `workflow_run`. Docker Hub secrets live in a GitHub environment (`release`) that only `main` and `v*` tags may use. The README tells the owner to protect `main` and `v*` tags with a ruleset. | The workflow check fails on any other trigger. Every published image carries the commit SHA as a label and a provenance attestation that names the workflow and the ref. |
 | A3 | Docker Hub: a personal access token with the Read & Write scope (no delete), never the password, stored as an environment secret. GHCR: the run's own `GITHUB_TOKEN`. Top-level `permissions: contents: read`; only the publish job gets `packages: write`, `id-token: write` and `attestations: write`. Logins are `podman login --password-stdin` with the secret from the step's `env:`, never a command-line argument. | GitHub masks secrets in logs. The workflow check fails if `permissions` is missing or grants `write-all`, or if a secret appears in a `run:` line. |
-| A4 | The workflow builds the image once and runs `scripts/smoke-deploy.sh --skip-build` on that exact image (non-root, no shell, no `.env`, no sources, `/healthz`, setup redirect, data survives a restart, `reset-password`) before anything is pushed. A failed check stops the run. | The run is red and nothing is pushed. The smoke test prints PASS/FAIL per check. |
+| A4 | The formatting, clippy and test jobs (`checks.yml`) must pass before the image job starts. The workflow builds the image once and runs `scripts/smoke-deploy.sh --skip-build` on that exact image (non-root, no shell, no `.env`, no sources, `/healthz`, setup redirect, data survives a restart, `reset-password`) before anything is pushed. A failed check stops the run. | The run is red and nothing is pushed. The smoke test prints PASS/FAIL per check. |
 | A5 | Version tags must match `vMAJOR.MINOR.PATCH` with an optional pre-release (`-rc.1`); others fail the run. Only a release tag without a pre-release part also gets `latest`. `concurrency` per ref, so runs of the same ref publish in order. The README asks the owner to block tag deletion and moves in a ruleset. | Image labels (`org.opencontainers.image.revision`, `version`) and the attestation show the commit; `podman inspect` or `gh attestation verify` compares it. |
 | A6 | `.containerignore` / `.dockerignore` keep `.env`, `.git`, `target/` out of the context. No secret is ever a build argument; registry logins happen after the build. Multi-stage: only the binary and the site reach the final stage. | The smoke test checks for `.env`, sources, toolchain and secrets in the image history. |
 | A7 | One official name per registry (`ghcr.io/<owner>/bocka`, `docker.io/<namespace>/bocka`) listed in the README. Build provenance attestation (`actions/attest-build-provenance`) on the pushed digest. | Self-hosters can run `gh attestation verify oci://… --owner <owner>`; the README shows how. |
@@ -92,7 +94,9 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 ### Validation checks (tests)
 - Workflow (static check, `scripts/check-workflow.sh`):
   - triggers are exactly push to `main` and push of `v*` tags; no `pull_request_target`, `workflow_run` or `pull_request` with secrets;
-  - every `uses:` is pinned to a 40-character SHA;
+  - `checks.yml` runs on `pull_request` and `workflow_call` only, has no secret, no environment and no write permission, and runs fmt, both clippy commands, the build and the tests, none of them allowed to fail;
+  - the publish job needs the `checks` job, which calls `./.github/workflows/checks.yml` without secrets, and has no `if:` that runs it after a failure;
+  - every `uses:` is pinned to a 40-character SHA (except the repository's own `checks.yml`, which comes from the same commit);
   - top-level `permissions` is `contents: read`; write permissions only on the publish job;
   - no `${{ … }}` expression inside a `run:` script;
   - the smoke test step runs before any push step, in the same job, on the same image;
