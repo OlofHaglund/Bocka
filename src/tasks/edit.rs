@@ -4,7 +4,7 @@
 //! One function per field group, each changing only its own columns and
 //! `updated_at`. None touches `completed_at`, `created_at`, `public_id` or
 //! so an edit never moves a task into or out of the completed-today
-//! area. A malformed or unknown handle is [`TaskError::Gone`] in every case. The last write wins (GAP-55). Text is never
+//! area. A malformed or unknown handle is [`TaskError::Gone`] in every case. The last write wins (`design/task-model.md`). Text is never
 //! logged, only lengths.
 
 use sqlx::{PgConnection, PgPool};
