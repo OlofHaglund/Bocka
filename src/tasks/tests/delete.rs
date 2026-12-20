@@ -1,7 +1,7 @@
 //! Database tests for deleting tasks and undo (TK007) and deleting views and events
 //! (VL003), written from `user-stories/TK007-Delete-Tasks.md`,
-//! `user-stories/VL003-Delete-View.md`, `design/deleting.md` and `known-gaps.md`
-//! AS-58 to AS-60. HTTP checks (Origin, session, status codes, markup) are in
+//! `user-stories/VL003-Delete-View.md`, and `design/deleting.md`.
+//! HTTP checks (Origin, session, status codes, markup) are in
 //! `http/delete.rs`.
 
 use sqlx::PgPool;
@@ -371,7 +371,7 @@ async fn undo_restores_completion(pool: PgPool) {
     assert_eq!(record(&pool, &rec).await, before);
 }
 
-/// TK007 (AS-60): if the tag name exists again under another id, undo uses that tag
+/// TK007: if the tag name exists again under another id, undo uses that tag
 /// (no duplicate, no failure).
 #[sqlx::test]
 async fn undo_reuses_an_existing_tag_of_the_same_name(pool: PgPool) {
@@ -552,7 +552,7 @@ async fn undo_at_the_tag_limit_creates_nothing(pool: PgPool) {
     assert_eq!(count(&pool).await, 1);
 }
 
-/// TK007 (AS-60): if a task has the old handle again, undo is `undo_gone`, nothing
+/// TK007: if a task has the old handle again, undo is `undo_gone`, nothing
 /// is overwritten and the token stays until it expires.
 #[sqlx::test]
 async fn undo_over_a_task_with_the_same_handle_is_undo_gone(pool: PgPool) {
@@ -680,7 +680,7 @@ async fn purge_removes_only_snapshots_older_than_sixty_seconds(pool: PgPool) {
     assert_eq!(purge_expired(&pool, Some(far)).await.unwrap(), 3);
 }
 
-/// TK007 (AS-60): a restore of a backup clears the undo snapshots, so an old
+/// TK007: a restore of a backup clears the undo snapshots, so an old
 /// token cannot bring a task back over the restored data.
 #[sqlx::test]
 async fn a_restore_clears_the_undo_snapshots(pool: PgPool) {

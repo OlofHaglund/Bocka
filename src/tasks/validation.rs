@@ -2,7 +2,7 @@
 //! `design/task-model.md`). Pure functions, no database; compiled for the browser
 //! too, because the page checks handles in the `view` parameter.
 
-/// Longest accepted title, in characters (Unicode scalar values, AS-11).
+/// Longest accepted title, in characters (Unicode scalar values).
 pub const TITLE_MAX: usize = 200;
 
 /// Why a title was rejected.

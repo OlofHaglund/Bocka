@@ -44,7 +44,7 @@ A custom view has a **name** and up to four kinds of **condition**; at least one
 
 The start date and the due date conditions are **ranges**: each has an optional *from* date and an optional *to* date, both inclusive. Only *from* means on or after that day, only *to* means on or before it, and both the same day means exactly that day. A range is a condition when at least one of its two dates is set, and a task without that date never matches it. Within one range *from* must not be after *to* (`date_order`). Dates follow the date rules of the task model (format, range 2000-01-01 to 2100-12-31). The rolling window ("Date into the future") stays a separate condition.
 
-A view also has **one combination setting**: `all` (match all conditions, AND) or `any` (match any condition, OR). It applies to the conditions that are present: with `all` the task must meet every present condition (so every selected tag); with `any` it must meet at least one (so any selected tag). The setting is stored, with `all` the default in the form. (Inferred, AS-37.)
+A view also has **one combination setting**: `all` (match all conditions, AND) or `any` (match any condition, OR). It applies to the conditions that are present: with `all` the task must meet every present condition (so every selected tag); with `any` it must meet at least one (so any selected tag). The setting is stored, with `all` the default in the form. The two date ranges are checked each on its own, not against each other.
 
 A custom view adds **no implicit rules**: no hiding of tasks with a future start date, no overdue rule. What is not a condition does not filter.
 

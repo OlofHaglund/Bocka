@@ -154,3 +154,10 @@ templates; codes `template_*`). Also:
 - The redirect carries only the error code (conventions). The server log
   records the list, position and rule (for example `tasks[17] title_long`),
   never the content of a field.
+
+## Details
+
+- Times are UTC (RFC 3339) with up to six decimals, so they come back exactly.
+- A task listed twice in a tag or pause list counts once; twice in an event's `phases` is `backup_values`. An ended rule on an active task, or a tag name that is taken in another case, is also `backup_values`.
+- Missing parents of a sub tag get the spelling of the sub tag.
+- Pauses that no longer apply (the task is finished or does not repeat) are left out without an error.

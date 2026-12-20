@@ -2,8 +2,7 @@
 
 An event is a special view (EV001), for example a vacation. It has a name, a
 start date, an end date, tags, and recurring tasks that are paused while it
-lasts. Assumptions and gaps: AS-49, AS-51 in
-[known-gaps.md](../known-gaps.md). Views in general are in [views.md](views.md),
+lasts. Views in general are in [views.md](views.md),
 recurrence in [recurrence.md](recurrence.md).
 
 ## Where it appears
@@ -47,7 +46,7 @@ custom views), and 5 views and events together per minute (`view_rate`).
 The owner wants to say which tasks are done **before** the event, **on the
 day it starts**, **during** it and **after** it, as an **explicit field** on
 the task (owner decision). Everything else in this section was chosen by the
-team (AS-68 in [known-gaps.md](../known-gaps.md)).
+team.
 
 - **Values:** `before` (the default), `start_day`, `during`, `after`. Shown as
   "Before", "On the start day", "During", "After".
@@ -170,3 +169,10 @@ EV003. "Edit" in the context menu of an event opens the create dialog with the h
 - `list_recurring_tasks()` (read only) for the checklist.
 - The event view is `list_tasks(view = "event:<uuid>")`; the pane data gains
   the events.
+
+## Details
+
+- A task can be paused only if it is active and its rule has not ended; otherwise `task_gone`. A paused task with no date after the event (past 2100-12-31) stays as it is and is logged.
+- The prefilled due date is left out when the day before the start is before 2000-01-01.
+- The header shows the name, the dates and "N tasks paused". The markers show in the active list only.
+- A phase row has no effect while the task is not part of the event, so undo and restore write it without checking. The create form keeps the chosen phase after a create and resets it when the view changes.

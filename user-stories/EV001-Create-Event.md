@@ -18,7 +18,7 @@ Example, the event is a vacation. Every thing I need to pack, throw out trash an
 Puased tasks should be resumed when event ends.
 
 ### Decisions
-Design in [events.md](../design/events.md). Owner decisions: a "Create new Event" button below "Create new View"; events are listed in the same Views list as custom views; tasks due on or after the start are marked, not moved; creating a task in the event view prefills the event's tags and the day before the start. Phase update: each task has an **explicit phase** (Before, On the start day, During, After) per event; design in events.md ("Phases"), team decisions in AS-68.
+Design in [events.md](../design/events.md). Owner decisions: a "Create new Event" button below "Create new View"; events are listed in the same Views list as custom views; tasks due on or after the start are marked, not moved; creating a task in the event view prefills the event's tags and the day before the start. Phase update: each task has an **explicit phase** (Before, On the start day, During, After) per event; design in events.md ("Phases").
 
 ## Abuse Cases
 
@@ -106,7 +106,3 @@ Phase checks (A7):
 - Deleting the event or the task removes the rows; undoing a task deletion restores them.
 - An event template line with phase During 2 used with start 2027-01-10 gives due 2027-01-12 and the During row; Save as template keeps phases and offsets; During N beyond the length is `template_offset`.
 - Backup round trip keeps phases; a phase for a task not in the file is `backup_refs`; a file without `phases` restores all tasks as Before.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

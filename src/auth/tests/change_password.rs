@@ -83,7 +83,7 @@ async fn rule_violations_change_nothing_and_are_no_failures(pool: PgPool) {
     assert_eq!(sessions(&pool).await, 1);
 }
 
-/// The new-password rules are checked before the current password (AS-45): a bad
+/// The new-password rules are checked before the current password: a bad
 /// new password with a wrong current one is a rule error, and counts nothing.
 #[sqlx::test]
 async fn rules_are_checked_before_the_current_password(pool: PgPool) {

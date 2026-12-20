@@ -37,11 +37,11 @@ compose and with Kubernetes.
 
 ## Network and TLS
 
-- The app serves plain HTTP on port 3000. The bundle has no TLS: the self-hoster's reverse proxy or Ingress terminates it (owner decision; AS-1).
+- The app serves plain HTTP on port 3000. The bundle has no TLS: the self-hoster's reverse proxy or Ingress terminates it (owner decision).
 - Compose publishes `127.0.0.1:3000` by default (`APP_PORT`, `APP_BIND` variables). Binding to all interfaces is an explicit choice of the self-hoster.
-- Kubernetes: a `ClusterIP` Service on port 3000. The Ingress example forwards the `Host` header unchanged (AS-6).
+- Kubernetes: a `ClusterIP` Service on port 3000. The Ingress example forwards the `Host` header unchanged.
 - **Rate limiting** in the proxy is optional and left to the self-hoster (owner decision): the bundle has no proxy to configure. The app itself limits failed logins (10 per IP address in 15 minutes, 100 in total per hour) and how fast tasks, tags, views and templates are created.
-- `TRUST_PROXY` defaults to `false`. Set it to `true` only when every request reaches the app through the proxy (AS-2).
+- `TRUST_PROXY` defaults to `false`. Set it to `true` only when every request reaches the app through the proxy.
 
 ## Outbound traffic (reminders)
 
@@ -64,7 +64,7 @@ compose and with Kubernetes.
 ## Probes
 
 - Liveness and readiness: `GET /healthz` on port 3000 (app). The database container uses `pg_isready`.
-- `/healthz` is exempt from the setup redirect and reveals nothing (AS-45).
+- `/healthz` is exempt from the setup redirect and reveals nothing.
 - Probes and checks use `GET`: `HEAD /` answers 401 instead of the redirect.
 
 ## Operations

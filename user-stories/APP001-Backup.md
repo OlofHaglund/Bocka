@@ -63,7 +63,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - The file contains no password hash, session token, push endpoint or key, VAPID key.
 - Headers: `application/json`, `attachment` with the dated file name, `private, no-store`, `nosniff`.
 - Export → restore (APP002) → export gives the same content (apart from `exported_at`).
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

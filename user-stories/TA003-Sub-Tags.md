@@ -9,7 +9,7 @@ Example:
 `#åka-iväg/hemkomst`
 
 ### Decisions (the developer follows these)
-Design in [tags.md](../design/tags.md) ("Sub tags") and [views.md](../design/views.md) (tag view). Owner decision: the view of a main tag shows its own tasks and the tasks of all its sub tags, with links to the sub tags above the list. Team decisions are AS-67 in [known-gaps.md](../known-gaps.md).
+Design in [tags.md](../design/tags.md) ("Sub tags") and [views.md](../design/views.md) (tag view). Owner decision: the view of a main tag shows its own tasks and the tasks of all its sub tags, with links to the sub tags above the list.
 
 - **No new server function.** `list_tasks(view = "tag:<uuid>")` returns, in addition, the sub tags (handle, display name) and the parent (if any) of the viewed tag. The pane data lists main tags only.
 - **Tag rules** change in `tasks::tags` (pure): segments, `tag_long`, `tag_depth`. Every writer of tags uses them.
@@ -77,7 +77,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - Concurrent add of `#a/b` and removal of the last `#a/c`: no 500, the tables are consistent (every sub tag has its parent).
 - Restore of a file with `a/b` and no `a` creates `a`; a file with `a/b/c/d` is rejected with its position.
 - Database: inserting a tag with `/` and null `parent_id`, or no `/` and a parent, is refused by the check.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

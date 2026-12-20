@@ -217,7 +217,7 @@ async fn logged_in_visitors_get_home_and_the_settings_page(pool: PgPool) {
     }
     let home = send(&router, Call::get("/").session(&token)).await;
     assert_eq!(home.status, StatusCode::OK);
-    // The home page has no header, no password link and no log out button (AS-47).
+    // The home page has no header, no password link and no log out button.
     assert!(!home.body.contains("Change password") && !home.body.contains("Log out"));
     let old = send(&router, Call::get("/password").session(&token)).await;
     assert!(redirects_to(&old, "/settings"), "{}", old.location());

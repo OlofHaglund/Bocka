@@ -5,8 +5,7 @@ template creates its task with **one click**; an event template holds the
 event **and its tasks** and is used by choosing a start date; templates are
 made with **"Save as template"** from an existing task or event, and created,
 edited and deleted on a **Templates page** reached from a link at the bottom of
-the left pane. Everything else here was chosen by the team (AS-65 in
-[known-gaps.md](../known-gaps.md)).
+the left pane. Everything else here was chosen by the team.
 
 Related: [task-model.md](task-model.md), [tags.md](tags.md),
 [recurrence.md](recurrence.md), [reminders.md](reminders.md),
@@ -238,3 +237,8 @@ New: `template_gone`, `template_offset`, `template_length`,
 `template_name_taken`, `template_tasks`, `template_text_long`,
 `template_limit`, `template_rate`. Texts go in `tasks/messages.rs`. Existing
 codes are reused where the rule is the same.
+
+## Details
+
+- "Save as template" copies an active rule only and the tags in name order. With only a start date, its offset counts from today.
+- "Create task" on the Templates page goes to the All view. Choosing the same template again in the event dialog does not fill the fields again.

@@ -35,7 +35,7 @@ It is stored as typed (the Markdown source) and edited as plain text in a `<text
 
 ### Markdown (TK005)
 
-The owner writes the description in Markdown and sees it rendered when it is not being edited (owner decision). Everything else in this section was chosen by the team (AS-66 in [known-gaps.md](../known-gaps.md)).
+The owner writes the description in Markdown and sees it rendered when it is not being edited (owner decision). Everything else in this section was chosen by the team.
 
 - **Parser:** `pulldown-cmark` (CommonMark, pure Rust, compiled for both targets), in a module `src/pages/markdown.rs` (or `src/tasks/markdown.rs` if the server needs it). Extensions on: strikethrough, task-list markers (shown as disabled checkboxes, not clickable), tables. Off: footnotes, math, heading attributes, smart punctuation, metadata blocks.
 - **Testable in two steps:** a pure function (no Leptos, both targets) turns the source into a small typed tree (`enum MdNode { Element { tag: MdTag, children }, Text(String), Link { href, children }, ... }` with `MdTag` a closed enum of the allowed elements), and a component turns that tree into Leptos elements. The rules below are applied in the first step, so they are unit-tested without a browser.
@@ -77,7 +77,7 @@ All fields can be edited on active and on completed tasks: title (with tags), de
 
 ## Delaying (TK011)
 
-The context menu of an active task ([deleting.md](deleting.md)) has **"Delay to tomorrow"** and **"Delay to…"**. The second opens a dialog with the month calendar; choosing a day delays the task at once. The rest was chosen by the team (AS-73 in [known-gaps.md](../known-gaps.md)).
+The context menu of an active task ([deleting.md](deleting.md)) has **"Delay to tomorrow"** and **"Delay to…"**. The second opens a dialog with the month calendar; choosing a day delays the task at once. The rest was chosen by the team.
 
 - Server function `delay_task(task, to)` (dialog function; Origin guard, session, instance lock). `to` is a date, or the word `tomorrow`, which the server counts in the owner's zone. It returns the new due date.
 - The new day must be after today **and** after the current due date, otherwise `delay_date`. "Delay to tomorrow" is left out of the menu for a task due tomorrow or later, and the calendar disables the days that are not allowed.

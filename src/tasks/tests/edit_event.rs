@@ -1411,7 +1411,7 @@ async fn subtasks_do_not_move_with_their_parent(pool: PgPool) {
     assert_eq!(subs().await, before);
 }
 
-/// AS-51, EV003: a task with no date after the event (past 2100-12-31) stays as it is,
+/// EV003: a task with no date after the event (past 2100-12-31) stays as it is,
 /// and the edit still works, also for the other tasks.
 #[sqlx::test]
 async fn without_a_date_after_the_event_a_task_stays(pool: PgPool) {

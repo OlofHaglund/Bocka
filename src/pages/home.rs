@@ -10,7 +10,7 @@
 //! An event view shows its tasks in four phase sections with "Add task" each, and the create
 //! form gets a Phase select (EV001 phases).
 //!
-//! On mobile (at most 700px, AS-64) the pane is behind the hamburger
+//! On mobile (at most 700px) the pane is behind the hamburger
 //! (`design/Home-Screen.md` "Mobile") and the create form behind the round "+"
 //! button (`design/TK001-create-task.md` "Mobile"). Both are hidden by the
 //! stylesheet only once the page is hydrated (`data-js` on the layout).
@@ -538,7 +538,7 @@ fn tag_family(
 /// is invisible but required: with date fields in the form, browsers ignore Enter
 /// without one. The date popover closes on a pointer press outside it and outside
 /// the calendar button, and on Escape (focus goes back to the calendar button);
-/// closing keeps what was chosen and submits nothing (AS-64). Left of the
+/// closing keeps what was chosen and submits nothing. Left of the
 /// calendar button sits the templates button (TK008), whose menu creates a task
 /// from a template at once through `from_template`.
 #[component]

@@ -1,8 +1,6 @@
 # Settings
 
-The settings page (APP001–APP004). It replaces the inactive settings icon
-(AS-47). Assumptions and gaps: AS-55, AS-56 in
-[known-gaps.md](../known-gaps.md).
+The settings page (APP001–APP004). It replaces the inactive settings icon.
 
 ## Page
 
@@ -113,3 +111,8 @@ their subscriptions. The in-app popup is not affected.
   (4.5:1 for text) like the light one (login-screen.md "Visual style").
 - Choosing a value sets the cookie and switches `data-theme` at once, without
   a reload. No server function: it is a browser preference.
+
+## Details
+
+- That notifications are switched off on a device is kept in the browser (`localStorage`, `push_off`), so setting a reminder does not switch them on again. When they are on, the page saves the subscription again each time it opens.
+- The notice after a restore carries its counts as digits in the URL, at most six each.

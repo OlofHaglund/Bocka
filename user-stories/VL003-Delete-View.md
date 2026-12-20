@@ -54,7 +54,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - `today`, `tomorrow`, `all`, tag, task and unknown handles give `view_gone` and delete nothing; a view handle given to `delete_event` and an event handle to `delete_view` too.
 - Foreign, `null` or missing `Origin`, or no session: nothing deleted.
 - The pane has the context-menu hooks only on custom views and events; a hostile view name is escaped in the markup.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

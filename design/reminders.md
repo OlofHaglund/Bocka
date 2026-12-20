@@ -1,8 +1,7 @@
 # Reminders
 
 Reminders for due tasks (TK006): a browser push notification and an in-app
-popup. Assumptions and gaps: AS-52, AS-53 in
-[known-gaps.md](../known-gaps.md).
+popup.
 
 Owner decisions: real Web Push (arrives with no tab open); the time is set per
 task and fires on the task's due date; the notification shows the task title.
@@ -101,3 +100,9 @@ different valid value. The cookie rules are unchanged.
   code), Origin guard, session.
 - `push_public_key()`: read only, session.
 - `due_reminders()`: read only, session.
+
+## Details
+
+- The VAPID token and the push live 23 hours, because push services refuse tokens of 24 hours or more. The endpoint is checked again before every send.
+- With no subscribed device a reminder is still marked as sent. The popup lists reminders by their fire time, whether or not the scheduler has sent them.
+- The owner's zone is stored only from `list_tasks` with a valid `tz` cookie.

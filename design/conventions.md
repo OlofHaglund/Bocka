@@ -64,6 +64,8 @@ The login throttle, also used by setup and change password, checks first and rec
 - A database failure shows the generic error text (`server`), with the details only in the log. Never show partial results.
 - User-written text is never placed in a URL.
 
+- Functions called from dialogs set a status next to the code: 401 no session, 403 `origin`, 404 `task_gone` or `tag_gone`, 500 `server`, and 400 for every other rule or limit.
+
 ## Showing user-written text
 
 User-written text is rendered only as a plain text node (Leptos escaping). It is never used in `inner_html`, an attribute (including `aria-label`, `title`, `value` set from text), a link or a URL. A control that needs the text as its name uses a `<label>` containing the text node, or `aria-labelledby` pointing at the id of an element that holds the text node (the id is built from the handle, never from the text). Multi-line text (a description) goes in a `<textarea>` as its content or property. This holds in every place the text appears: rows, pane, autocomplete entries, `Create new tag <name>`, dialogs, chips and error messages.
@@ -104,7 +106,7 @@ The tests used to generate it for every test, so now and then a page in another 
 
 - `Content-Security-Policy`: `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'nonce-<per request>'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'`. No `'unsafe-inline'` for scripts or styles.
 - `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`, `X-Frame-Options: DENY` (old browsers; `frame-ancestors` is the real rule), `Cross-Origin-Opener-Policy: same-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()` (notifications and push stay allowed).
-- No HSTS: the reverse proxy sets it (AS-1).
+- No HSTS: the reverse proxy sets it.
 
 Inline scripts: the only ones are Leptos's own (hydration bootstrap, streamed resource data, and in `cargo leptos watch` the live-reload script). Leptos gives each a per-request nonce; the shell (`app.rs`) puts the same nonce into that page's policy. Responses that are not rendered pages get the policy without a nonce, so no inline script runs there. Own scripts are never inline: browser helpers are compiled into the WebAssembly bundle's JavaScript snippets under `/pkg/`.
 

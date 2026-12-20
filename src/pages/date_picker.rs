@@ -624,8 +624,8 @@ pub fn Calendar(
 /// `recur_weekday`, `recur_month`, `recur_day` and `recur_until`; `on_repeat` is called when it
 /// changes. With `remind` (also the due date field) a Remind me section follows,
 /// submitted as the field `remind_at`; `on_remind` is called when it changes.
-/// The month calendar closes on a pointer press outside the field and its label
-/// (AS-64), and on Escape, which then closes nothing else. Whether it is open is kept
+/// The month calendar closes on a pointer press outside the field and its label,
+/// and on Escape, which then closes nothing else. Whether it is open is kept
 /// in `open`, if given, so that it survives the field being drawn anew.
 #[component]
 pub fn DateField(

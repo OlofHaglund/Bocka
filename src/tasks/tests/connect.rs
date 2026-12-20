@@ -1,5 +1,5 @@
 //! Database tests for connecting a task as a subtask (TK010, `design/subtasks.md`
-//! "Connecting by dragging", AS-70), against `subtask_store::set_parent`
+//! "Connecting by dragging"), against `subtask_store::set_parent`
 //! and `subtask_store::parent_candidates`, and the nested lists afterwards. HTTP
 //! checks (Origin, session, status codes, JSON, server-rendered drag handles) are
 //! in `http/connect.rs`. Expected values are the validation checks and abuse cases

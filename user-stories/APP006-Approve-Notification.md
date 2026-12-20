@@ -33,7 +33,3 @@ Design in [settings.md](../design/settings.md) "Notifications on this device". T
 ### Validation checks (tests)
 - After Off and On, the device has exactly one subscription row; TK006 endpoint rules still apply to `save_push_subscription`.
 - The settings page shows the notifications section with the switch (server-rendered markup).
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

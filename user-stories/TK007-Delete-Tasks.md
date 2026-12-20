@@ -62,7 +62,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - Malformed and unknown handles and tokens give `task_gone` / `undo_gone` without a 500.
 - The purge removes snapshots older than 60 seconds only.
 - A deleted task with a reminder is never sent by the scheduler.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

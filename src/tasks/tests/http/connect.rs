@@ -351,7 +351,7 @@ fn is_row(tag: &str) -> bool {
     tag.starts_with("li ") && attr(tag, "data-menu").is_some()
 }
 
-/// TK010 (AS-70, TK002-A6): the All page gives each active row, nested subtasks
+/// TK010 (TK002-A6): the All page gives each active row, nested subtasks
 /// included, a drag handle as the `<li>`'s first child: `span.drag-handle`
 /// with exactly `class`, `draggable="true"` and `aria-hidden="true"`, no
 /// `tabindex` and no handle; the completed-today area has none; no

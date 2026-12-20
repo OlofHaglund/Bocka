@@ -1,6 +1,6 @@
 # Subtasks in templates
 
-Status: not built yet (planned after the known-gaps review).
+Status: not built yet (planned).
 
 ## User Story
 As a user I have tasks with subtasks that I do again and again. I would like templates for tasks and for events to include the subtasks, so that using a template creates them too.

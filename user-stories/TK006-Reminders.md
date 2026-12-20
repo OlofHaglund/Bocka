@@ -88,7 +88,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - No response, page or log line contains the VAPID private key; `push_public_key` returns the public key only with a session.
 - `due_reminders` returns only active tasks whose reminder fired in the last 12 hours; a hostile title appears only escaped in the popup markup.
 - Without a session all four functions return 401 or redirect and write nothing; `save_push_subscription` with a foreign, `null` or missing `Origin` writes nothing.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

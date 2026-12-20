@@ -62,7 +62,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Impact:** L. **Likelihood:** L.
 
 ### TK002-A7 Misleading overdue marker
-- **Actor:** The app (design bug), or a script on a sibling subdomain that sets the `tz` cookie (AS-3).
+- **Actor:** The app (design bug), or a script on a sibling subdomain that sets the `tz` cookie.
 - **Target asset:** The owner's trust in which tasks are late; accessibility.
 - **Goal:** (Accidental or forced) tasks shown as overdue when they are not, or the reverse; the marker unreadable or only conveyed by colour.
 - **Abuse path:** 1) Set a far-off `tz` zone so "today" moves a day. 2) Or a completed task, a task due today or a start date gets the red style. 3) A screen reader user gets no hint at all.
@@ -101,7 +101,3 @@ Rendering tests (SSR HTML):
 - `GET /` (no `view`) shows Today; `GET /?view=zzz` and `?view[]=x` show Today and the page does not contain `zzz`; `GET /` shows the pane (with the inactive settings icon at its bottom), the form and the list, and no header, "Change password" link or "Log out" button; a 200-character title without spaces is in the page and the CSS wrapping rule is present.
 - Overdue (views.md): with today = D in the `tz` zone, an active task due D-1 has its date in the overdue style with the hidden text " (overdue)"; tasks due D or D+1, tasks without a due date, a task that only has a past start date, and a task completed today that was due D-1 are not marked. Two `tz` zones on either side of midnight give different results for a task due on the day in between.
 - An error from a failed create (`/?error=title_empty` etc.) shows the message and still shows the list; an unknown `error` code shows the generic text.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

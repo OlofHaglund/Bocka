@@ -300,7 +300,7 @@ async fn dates_are_saved_together_from_the_request_values(pool: PgPool) {
     assert_eq!(detail.due_date.as_deref(), Some("2100-12-31"));
 }
 
-/// TK004-A6, AS-25: a completed task can be edited and `completed_at` is
+/// TK004-A6: a completed task can be edited and `completed_at` is
 /// unchanged; a task completed yesterday does not move into today's completed
 /// area by an edit; an uncompleted task stays active.
 #[sqlx::test]

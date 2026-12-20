@@ -8,7 +8,7 @@ they are **added from the parent's detail dialog**; a parent **cannot be
 checked while it has open subtasks**: checking it asks "Are all subtasks
 done?", and Yes completes the parent and its open subtasks; a task becomes a
 subtask by **dragging it onto another task**. Everything else here was chosen
-by the team (AS-69, AS-70 in [known-gaps.md](../known-gaps.md)).
+by the team.
 
 Related: [task-model.md](task-model.md), [views.md](views.md),
 [recurrence.md](recurrence.md), [deleting.md](deleting.md),
@@ -129,7 +129,7 @@ Related: [task-model.md](task-model.md), [views.md](views.md),
   `subtask_limit`, `subtask_recur`, shown in the error banner.
 - Rows still open the detail dialog on a click of the title; a drag never
   starts from the checkbox, the title button or a tag link.
-- Implementation details (team decisions, AS-70): only the rows of the active
+- Implementation details (team decisions): only the rows of the active
   list have a handle and can be targets (not the completed-today area). No new
   attribute carries the handle (TK002-A6): a touch drop reads it from the id of
   the row's title button. The task's current parent is not a target
@@ -151,3 +151,10 @@ Related: [task-model.md](task-model.md), [views.md](views.md),
   error with position). Missing means no parent.
 - **Templates:** a template does not include subtasks yet; TK015 adds them
   ([templates.md](templates.md) "Subtasks in templates").
+
+## Details
+
+- Reopening the subtasks of a recurring parent respects the limit of active tasks (`task_limit`, nothing written).
+- `subtask_open` also applies to a completed parent whose subtask was unchecked.
+- A subtask under its parent in an event view is in the parent's phase section, without a marker.
+- A touch drag is cancelled when the finger moves more than 8 px during the long press.

@@ -4,8 +4,9 @@
 
 This project is in **alpha**. It is meant to be self-hosted by one owner and
 protected by one password. Run it behind an HTTPS reverse proxy, keep regular
-backups (Settings → Backup), and read the "Self-hosting" section of the
-README before exposing it to the internet.
+backups (Settings → Backup), and read the
+[installation guide](docs/installation/index.md) before exposing it to the
+internet.
 
 ## Supported versions
 
@@ -75,6 +76,9 @@ instance on the internet.
 - A session is not tied to a device or an address: whoever has the cookie is
   logged in. Log out all other devices under Settings if one is lost.
 
+- Don't host anything you don't trust on a sibling subdomain: cookies and the
+  `SameSite` rule don't separate it from Bocka.
+
 **Data**
 
 - Backup files are not encrypted, and Bocka makes none by itself. Anyone with the
@@ -95,5 +99,4 @@ instance on the internet.
 
 Each feature is described as a user story with abuse cases and mitigations in
 [`user-stories/`](user-stories/); shared rules are in
-[`design/conventions.md`](design/conventions.md); every assumption and known
-gap is in [`known-gaps.md`](known-gaps.md).
+[`design/conventions.md`](design/conventions.md).

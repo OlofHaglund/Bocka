@@ -32,7 +32,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Malicious website.
 - **Target asset:** The owner's task state.
 - **Goal:** Mark tasks done or reopen them, or hit the cap through uncheck.
-- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site POST to `set_task_completed`. 3) The browser attaches the cookie (SameSite=Lax blocks most cross-site POSTs, but not same-site attackers, AS-3). The attacker must also know a valid handle, which makes it much harder.
+- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site POST to `set_task_completed`. 3) The browser attaches the cookie (SameSite=Lax blocks most cross-site POSTs, but not same-site attackers). The attacker must also know a valid handle, which makes it much harder.
 - **Impact:** M. **Likelihood:** L.
 
 ### TK003-A3 Calling without a valid session
@@ -110,7 +110,3 @@ Rendering tests (SSR HTML):
 - The completed area is below the active list, has its tasks with checked checkboxes, and is absent when empty.
 
 - Recurring task: a check with the shown due date moves it to the next occurrence (in the future), keeps `completed_at` null, records the previous dates and `last_completed_at`; the same request again changes nothing; it appears in the completed-today area with the old due date; unchecking that row restores the previous due and start dates.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

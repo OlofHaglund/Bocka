@@ -74,7 +74,3 @@ day; Max-Age never exceeds the absolute limit.
 - With an injectable clock: idle 91 days is rejected and deleted; used every 30 days is rejected after 1 year; used within 90 days slides `last_seen`.
 - The 21st session evicts the oldest.
 - Logout with a foreign or missing `Origin` is refused.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

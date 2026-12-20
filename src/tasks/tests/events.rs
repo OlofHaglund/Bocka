@@ -334,7 +334,7 @@ async fn event_view_prefills_tags_and_the_day_before(pool: PgPool) {
     assert!(names.contains(&"Zed") && names.contains(&"alpha"));
     assert_eq!(l.prefill.due_date.as_deref(), Some("2026-11-30"));
     assert_eq!(l.prefill.start_date, None);
-    // Start on 2000-01-01: the day before is out of range, no due date (AS-51).
+    // Start on 2000-01-01: the day before is out of range, no due date.
     let ev = mk(&pool, "Early", "2000-01-01", "2000-01-05", &h1, "")
         .await
         .unwrap();

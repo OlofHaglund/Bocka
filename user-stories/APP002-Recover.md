@@ -71,7 +71,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - A file that fails on its last record leaves the previous data exactly as it was.
 - After restoring a file with reminders in the past, a scheduler run sends nothing.
 - A file of version 1 with an extra unknown field restores; version 2 is `backup_version`.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

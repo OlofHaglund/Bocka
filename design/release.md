@@ -84,3 +84,8 @@ These settings live on GitHub, so no check in the repository can see them. The o
 - Before tagging: the tests that need a real device or another browser, README "Tests by hand".
 - Release: `git tag v1.2.3 && git push origin v1.2.3`.
 - Verify: `gh attestation verify oci://ghcr.io/<owner>/bocka:v1.2.3 --owner <owner>`.
+
+## Details
+
+- Attestations use `create-storage-record: false`, because the default of v4 needs a permission this workflow does not give.
+- Each registry has a digest and an attestation of its own; all tags of one registry share a digest. The version label is the first tag.

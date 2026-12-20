@@ -11,9 +11,9 @@ As the owner I want to be able to edit my tasks. When I click on a task it shoul
 ### Decisions (the developer follows these)
 Shared rules are in [task-model.md](../design/task-model.md) ("Editing a task": which functions, order, dates together, last write wins), [conventions.md](../design/conventions.md) ("Dialogs and auto-save", text rendering, handles, Origin check), [views.md](../design/views.md) (the row: the title button and the checkbox) and [tags.md](../design/tags.md) (tags in the title and the detail view). Only what is specific to this story is listed here.
 
-- **Opening:** the title of a row is a `<button type="button">`, outside the checkbox's label. Clicking it opens the dialog for that task (active and completed rows alike). Only the checkbox ticks a task (AS-24). The dialog loads the task with `get_task_detail(task: String)` (read-only, checks the request's `Option<Authenticated>` like `list_tasks`: none is status 401 and no rows; a malformed or unknown handle is `task_gone`, the same in both cases).
-- **Fields (AS-25):** title, description (TK005), due date, start date (both with the app's calendar, `src/pages/date_picker.rs`, shown as in task-model.md), tags (TA001), and a completion checkbox that calls the existing `set_task_completed`. Nothing else is editable.
-- **Server functions** (plain `#[server]`, in `src/tasks/api.rs`): `update_task_title(task, title)` and `update_task_dates(task, due_date, start_date)`, with the order and rules in task-model.md. The title function applies the tag split of tags.md: `#word` tokens in the saved title become tags **added** to the task (existing ones are kept) and are removed from the saved title; the dialog then shows the cleaned title and the new chip (AS-28). A title that has only tags is `title_empty`.
+- **Opening:** the title of a row is a `<button type="button">`, outside the checkbox's label. Clicking it opens the dialog for that task (active and completed rows alike). Only the checkbox ticks a task. The dialog loads the task with `get_task_detail(task: String)` (read-only, checks the request's `Option<Authenticated>` like `list_tasks`: none is status 401 and no rows; a malformed or unknown handle is `task_gone`, the same in both cases).
+- **Fields:** title, description (TK005), due date, start date (both with the app's calendar, `src/pages/date_picker.rs`, shown as in task-model.md), tags (TA001), and a completion checkbox that calls the existing `set_task_completed`. Nothing else is editable.
+- **Server functions** (plain `#[server]`, in `src/tasks/api.rs`): `update_task_title(task, title)` and `update_task_dates(task, due_date, start_date)`, with the order and rules in task-model.md. The title function applies the tag split of tags.md: `#word` tokens in the saved title become tags **added** to the task (existing ones are kept) and are removed from the saved title; the dialog then shows the cleaned title and the new chip. A title that has only tags is `title_empty`.
 - **Result:** `TaskDetail { id, title, description, due_date, start_date, tags, completed }` or an error code (codes: `title_*`, `tag_*`, `date_*`, `task_gone`, `origin`, `unauthenticated`, `server`). `TaskView` (list row) gains `tags`; the description is only in `TaskDetail`.
 - **Row markup:** the checkbox gets its name through `aria-labelledby` pointing to the title button's id (built from the handle).
 - **Not limited by a rate limit**.
@@ -35,7 +35,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Malicious website.
 - **Target asset:** The owner's task titles and dates.
 - **Goal:** Rename, redate or empty tasks.
-- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site POST to `update_task_title` or `update_task_dates`. 3) The browser attaches the cookie (SameSite=Lax blocks most such POSTs, but not same-site attackers, AS-3). The attacker also needs a valid handle.
+- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site POST to `update_task_title` or `update_task_dates`. 3) The browser attaches the cookie (SameSite=Lax blocks most such POSTs, but not same-site attackers). The attacker also needs a valid handle.
 - **Impact:** M. **Likelihood:** L.
 
 ### TK004-A3 Calling without a valid session
@@ -109,7 +109,3 @@ Rendering tests (SSR HTML and component tests):
 - Each row has the title as a button text node, a checkbox with `aria-labelledby` equal to that button's id and no title in any attribute; hostile titles (`" onfocus=alert(1) x="`, `<script>`, `<img onerror=...>`) are escaped in the row and in the dialog (field content and status line), and appear in no attribute.
 - The title button is not inside the checkbox's `<label>`; clicking the checkbox ticks and does not open the dialog; clicking the title opens the dialog and does not tick (browser test, `scripts/browser-test.py`).
 - The dialog has no Save or Cancel button; no task handle appears in the URL while it is open.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

@@ -40,7 +40,7 @@ fn empty_and_whitespace_only_titles_are_empty() {
 }
 
 /// TK001-A6: 200 characters pass, 201 give `title_long`; the limit counts
-/// characters, not bytes (AS-11).
+/// characters, not bytes.
 #[test]
 fn length_limit_counts_characters_not_bytes() {
     assert_eq!(TITLE_MAX, 200);

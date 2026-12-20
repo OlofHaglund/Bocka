@@ -40,7 +40,6 @@ Bocka, a self-hosted to-do list web application. Leptos 0.8 (Rust, SSR + hydrati
 - `todo.md` (optional, git-ignored): the maintainer's local planning list.
 - `docs/`: the user guide, published at bocka.olofhaglund.name (one page per area, `installation/` for setup).
 - `user-stories/`: user stories with abuse cases and mitigations.
-- `known-gaps.md`: all assumptions and known gaps (single source of truth).
 - `SECURITY.md`: how to report vulnerabilities, scope.
 - `.cargo/audit.toml`: `cargo audit` ignores, each with its reason.
 - `design/`: UI designs (`Home-Screen.md`, `login-screen.md`, `TK001-create-task.md`, `TK002-task.md`, `Left-Pane.md`) and shared specifications (`task-model.md`, `conventions.md`, `views.md`, `tags.md`, `events.md`, `recurrence.md`, `reminders.md`, `settings.md`, `backup-format.md`, `deleting.md`, `templates.md`, `deployment.md`, `release.md`, `pwa.md`).
@@ -53,11 +52,11 @@ Work is split into three roles. One agent may take several roles, except that
 ### Lead (default)
 - Turn a request into a user story (what the owner asked for only) and shared
   design notes in `design/`. Ask the owner when a decision changes the design;
-  record every decision you make yourself in `known-gaps.md` as an assumption
-  ("Not decided by the owner").
+  write every decision you make yourself in `design/`, marked as chosen by the
+  team, and tell the owner about the ones they can notice.
 - Hand implementation and tests to separate agents, review their reports,
   record their decisions, and run the full verification at the end.
-- Keep this file, `README.md` and `known-gaps.md` up to date.
+- Keep this file and `README.md` up to date.
 - Keep the user guide in `docs/` up to date: every change the owner can see or
   use is described there in the same piece of work, before it is called done.
   Write for someone using the app, in plain words: what it does and how to use
@@ -78,7 +77,8 @@ Work is split into three roles. One agent may take several roles, except that
   impact and likelihood (Low/Medium/High), ordered by risk.
 - Every abuse case has at least one preventive and one detective control, in
   the story's Mitigations table, and its checks in "Validation checks (tests)".
-- Accepted risks and open issues go to `known-gaps.md`.
+- Accepted risks go to `SECURITY.md` when someone running Bocka needs to know them,
+  otherwise to `design/`, with the reason. Open issues go to GitHub issues.
 
 ### Tester
 - Write tests for every validation check and abuse case of the story; never
@@ -89,7 +89,7 @@ Work is split into three roles. One agent may take several roles, except that
 ## Working Guidelines
 
 - New user stories always have abuse cases, and there are tests for both.
-- Keep `known-gaps.md` updated: record every assumption and known gap there (not in the user story files), update the status when a user story, abuse case or mitigation changes, and remove a gap once it is fixed (never reuse an ID).
+- There is no list of gaps or assumptions. A trade-off is described where it belongs (`design/`, `SECURITY.md` or the user guide), and changed there when it changes.
 - Every new state-changing server function calls the Origin check (`auth::request::check_origin`, via `auth::http::guard()`) and requires a session (see `design/conventions.md`).
 - User stories state only what the owner asked for. Anything likely to be shared between user stories or areas goes in `design/`, not in a user story.
 - **Migrations are append-only.** Never edit or delete a migration that has been released (sqlx stores checksums, and existing databases would refuse to start); add a new one instead.
@@ -112,7 +112,7 @@ Run each once and read the summary (save long output to a file):
 - After packaging or server-start changes: `scripts/smoke-deploy.sh`
 - After workflow or tag changes: `scripts/check-workflow.sh`
 
-Intermittent test failures are investigated case by case and recorded in `known-gaps.md`, not hidden by reruns.
+Intermittent test failures are investigated case by case and reported to the owner (or as a GitHub issue), not hidden by reruns.
 
 ## Expected Outputs
 

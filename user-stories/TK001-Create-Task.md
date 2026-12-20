@@ -62,7 +62,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Malicious website.
 - **Target asset:** The owner's list and cap.
 - **Goal:** Add attacker-chosen tasks (or fill the cap) in the owner's list.
-- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site form POST to `create_task`. 3) The browser attaches the session cookie (SameSite=Lax blocks most cross-site POSTs, but not same-site attackers, AS-3).
+- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site form POST to `create_task`. 3) The browser attaches the session cookie (SameSite=Lax blocks most cross-site POSTs, but not same-site attackers).
 - **Impact:** M. **Likelihood:** M.
 
 ### TK001-A5 SQL injection through the title
@@ -177,7 +177,3 @@ Browser behaviour (rendering tests where the server HTML decides it; otherwise a
 - When the list is loaded again, the open date popover and month calendar stay open; they are closed after a create and in another view (browser test).
 - The date popover is closed by a press outside it and by Escape, keeps the chosen dates, repeat and reminder, and submits nothing; a press inside an open month calendar does not close it (TK001-create-task.md).
 - Mobile (at most 700px): the page has the "+" button (`aria-label="Create new task"`, `aria-expanded="false"`) and the stylesheet hides the create form at that width until it is opened; above 700px the form is shown and the button hidden; without JavaScript the form is shown.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

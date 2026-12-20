@@ -677,7 +677,7 @@ async fn hidden_due_date_is_full_and_no_native_date_input(pool: PgPool) {
 
 // ------------------------------------------------- no header, settings link
 
-/// AS-47: `/` has no header, no password link and no log out control.
+/// `/` has no header, no password link and no log out control.
 #[sqlx::test]
 async fn home_has_no_header_password_link_or_logout(pool: PgPool) {
     let token = login(&pool).await;
@@ -695,7 +695,7 @@ async fn home_has_no_header_password_link_or_logout(pool: PgPool) {
     assert!(!html.contains("logout"), "logout form or link");
 }
 
-/// APP001 to APP004 (replaces the AS-47 placeholder): the settings icon is a
+/// APP001 to APP004 (replaces the placeholder): the settings icon is a
 /// link to `/settings` with the accessible name "Settings", at the bottom of the
 /// left pane after "Create new View", not in a form or another link, and not
 /// marked as the current page on `/`.
@@ -743,7 +743,7 @@ async fn settings_icon_is_a_link_in_the_left_pane(pool: PgPool) {
     );
 }
 
-/// AS-47: `/?notice=password_changed` shows "Password changed." in the right pane
+/// `/?notice=password_changed` shows "Password changed." in the right pane
 /// (`section.task-page`) before the error banner; an unknown notice shows nothing
 /// and is not echoed.
 #[sqlx::test]

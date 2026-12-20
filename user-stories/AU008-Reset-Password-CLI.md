@@ -58,7 +58,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - An old session cookie is unauthenticated after the reset.
 - Running the reset on an instance that is not set up is harmless (no error, nothing to clear).
 - There is no HTTP route or server function that clears the password (code review; route list test).
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

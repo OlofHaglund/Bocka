@@ -1,8 +1,7 @@
 # Deleting Tasks and Views
 
 Delete for tasks (TK007) and for custom views and events (VL003), and the
-right-click menu they share. Assumptions and gaps: AS-58, AS-59 in
-[known-gaps.md](../known-gaps.md).
+right-click menu they share.
 
 Owner decisions: a right-click menu on a view or a task with "Delete"; tasks
 also have a Delete button in the detail view; a deleted task can be undone
@@ -72,3 +71,9 @@ deleted (with a confirmation dialog); the three default views cannot.
   are cleaned up as usual.
 - This frees room under the limit of 20 views or 100 events.
 - If the deleted view is the one shown, the page goes to Today.
+
+## Details
+
+- A long press is 600 ms. The undo banner is a toast at the bottom.
+- Undo checks its snapshot with the backup checker and inserts with the restore's code. If a tag of the same name exists by then, that one is used; if the old task handle is taken, it is `undo_gone`. A failed undo changes nothing, and the token stays valid until it expires.
+- A restored backup clears `deleted_tasks`.

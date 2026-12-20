@@ -16,7 +16,7 @@ What a custom view is (conditions, the combination setting, storage, evaluation,
 
 - **Server function:** `create_view(name, match_mode, tags, start_from, start_to, due_from, due_to, window_basis, window_days)` in `src/tasks/api.rs` (plain `#[server]`, all parameters `String`, so that parsing and every error code stay under our control: `match_mode` is `all` or `any`; `tags` is up to 10 tag handles separated by spaces; the four dates are the date field texts, empty is none (the range conditions, views.md); `window_basis` is `due`, `start` or empty; `window_days` is the text of an integer or empty). It returns the new view's `{ id, name }` or an error code, with no redirect; the dialog then goes to `/?view=custom:<id>`.
 - **Order inside:** `guard()`, session via `session::authenticate`, then validation (name, mode, window, dates and their order, tags: format, count, duplicates collapsed), at least one condition, then the `instance`-locked transaction: tag handles resolved with `public_id = $1` (any miss is `tag_gone` for the whole call), `view_limit`, `view_rate`, insert view, insert links. Nothing is written on any error.
-- **Dialog (AS-39):** "Create new View" in the pane opens a dialog with: a name, a tag select (the same select list and "+" behaviour as in the detail view, but only choosing existing tags: no tag is created here), a start date range and a due date range, each with a from and a to date (the app's calendar, both optional), "date into the future" (a choice of due date or start date and a number of days), and a choice "Match all" or "Match any" (default all), with a Create button. The dialog shows an error text next to the form and keeps the input.
+- **Dialog:** "Create new View" in the pane opens a dialog with: a name, a tag select (the same select list and "+" behaviour as in the detail view, but only choosing existing tags: no tag is created here), a start date range and a due date range, each with a from and a to date (the app's calendar, both optional), "date into the future" (a choice of due date or start date and a number of days), and a choice "Match all" or "Match any" (default all), with a Create button. The dialog shows an error text next to the form and keeps the input.
 - Editing is VL005 and deleting VL003.
 - **List and pane:** `list_tasks` returns the custom views (name and handle) for the pane.
 - **Not created here:** no view uses a tag by name, no condition is free text, and no condition type exists beyond the four above.
@@ -36,7 +36,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Malicious website.
 - **Target asset:** The owner's view list and its 20-view limit (views cannot be deleted).
 - **Goal:** Fill the owner's views so they cannot create their own, or add misleading names.
-- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits cross-site POSTs to `create_view` with no tags (no handle is needed). 3) The cookie is attached unless SameSite=Lax blocks it (not against same-site attackers, AS-3).
+- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits cross-site POSTs to `create_view` with no tags (no handle is needed). 3) The cookie is attached unless SameSite=Lax blocks it (not against same-site attackers).
 - **Impact:** M. **Likelihood:** L.
 
 ### VL002-A3 Calling without a valid session
@@ -89,7 +89,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Impact:** M. **Likelihood:** M.
 
 ### VL002-A10 Window and dates shifted by the time zone cookie
-- **Actor:** The owner, or script on a same-site subdomain (AS-3).
+- **Actor:** The owner, or script on a same-site subdomain.
 - **Target asset:** Correctness of "today" inside a window view.
 - **Goal:** Shift the rolling window by up to 26 hours, or trigger a 500 through the zone.
 - **Abuse path:** 1) Send the `tz` cookie with a hostile or distant zone. 2) Open a window view. 3) See which tasks appear.
@@ -136,7 +136,3 @@ Rendering tests (SSR HTML and component tests):
 - The pane lists the three default views and then the custom views, each as `<a href="/?view=custom:<uuid>">` with the name as a text node and `aria-current="page"` on the current one. The "Create new View" button is enabled, opens the dialog, and sits in no `<form>` that submits elsewhere; Pinned Views stays an empty list.
 - A hostile name (`<script>alert(1)</script>`, `" onmouseover=x x="`, `javascript:alert(1)`) is escaped text in the pane, the dialog and messages, in no attribute, `href`, `id` or the page title, and in no URL.
 - The create-view dialog form has a Create button, a name, tag select, two date fields, window basis and days, and Match all/any (server-rendered markup). `scripts/browser-test.py` creates a view with a name and a tag in a browser; the dates, the window and Match any are not tested automatically in a browser.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

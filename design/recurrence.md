@@ -2,7 +2,6 @@
 
 How a task repeats (TK001). Applies to creating (TK001), editing (TK004),
 checking (TK003), listing (TK002, VL001) and pausing by events (EV001).
-Assumptions and gaps: AS-48, AS-50, AS-63 in [known-gaps.md](../known-gaps.md).
 
 ## Rules
 
@@ -118,3 +117,11 @@ element whose text is a short description ("Every Monday and Friday", "Every
 workday", "Every day", "Monthly, last day", "3 days after completion"), with "until 2027-06-30" after it when the rule has a
 last day; the description is built from the stored
 rule (no user text).
+
+## Details
+
+- A rule whose next date is after 2100-12-31 has ended: it is kept with `active = false` and becomes active again when the task is unchecked.
+- Changing the rule or a date starts the rule afresh from the new due date (the anchor) and forgets the undo of the last check. Undo works only on the day of the check.
+- A check with a missing or different shown due date changes nothing and reports success, so a replay moves a task once.
+- Delaying a task after a check and then undoing that check gives back the dates from before the check, so the delay is lost.
+- The last chosen weekday can't be turned off. Every weekday is described as "Every day", Monday to Friday as "Every workday". "Next after checking: …" is computed in the browser, for display only.

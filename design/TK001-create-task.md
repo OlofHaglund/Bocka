@@ -11,7 +11,7 @@ No add task button, will be recored with an enter. The date-picker should be pla
 
 When cliking outside of the date-picker it should be closed
 
-Details (team, AS-64): a pointer press outside the date popover and outside its
+Details (team): a pointer press outside the date popover and outside its
 calendar button closes the popover; Escape closes it too and puts the focus back
 on the calendar button. Closing keeps everything chosen so far (dates, repeat,
 reminder); nothing is submitted. A month calendar opened from a date field inside
@@ -36,7 +36,7 @@ M T W T F S S
 
 The taks creation view is hiddin but can be brought up by pressing the "+" Circle at buttom right corner.
 
-Details (team, AS-64):
+Details (team):
 - Mobile means a viewport width of at most 700px (owner decision); the same
   breakpoint as the hamburger menu ([Home-Screen.md](Home-Screen.md)).
 - The "+" is a round button (at least 3.5rem, `aria-label="Create new task"`,

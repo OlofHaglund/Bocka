@@ -68,7 +68,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - Wrong current passwords count toward the login throttle: after the per-IP limit, even the correct current password is refused.
 - A foreign, `null` or missing `Origin` changes nothing.
 - The response contains no password.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

@@ -1,6 +1,6 @@
 # Old completed tasks
 
-Status: not built yet (planned after the review of the assumptions).
+Status: not built yet (planned).
 
 ## User Story
 As a user I would like to reach the tasks I completed during the last month from the settings, and delete them if I want. Old completed tasks should be removed automatically, so that they don't fill up Bocka without me seeing them.

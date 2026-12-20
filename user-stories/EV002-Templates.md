@@ -79,7 +79,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - CSRF and session for every writing function.
 - Rendering: the create-event dialog has the Template select; the event's context menu and the event view header have "Save as template"; hostile names are escaped.
 - Backup: event templates with tags, pauses and lines are exported and restored with their ids; a backup without `event_templates` restores with none; a template naming an unknown tag or task in a backup is refused.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

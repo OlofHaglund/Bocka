@@ -41,3 +41,7 @@ the theme in use; choosing a theme updates them at once.
 
 HTTPS, or `localhost`. There is no install button in the app: the browser
 offers it.
+
+## Details
+
+- The offline page follows the theme of the system, not the one chosen in Bocka. The splash screen is blue.

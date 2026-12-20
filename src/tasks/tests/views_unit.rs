@@ -380,7 +380,7 @@ fn whole_form_validation() {
             assert_eq!(code(&f), want, "{text}");
         }
     }
-    // The two ranges are checked each on its own (AS-40): a start range after the
+    // The two ranges are checked each on its own: a start range after the
     // due range is allowed.
     assert_eq!(
         code(&ViewForm {

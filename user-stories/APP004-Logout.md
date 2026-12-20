@@ -52,7 +52,3 @@ Update (owner decision): a button "Log out on all other devices", for a lost dev
 - The settings page has a "Log out" button posting to `logout`; after it the old cookie is unauthenticated and `/` redirects to `/login`; other sessions keep working; a foreign Origin logs nothing out.
 - Logging out removes the push subscription with the sent address and no other; without a valid session, or with an empty, unknown or malformed address, no subscription is removed and logging out still works.
 - "Log out on all other devices": other sessions are unauthenticated, this one keeps working with the same cookie; only the push subscription with the sent address is left (none for an empty, missing or unknown one); without a session or with a foreign Origin nothing changes; the settings page shows the button and, for `?notice=others_logged_out`, the confirmation.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

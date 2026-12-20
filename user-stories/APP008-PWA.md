@@ -54,7 +54,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - The manifest, icons, offline page and its stylesheet are served without a session and before setup; look-alike paths still redirect to `/setup`.
 - The offline page has no script, no inline style and nothing from another origin (it works under the security policy).
 - `sw.js`: stores exactly the offline page and its stylesheet, never a response it fetched; uses them only after a failed request; leaves non-`GET` requests, other origins and `/settings/backup.json` alone; deletes older stores.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

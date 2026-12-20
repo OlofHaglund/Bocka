@@ -1,10 +1,9 @@
 # One pod with two containers: the app and its own Postgres (DP001).
-# Create the Secret first (secret.example.yaml / README). Apply with:
+# Create the Secret first (secret.example.yaml). Apply with:
 #   kubectl apply -f deploy/kubernetes/bocka.yaml
 # Local test with podman: podman kube play --publish 127.0.0.1:3000:3000 ...
-# (README). Set the image below to a published one
-# (ghcr.io/<owner>/bocka:<tag>, README "Publishing the image") or to the one
-# you built and pushed.
+# Set the image below to a published one (ghcr.io/<owner>/bocka:<tag>,
+# design/release.md) or to the one you built and pushed.
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -57,7 +56,7 @@ spec:
               valueFrom: {secretKeyRef: {name: bocka-db, key: POSTGRES_PASSWORD}}
             - name: POSTGRES_DB
               valueFrom: {secretKeyRef: {name: bocka-db, key: POSTGRES_DB}}
-            # true only when every request passes the Ingress (AS-2).
+            # true only when every request passes the Ingress.
             - name: TRUST_PROXY
               value: "false"
           startupProbe:

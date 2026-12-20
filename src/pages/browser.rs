@@ -4,7 +4,7 @@
 //! subscription of reminders (TK006) and the notification switch (APP005,
 //! APP006), the theme cookie (APP007) and the context menu's focus and
 //! long-press handling (VL003, TK007), focus moves and closing a pop-up on a press
-//! outside it (AS-64), and dragging a task onto another (TK010: the drag data, the
+//! outside it, and dragging a task onto another (TK010: the drag data, the
 //! drop effect and the drop target under a finger). In the server build (and when only checking the code) the same
 //! functions exist as no-ops, so components compile for both targets; they are
 //! only ever called from event handlers and effects that run in the browser.
@@ -349,7 +349,7 @@ pub fn on_push_message(done: impl Fn() + 'static) {
 
 /// Sets `open` to false when a pointer press lands outside every element that
 /// `inside` returns (elements not drawn yet are `None`). Only listens while `open`
-/// is true; the listener is removed with the component (AS-64, "press outside").
+/// is true; the listener is removed with the component ("press outside").
 #[cfg(feature = "hydrate")]
 pub fn close_on_press_outside(
     open: leptos::prelude::RwSignal<bool>,

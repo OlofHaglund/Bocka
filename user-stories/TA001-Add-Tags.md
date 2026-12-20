@@ -19,7 +19,7 @@ Nearly everything is shared and lives in [tags.md](../design/tags.md): the tag s
   - The three writing functions return the task's tags (as `TagView`s) or an error code and do not redirect.
 - **Order inside the writing functions:** `guard()`, session, validation, then the `instance`-locked transaction.
 - **Where autocomplete appears:** the create field and the title field of the detail view, while a tag-token prefix is under the caret; and the select list opened by "+" in the detail view. Entries are text nodes.
-- **`#` is typed but not yet converted:** nothing is written until the task is created or the title is saved; autocomplete only completes text. Conversion happens on the server, in one transaction with the task write (AS-26 to AS-30).
+- **`#` is typed but not yet converted:** nothing is written until the task is created or the title is saved; autocomplete only completes text. Conversion happens on the server, in one transaction with the task write.
 
 ## Abuse Cases
 
@@ -71,7 +71,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Malicious website.
 - **Target asset:** The owner's tags and task labels.
 - **Goal:** Create tags, attach them, or detach them as the owner.
-- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site POST to `create_task` (with `#tags`), `add_task_tag` or `remove_task_tag`. 3) The cookie is attached unless SameSite=Lax blocks it (same-site attackers, AS-3). A valid handle is needed for the last two.
+- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site POST to `create_task` (with `#tags`), `add_task_tag` or `remove_task_tag`. 3) The cookie is attached unless SameSite=Lax blocks it (same-site attackers). A valid handle is needed for the last two.
 - **Impact:** M. **Likelihood:** L.
 
 ### TA001-A8 Calling without a valid session, and `search_tags` as a data source
@@ -143,7 +143,3 @@ Rendering tests:
 - Tag names and the `Create new tag <name>` line are escaped text; a hand-inserted hostile name (`<script>`, `" onmouseover=x x="`, inserted directly in the table for the test) appears in no attribute, `href`, `id` or `inner_html` in the pane, the row, the autocomplete list, the chips and the "+" list.
 - No tag name appears in any URL, redirect, or error text.
 - The autocomplete list shows `Create new tag <name>` only when no tag matches, has `role="listbox"`, and Escape closes it first and the dialog second (browser test, `scripts/browser-test.py`).
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

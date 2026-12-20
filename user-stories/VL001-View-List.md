@@ -29,7 +29,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Impact:** M. **Likelihood:** L.
 
 ### VL001-A3 Time zone input abuse
-- **Actor:** Any client able to set cookies (also script on a same-site subdomain, AS-3).
+- **Actor:** Any client able to set cookies (also script on a same-site subdomain).
 - **Target asset:** Correctness of "today", database stability, completed area window.
 - **Goal:** Inject SQL through the zone, trigger a 500 or slow query, or shift the day so that other tasks than intended are shown (for example yesterday's completed tasks).
 - **Abuse path:** 1) Send the `tz` cookie as `'; DROP TABLE tasks;--`, `Europe/Nowhere`, a 4 KB string, a POSIX zone string (`EST5EDT,M3.2.0,M11.1.0`), an interval such as `+99:00`, repeated or duplicate cookies, or valid but distant zones (`Pacific/Kiritimati`, `Etc/GMT+12`). 2) If the value reaches `AT TIME ZONE` unchecked, it errors (500 on every page load) or is injected; a valid distant zone shifts the day by up to 26 hours.
@@ -91,7 +91,3 @@ Rendering tests (SSR HTML):
 
 Mobile (Home-Screen.md "Mobile"):
 - `/` has the hamburger button (`aria-label="Menu"`, `aria-expanded="false"`, `aria-controls` naming the left pane) and the left pane keeps all its links; the stylesheet hides the pane at a width of at most 700px unless the menu is open and shows the button only at that width; the no-script link to `#left-pane` is present.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

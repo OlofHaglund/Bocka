@@ -7,11 +7,11 @@ As the owner I want to be able to add details to a task by writing a description
 The description rules (plain text, several lines, 2000 characters, characters allowed, storage, how it is shown) are in [task-model.md](../design/task-model.md) ("Description" and "Editing a task"); text rendering, Origin check, handles and auto-save in [conventions.md](../design/conventions.md). Only what is specific to this story is listed here.
 
 - **Server function:** `update_task_description(task: String, description: String)` in `src/tasks/api.rs` (plain `#[server]`, no redirect). It writes `description` only. The description is read through `get_task_detail` (TK004) and is **not** in `list_tasks`.
-- **UI:** a multi-line text area in the detail view (AS-32). It saves when the owner leaves it (auto-save, conventions) and the dialog keeps the text if the save fails.
+- **UI:** a multi-line text area in the detail view. It saves when the owner leaves it (auto-save, conventions) and the dialog keeps the text if the save fails.
 - **Result:** the saved description (normalised) or an error code (`description_long`, `description_chars`, `task_gone`, `origin`, `unauthenticated`, `server`).
 - **Empty description:** clears it (stored `NULL`), not an error.
 - **Not limited by a rate limit**.
-- **Markdown** (owner decision: written in Markdown, rendered when not being edited): rendering rules, link and image rules, and the edit switch are in [task-model.md](../design/task-model.md) ("Markdown (TK005)"; AS-66). The server functions and the stored text are unchanged.
+- **Markdown** (owner decision: written in Markdown, rendered when not being edited): rendering rules, link and image rules, and the edit switch are in [task-model.md](../design/task-model.md) ("Markdown (TK005)"). The server functions and the stored text are unchanged.
 
 ## Abuse Cases
 
@@ -28,7 +28,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Malicious website.
 - **Target asset:** The owner's descriptions.
 - **Goal:** Overwrite or blank descriptions, or plant text.
-- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site POST to `update_task_description`. 3) The cookie is attached unless SameSite=Lax blocks it (not against same-site attackers, AS-3). A valid handle is also needed.
+- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site POST to `update_task_description`. 3) The cookie is attached unless SameSite=Lax blocks it (not against same-site attackers). A valid handle is also needed.
 - **Impact:** M. **Likelihood:** L.
 
 ### TK005-A3 Calling without a valid session
@@ -119,7 +119,3 @@ Markdown rendering tests (unit tests of the renderer, A8, A9):
 
 Dialog tests:
 - With a description the dialog shows the rendered block and an Edit button; Edit shows the text area with the source; leaving it saves and shows the rendered saved value; a failed save stays in edit mode.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

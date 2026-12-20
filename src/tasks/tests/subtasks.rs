@@ -1,4 +1,4 @@
-//! Database tests for subtasks (TK009, `design/subtasks.md`, AS-69), against
+//! Database tests for subtasks (TK009, `design/subtasks.md`), against
 //! `subtask_store::create`, `service::set_completed_with`, `list::list`,
 //! `edit::get_detail` and `edit::update_dates`, `delete` and undo, and the
 //! migration's constraint and triggers. HTTP checks (Origin, session, status
@@ -558,7 +558,7 @@ async fn parent_with_only_completed_subtasks_is_checked_directly(pool: PgPool) {
 
 /// TK009: unchecking a parent restores only the parent; unchecking a subtask of a
 /// completed parent leaves the parent completed; checking that parent again
-/// needs the confirmation (AS-69).
+/// needs the confirmation.
 #[sqlx::test]
 async fn unchecking_changes_only_that_task(pool: PgPool) {
     let (pid, p) = add(&pool, "P", None, None).await;
@@ -665,7 +665,7 @@ async fn ended_rule_completes_the_subtasks(pool: PgPool) {
     assert_eq!(completed(&pool, a).await, t);
 }
 
-/// AS-69: reopening a recurring parent's subtasks respects the 500 active
+/// TK009: reopening a recurring parent's subtasks respects the 500 active
 /// tasks: `task_limit`, nothing written.
 #[sqlx::test]
 async fn reopening_subtasks_respects_the_active_limit(pool: PgPool) {
@@ -774,7 +774,7 @@ async fn undo_of_a_parent_counts_its_subtasks(pool: PgPool) {
     assert_eq!(active_count(&pool).await, 500);
 }
 
-/// TK009, AS-69: a subtask deleted alone deletes only it; undo links it to its
+/// TK009: a subtask deleted alone deletes only it; undo links it to its
 /// parent again; when the parent is gone meanwhile, or full, it comes back
 /// independent.
 #[sqlx::test]

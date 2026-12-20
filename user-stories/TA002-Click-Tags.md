@@ -11,8 +11,8 @@ The tag view, its URL, the pane list and the tags in rows are in [views.md](../d
 
 - **No new server function.** The tag view is `list_tasks(view)` with `view = "tag:<uuid>"` (TK002, `View::Tag`). `list_tasks` returns, in addition, the pane data (views, all tags).
 - **Links:** every tag in the pane and in a task row is a normal link `<a href="/?view=tag:<uuid>">#name</a>` built from the tag handle. The link in a task row does not open the detail view (it is not inside the title button).
-- **Unknown or malformed handle:** the page shows Today, with no error and no difference between the cases (AS-35).
-- **Tag with no active task:** its view works (empty list, and tasks completed today) and the tag is in the pane like every other tag (AS-29). A tag with no task and no custom view does not exist (orphan cleanup, tags.md).
+- **Unknown or malformed handle:** the page shows Today, with no error and no difference between the cases.
+- **Tag with no active task:** its view works (empty list, and tasks completed today) and the tag is in the pane like every other tag. A tag with no task and no custom view does not exist (orphan cleanup, tags.md).
 - **Forms in a tag view** (create, check) redirect to `/?view=tag:<canonical uuid>`; the create form is prefilled with the tag (views.md).
 
 ## Abuse Cases
@@ -102,7 +102,3 @@ Rendering tests (SSR HTML):
 - The pane's Tags list has one link per tag (with or without active tasks), `href="/?view=tag:<uuid>"`, text `#name`, `aria-current="page"` on the current one; tag links in rows have the same form; the tag link in a row is not inside the title button.
 - A hostile tag name (inserted in the table for the test) is escaped text, in no attribute; hostile `view` values are not in the response.
 - No tag name appears in any URL.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

@@ -398,7 +398,7 @@ async fn custom_views_include_sub_tags(pool: PgPool) {
 
 /// TA003, TA003-A3: an event with tag `a` includes tasks of `a/b` (and their
 /// completed-today rows), never `ab`; "Save as template" keeps a member's sub
-/// tag in its task line (AS-67).
+/// tag in its task line.
 #[sqlx::test]
 async fn events_include_sub_tags(pool: PgPool) {
     tagged(&pool, "on a", &["a"]).await;

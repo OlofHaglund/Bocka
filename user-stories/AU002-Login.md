@@ -73,7 +73,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - Login with a foreign, `null` or missing `Origin` is refused and creates no session.
 - A password of 129+ characters is refused without hashing.
 - Logs for a failed login contain no password or hash; `' OR '1'='1` does not log in.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

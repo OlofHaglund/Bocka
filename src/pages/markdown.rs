@@ -1,4 +1,4 @@
-//! Markdown descriptions (TK005, `design/task-model.md` "Markdown (TK005)", AS-66).
+//! Markdown descriptions (TK005, `design/task-model.md` "Markdown (TK005)").
 //!
 //! Two steps, so the safety rules are tested without a browser:
 //!
