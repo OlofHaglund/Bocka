@@ -346,8 +346,12 @@ pub fn EventDialog(state: EventDialogState, #[prop(into)] today: Signal<String>)
                     <div class="template-lines">
                         <p class="muted">"These tasks will be created:"</p>
                         <ul>
-                            {t.tasks.into_iter().map(|line| view! {
-                                <li>{line.text}" "<span class="muted">{days_text(&line.phase, line.days_before)}</span></li>
+                            {t.tasks.into_iter().map(|line| if line.subtask {
+                                view! { <li class="template-subline">{line.text}</li> }.into_any()
+                            } else {
+                                view! {
+                                    <li>{line.text}" "<span class="muted">{days_text(&line.phase, line.days_before)}</span></li>
+                                }.into_any()
                             }).collect_view()}
                         </ul>
                     </div>

@@ -49,7 +49,8 @@ pub async fn create_event(
 /// moves to its first occurrence after the end ([`event_pause::settle`]). Last, one
 /// task per line of the template is created with the event's tags (the ones sent
 /// with the form), a due date from the line's phase and days and the line's phase
-/// in the event ([`template_store::create_line_task`]); a task or tag limit fails the whole
+/// in the event ([`template_store::create_line_task`]), a subtask line as a subtask
+/// of the task before it (TK015); a task or tag limit fails the whole
 /// create. Returns the new event. `now` is the clock for the rate window and
 /// `created_at` (`None`: the database clock). Handles are never logged.
 pub async fn create_event_from(
@@ -106,9 +107,17 @@ pub async fn create_event_from(
     .await?;
     let moved = event_pause::settle(&mut tx, &inside, Some((new.start, new.end)), now).await?;
     let event_tags = new.tags.join(" ");
+    // A subtask line belongs to the task line before it (TK015).
+    let mut parent = None;
     for line in &lines {
         let event = (event_id, new.start, new.end);
-        template_store::create_line_task(&mut tx, line, event, &event_tags, now).await?;
+        let id = template_store::create_line_task(&mut tx, line, event, &event_tags, now).await?;
+        match parent {
+            Some(parent) if line.subtask => {
+                template_store::link_subtask(&mut tx, id, parent).await?
+            }
+            _ => parent = Some(id),
+        }
     }
     tx.commit().await?;
     leptos::logging::log!(

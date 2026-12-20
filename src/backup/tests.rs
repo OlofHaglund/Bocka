@@ -19,6 +19,7 @@ mod restore;
 mod settings;
 mod sub_tags;
 mod subtasks;
+mod template_subtasks;
 mod templates;
 mod timers;
 

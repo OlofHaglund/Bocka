@@ -26,7 +26,7 @@ use super::{
     template_api::{EventTemplate, TaskChoice, TaskTemplate, TemplateList, TemplateTask},
     templates::{
         EventTemplateForm, MAX_EVENT_TEMPLATES, MAX_NEW_TEMPLATES_PER_WINDOW, MAX_TASK_TEMPLATES,
-        MAX_TEMPLATE_TASKS, NewEventTemplate, NewTaskTemplate, OFFSET_MAX,
+        MAX_TEMPLATE_TASKS, NewEventTemplate, NewTaskTemplate, OFFSET_MAX, SUBTASK_LINE,
         TEMPLATE_RATE_WINDOW_SECS, TaskTemplateForm, TemplateError, TemplateLine,
         validate_event_template, validate_task_template,
     },
@@ -196,6 +196,7 @@ async fn read_task_templates(
     .bind(only)
     .fetch_all(&mut *conn)
     .await?;
+    let mut subtasks = template_subtasks(conn, only).await?;
     Ok(rows
         .into_iter()
         .map(
@@ -223,12 +224,34 @@ async fn read_task_templates(
                     start_offset: start,
                     recurrence: rule.map(Rule::to_spec),
                     remind_at: remind,
+                    subtasks: subtasks.remove(&id).unwrap_or_default(),
                     summary: summary(due, rule),
                 };
                 (id, template, rule)
             },
         )
         .collect())
+}
+
+/// The subtask texts of the task templates in order, by internal id (TK015); with
+/// `only`, just that template's.
+async fn template_subtasks(
+    conn: &mut PgConnection,
+    only: Option<i64>,
+) -> Result<HashMap<i64, Vec<String>>, TaskError> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT template_id, text FROM task_template_subtasks
+          WHERE $1::bigint IS NULL OR template_id = $1
+          ORDER BY template_id, position",
+    )
+    .bind(only)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut map: HashMap<i64, Vec<String>> = HashMap::new();
+    for (owner, text) in rows {
+        map.entry(owner).or_default().push(text);
+    }
+    Ok(map)
 }
 
 /// The event templates with their tags, active pauses and task lines, by name
@@ -266,8 +289,8 @@ async fn read_event_templates(
     .bind(only)
     .fetch_all(&mut *conn)
     .await?;
-    let line_rows: Vec<(i64, String, Option<i32>, String)> = sqlx::query_as(
-        "SELECT template_id, text, days_before, phase FROM event_template_tasks
+    let line_rows: Vec<(i64, String, Option<i32>, String, bool)> = sqlx::query_as(
+        "SELECT template_id, text, days_before, phase, subtask FROM event_template_tasks
           WHERE $1::bigint IS NULL OR template_id = $1
           ORDER BY template_id, position",
     )
@@ -283,11 +306,12 @@ async fn read_event_templates(
         pauses.entry(owner).or_default().push(id);
     }
     let mut lines: HashMap<i64, Vec<TemplateTask>> = HashMap::new();
-    for (owner, text, days_before, phase) in line_rows {
+    for (owner, text, days_before, phase, subtask) in line_rows {
         lines.entry(owner).or_default().push(TemplateTask {
             text,
             days_before,
             phase,
+            subtask,
         });
     }
     Ok(rows
@@ -378,17 +402,39 @@ async fn store_task_template(
             .bind(&remind)
             .execute(&mut *conn)
             .await?;
-            sqlx::query("DELETE FROM task_template_recurrence WHERE template_id = $1")
-                .bind(id)
-                .execute(&mut *conn)
-                .await?;
+            for sql in [
+                "DELETE FROM task_template_recurrence WHERE template_id = $1",
+                "DELETE FROM task_template_subtasks WHERE template_id = $1",
+            ] {
+                sqlx::query(sql).bind(id).execute(&mut *conn).await?;
+            }
             id
         }
     };
     if let Some(rule) = new.rule {
         insert_template_rule(conn, id, rule).await?;
     }
+    insert_template_subtasks(conn, id, &new.subtasks).await?;
     Ok(id)
+}
+
+/// Inserts the subtask texts of a task template in order (TK015).
+pub(crate) async fn insert_template_subtasks(
+    conn: &mut PgConnection,
+    template_id: i64,
+    texts: &[String],
+) -> Result<(), TaskError> {
+    let positions: Vec<i32> = (0..texts.len() as i32).collect();
+    sqlx::query(
+        "INSERT INTO task_template_subtasks (template_id, position, text)
+         SELECT $1, p, t FROM unnest($2::int[], $3::text[]) AS l(p, t)",
+    )
+    .bind(template_id)
+    .bind(&positions)
+    .bind(texts)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 /// Inserts the rule row of a task template.
@@ -567,16 +613,20 @@ pub(crate) async fn insert_event_template_links(
     let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
     let days: Vec<Option<i32>> = lines.iter().map(|l| l.days_before).collect();
     let phases: Vec<&str> = lines.iter().map(|l| l.phase.as_str()).collect();
+    let subtasks: Vec<bool> = lines.iter().map(|l| l.subtask).collect();
     sqlx::query(
-        "INSERT INTO event_template_tasks (template_id, position, text, days_before, phase)
-         SELECT $1, p, t, d, f
-           FROM unnest($2::int[], $3::text[], $4::int[], $5::text[]) AS l(p, t, d, f)",
+        "INSERT INTO event_template_tasks (template_id, position, text, days_before, phase,
+                                           subtask)
+         SELECT $1, p, t, d, f, s
+           FROM unnest($2::int[], $3::text[], $4::int[], $5::text[], $6::bool[])
+                AS l(p, t, d, f, s)",
     )
     .bind(id)
     .bind(&positions)
     .bind(&texts)
     .bind(&days)
     .bind(&phases)
+    .bind(&subtasks)
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -660,9 +710,10 @@ pub async fn delete_template(pool: &PgPool, handle: &str) -> Result<(), TaskErro
     Ok(())
 }
 
-/// One stored task template as read for its use: text, description, due and
+/// One stored task template as read for its use: internal id, text, description, due and
 /// start offset, reminder, and the rule columns.
 type UseRow = (
+    i64,
     String,
     Option<String>,
     Option<i32>,
@@ -706,7 +757,7 @@ pub async fn create_task_from_template(
     let mut tx = pool.begin().await?;
     lock_instance(&mut tx).await?;
     let row: Option<UseRow> = sqlx::query_as(
-        "SELECT t.text, t.description, t.due_offset, t.start_offset,
+        "SELECT t.id, t.text, t.description, t.due_offset, t.start_offset,
                 to_char(t.remind_at, 'HH24:MI'), r.kind, r.n, r.unit, r.weekday, r.month, r.day
            FROM task_templates t LEFT JOIN task_template_recurrence r ON r.template_id = t.id
           WHERE t.public_id = $1::uuid",
@@ -714,7 +765,8 @@ pub async fn create_task_from_template(
     .bind(&handle)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((text, description, due, start, remind, kind, n, unit, weekday, month, day)) = row
+    let Some((template, text, description, due, start, remind, kind, n, unit, weekday, month, day)) =
+        row
     else {
         return Err(gone());
     };
@@ -732,9 +784,34 @@ pub async fn create_task_from_template(
     let mut valid = validate_new(&new)?;
     valid.description = validate_description(description.as_deref().unwrap_or_default())?;
     let id = insert_valid(&mut tx, &valid, true, now).await?;
+    let subtasks = template_subtasks(&mut tx, Some(template)).await?;
+    for text in subtasks.get(&template).into_iter().flatten() {
+        let valid = validate_new(&NewTask {
+            title: text,
+            ..NewTask::default()
+        })?;
+        // The use counts once towards the per-minute rate, with the task itself.
+        let subtask = insert_valid(&mut tx, &valid, false, now).await?;
+        link_subtask(&mut tx, subtask, id).await?;
+    }
     tx.commit().await?;
     leptos::logging::log!("task created from template");
     Ok(id)
+}
+
+/// Makes the new task `id` a subtask of `parent` (TK015). The callers create at most
+/// [`super::subtasks::MAX_SUBTASKS`] under one new task.
+pub(super) async fn link_subtask(
+    conn: &mut PgConnection,
+    id: i64,
+    parent: i64,
+) -> Result<(), TaskError> {
+    sqlx::query("UPDATE tasks SET parent_id = $2 WHERE id = $1")
+        .bind(id)
+        .bind(parent)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 /// The text of "Save as template": `title` followed by ` #name` for each tag name.
@@ -760,21 +837,26 @@ fn composed_text<'a>(
 /// shortened: one over the line limit is refused when the template is saved, and
 /// the owner shortens it there. Read-only.
 pub async fn task_choices(pool: &PgPool) -> Result<Vec<TaskChoice>, TaskError> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT t.public_id::text,
-                t.title || COALESCE(
-                    (SELECT string_agg(' #' || g.name, '' ORDER BY g.name_key, g.id)
-                       FROM task_tags tt JOIN tags g ON g.id = tt.tag_id
-                      WHERE tt.task_id = t.id), '')
-           FROM tasks t
-          WHERE t.completed_at IS NULL
-          ORDER BY t.created_at DESC, t.id DESC",
+    let rows: Vec<(String, String, Vec<String>)> = sqlx::query_as(
+        "WITH texts AS (
+            SELECT t.id, t.parent_id, t.completed_at, t.created_at, t.public_id,
+                   t.title || COALESCE(
+                       (SELECT string_agg(' #' || g.name, '' ORDER BY g.name_key, g.id)
+                          FROM task_tags tt JOIN tags g ON g.id = tt.tag_id
+                         WHERE tt.task_id = t.id), '') AS text
+              FROM tasks t)
+         SELECT p.public_id::text, p.text,
+                COALESCE(ARRAY(SELECT s.text FROM texts s WHERE s.parent_id = p.id
+                                ORDER BY s.created_at, s.id), '{}')
+           FROM texts p
+          WHERE p.completed_at IS NULL
+          ORDER BY p.created_at DESC, p.id DESC",
     )
     .fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, text)| TaskChoice { id, text })
+        .map(|(id, text, subtasks)| TaskChoice { id, text, subtasks })
         .collect())
 }
 
@@ -831,7 +913,9 @@ pub async fn save_task_as_template(
     let number = |n: Option<i64>| n.map(|n| n.to_string()).unwrap_or_default();
     let (due_text, start_text) = (number(due_offset), number(start_offset));
     let recur = RecurText::of_rule(rule);
+    let subtasks = subtask_texts(&mut tx, task_id).await?.join("\n");
     let form = TaskTemplateForm {
+        subtasks: &subtasks,
         text: &text,
         description: description.as_deref().unwrap_or_default(),
         due_offset: &due_text,
@@ -849,11 +933,42 @@ pub async fn save_task_as_template(
     Ok(saved)
 }
 
+/// The texts of all subtasks of the task `parent`, checked ones too, in their order:
+/// the title with ` #tag` per tag (`template_text_long` over 200 characters), leaving
+/// out the tags in `skip` (TK015).
+async fn subtask_texts_without(
+    conn: &mut PgConnection,
+    parent: i64,
+    skip: &[i64],
+) -> Result<Vec<String>, TaskError> {
+    let rows: Vec<(String, Vec<String>)> = sqlx::query_as(
+        "SELECT t.title,
+                COALESCE(ARRAY(SELECT g.name FROM task_tags tt JOIN tags g ON g.id = tt.tag_id
+                                WHERE tt.task_id = t.id AND NOT g.id = ANY($2::bigint[])
+                                ORDER BY g.name_key, g.id), '{}')
+           FROM tasks t WHERE t.parent_id = $1 ORDER BY t.created_at, t.id",
+    )
+    .bind(parent)
+    .bind(skip)
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter()
+        .map(|(title, tags)| composed_text(title, tags.iter().map(String::as_str)))
+        .collect()
+}
+
+/// The texts of all subtasks of the task `parent` with all their tags (TK015).
+async fn subtask_texts(conn: &mut PgConnection, parent: i64) -> Result<Vec<String>, TaskError> {
+    subtask_texts_without(conn, parent, &[]).await
+}
+
 /// Saves the event named by `event` as a new event template (EV002, "Save as
 /// template"), in one locked transaction: the event (`view_gone` when malformed,
 /// unknown or not an event), its name, its length, its tags, the paused tasks that
 /// are still active recurring tasks, and one line per active task that is part of
-/// the event, newest first (more than 50 is `template_tasks`): the title with
+/// the event, newest first, each followed by all its subtasks as subtask lines (TK015;
+/// a subtask that is part of the event is saved there only; more than 50 lines in all
+/// is `template_tasks`): the title with
 /// ` #tag` for each of its tags that is not an event tag (`template_text_long`),
 /// the task's phase in the event and the days for that phase ([`line_days`]: none
 /// for no due date or a due date that does not fit the phase; more than 365 is
@@ -902,8 +1017,8 @@ pub async fn save_event_as_template(
     .bind(event_id)
     .fetch_all(&mut *tx)
     .await?;
-    let tasks: Vec<(i64, String, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT t.id, t.title, to_char(t.due_date, 'YYYY-MM-DD'), p.phase
+    let tasks: Vec<EventTaskRow> = sqlx::query_as(
+        "SELECT t.id, t.title, to_char(t.due_date, 'YYYY-MM-DD'), p.phase, t.parent_id
            FROM tasks t CROSS JOIN events e
            LEFT JOIN event_task_phases p ON p.event_id = e.id AND p.task_id = t.id
           WHERE e.id = $1 AND t.completed_at IS NULL
@@ -911,17 +1026,16 @@ pub async fn save_event_as_template(
                                 task_tags tt JOIN tags g ON g.id = tt.tag_id
                          WHERE et.event_id = e.id AND tt.task_id = t.id
                            AND (g.id = k.id OR starts_with(g.name_key, k.name_key || '/')))
-          ORDER BY t.created_at DESC, t.id DESC
-          LIMIT $2",
+          ORDER BY t.created_at DESC, t.id DESC",
     )
     .bind(event_id)
-    .bind(MAX_TEMPLATE_TASKS as i64 + 1)
     .fetch_all(&mut *tx)
     .await?;
-    if tasks.len() > MAX_TEMPLATE_TASKS {
-        leptos::logging::warn!("template rejected: code=template_tasks");
-        return Err(TemplateError::Tasks.into());
-    }
+    let event_tag_ids: Vec<i64> =
+        sqlx::query_scalar("SELECT tag_id FROM event_tags WHERE event_id = $1")
+            .bind(event_id)
+            .fetch_all(&mut *tx)
+            .await?;
     let task_ids: Vec<i64> = tasks.iter().map(|(id, ..)| *id).collect();
     let other_tags: Vec<(i64, String)> = sqlx::query_as(
         "SELECT tt.task_id, g.name
@@ -936,7 +1050,11 @@ pub async fn save_event_as_template(
     .fetch_all(&mut *tx)
     .await?;
     let mut lines = Vec::with_capacity(tasks.len());
-    for (task_id, title, due, phase) in tasks {
+    for (task_id, title, due, phase, parent) in tasks {
+        // A subtask whose parent is part of the event comes under its parent.
+        if parent.is_some_and(|parent| task_ids.contains(&parent)) {
+            continue;
+        }
         let names = other_tags
             .iter()
             .filter(|(owner, _)| *owner == task_id)
@@ -950,6 +1068,15 @@ pub async fn save_event_as_template(
             .map(|days| days.to_string())
             .unwrap_or_default();
         lines.push(format!("{}\t{days}\t{text}", phase.as_str()));
+        if parent.is_none() {
+            for text in subtask_texts_without(&mut tx, task_id, &event_tag_ids).await? {
+                lines.push(format!("{SUBTASK_LINE}\t\t{text}"));
+            }
+        }
+    }
+    if lines.len() > MAX_TEMPLATE_TASKS {
+        leptos::logging::warn!("template rejected: code=template_tasks");
+        return Err(TemplateError::Tasks.into());
     }
     let (length_text, tag_text, pause_text, line_text) = (
         length.to_string(),
@@ -973,6 +1100,10 @@ pub async fn save_event_as_template(
     leptos::logging::log!("event saved as template: tasks={}", new.tasks.len());
     Ok(saved)
 }
+
+/// One task of an event for "Save as template": internal id, title, due date (text),
+/// phase in the event and parent.
+type EventTaskRow = (i64, String, Option<String>, Option<String>, Option<i64>);
 
 /// A stored date text as a date.
 fn date_of(text: &str) -> Option<CalDate> {
@@ -1006,8 +1137,8 @@ pub(super) async fn event_template_lines(
     handle: &str,
 ) -> Result<Vec<TemplateLine>, TaskError> {
     let id = find(conn, Kind::Event, handle).await?;
-    let rows: Vec<(String, Option<i32>, String)> = sqlx::query_as(
-        "SELECT text, days_before, phase FROM event_template_tasks
+    let rows: Vec<(String, Option<i32>, String, bool)> = sqlx::query_as(
+        "SELECT text, days_before, phase, subtask FROM event_template_tasks
           WHERE template_id = $1 ORDER BY position",
     )
     .bind(id)
@@ -1015,10 +1146,11 @@ pub(super) async fn event_template_lines(
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(text, days_before, phase)| TemplateLine {
+        .map(|(text, days_before, phase, subtask)| TemplateLine {
             text,
             days_before,
             phase: Phase::parse(&phase).unwrap_or_default(),
+            subtask,
         })
         .collect())
 }

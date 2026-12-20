@@ -17,6 +17,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{api::TagView, recurrence::RecurSpec};
 
+/// The phase word of a subtask line of an event template in `save_event_template`
+/// (TK015).
+pub const SUBTASK_LINE: &str = "sub";
+
 /// A task template as sent to the browser. Database ids are not included.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TaskTemplate {
@@ -34,6 +38,9 @@ pub struct TaskTemplate {
     pub recurrence: Option<RecurSpec>,
     /// The reminder time `HH:MM`.
     pub remind_at: Option<String>,
+    /// The subtask texts with their `#tag` words, in order (TK015); render as text
+    /// only.
+    pub subtasks: Vec<String>,
     /// A short summary built from the offsets and the rule only ("due in 3 days ·
     /// Every Monday"); no user text.
     pub summary: String,
@@ -50,6 +57,8 @@ pub struct TemplateTask {
     /// The phase of the created task in the event: `before`, `start_day`,
     /// `during` or `after` (EV001 phases).
     pub phase: String,
+    /// A subtask of the nearest task line before it (TK015).
+    pub subtask: bool,
 }
 
 /// An event template as sent to the browser.
@@ -88,6 +97,8 @@ pub struct TaskChoice {
     pub id: String,
     /// The title with ` #tag` for each of the task's tags; render as text only.
     pub text: String,
+    /// The texts of its subtasks, checked ones too, in the same form (TK015).
+    pub subtasks: Vec<String>,
 }
 
 /// Returns the active tasks (subtasks included), newest first, that can be copied
@@ -145,7 +156,8 @@ pub async fn create_task_from_template(
 /// `text` is the title as typed with `#tag` words, `description` the description,
 /// `due_offset` and `start_offset` the days after the day of use (empty: none),
 /// `recur` and the `recur_*` fields the repeat rule and `remind_at` the reminder
-/// time, as in `create_task`. Returns the saved template. Runs the `Origin` guard
+/// time, as in `create_task`, and `subtasks` the subtask texts, one per line (TK015).
+/// Returns the saved template. Runs the `Origin` guard
 /// first.
 #[server]
 pub async fn save_task_template(
@@ -161,6 +173,7 @@ pub async fn save_task_template(
     recur_month: Option<String>,
     recur_day: Option<String>,
     remind_at: Option<String>,
+    subtasks: Option<String>,
 ) -> Result<TaskTemplate, ServerFnError> {
     use crate::tasks::{http, recurrence::RecurText, template_store, templates::TaskTemplateForm};
     let caller = http::begin_api().await?;
@@ -181,6 +194,7 @@ pub async fn save_task_template(
         start_offset: &start_offset,
         recur: recur.as_fields(),
         remind: remind_at.as_deref().unwrap_or_default(),
+        subtasks: subtasks.as_deref().unwrap_or_default(),
     };
     template_store::save_task_template(&caller.state.pool, &id, &form, None)
         .await
@@ -194,7 +208,8 @@ pub async fn save_task_template(
 /// lines, separated by a line feed; each line is an optional phase word
 /// (`before`, `start_day`, `during`, `after`; missing means `before`) and a tab,
 /// then the line's days for that phase (empty: no due date), a tab, and the text
-/// with `#tag` words (design/templates.md). Returns the saved
+/// with `#tag` words (design/templates.md). The phase `sub` with empty days makes a
+/// subtask of the task line before it (TK015). Returns the saved
 /// template. Runs the `Origin` guard first.
 #[server]
 pub async fn save_event_template(

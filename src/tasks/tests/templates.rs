@@ -40,7 +40,7 @@ use crate::tasks::{
 };
 
 /// The error code of a result, `"ok"` for success.
-fn code<T>(r: &Result<T, TaskError>) -> String {
+pub(super) fn code<T>(r: &Result<T, TaskError>) -> String {
     r.as_ref()
         .map_or_else(|e| e.code().to_owned(), |_| "ok".to_owned())
 }
@@ -114,7 +114,7 @@ pub(super) async fn save_et(
 }
 
 /// Inserts a tag directly, created long ago (outside every rate window).
-async fn old_tag(pool: &PgPool, name: &str) -> (i64, String) {
+pub(super) async fn old_tag(pool: &PgPool, name: &str) -> (i64, String) {
     sqlx::query_as(
         "INSERT INTO tags (name, name_key, created_at) VALUES ($1, lower($1), '2020-01-01')
          RETURNING id, public_id::text",
@@ -214,7 +214,7 @@ type TemplateDump = (
 
 /// Everything templates, tasks, tags and events store: a dump to prove that a
 /// call wrote nothing.
-async fn world(pool: &PgPool) -> String {
+pub(super) async fn world(pool: &PgPool) -> String {
     let templates: Vec<TemplateDump> = sqlx::query_as(
         "SELECT text, description, due_offset, start_offset, remind_at::text,
                 extract(epoch FROM updated_at)::float8 FROM task_templates ORDER BY id",
@@ -279,7 +279,7 @@ async fn task_row(
 }
 
 /// The handle of the task with internal id `id`.
-async fn handle_of(pool: &PgPool, id: i64) -> String {
+pub(super) async fn handle_of(pool: &PgPool, id: i64) -> String {
     sqlx::query_scalar("SELECT public_id::text FROM tasks WHERE id = $1")
         .bind(id)
         .fetch_one(pool)
@@ -295,7 +295,7 @@ fn titles(tasks: &[TaskView]) -> Vec<&str> {
 }
 
 /// An event form.
-fn ev<'a>(
+pub(super) fn ev<'a>(
     name: &'a str,
     start: &'a str,
     end: &'a str,
@@ -346,16 +346,19 @@ fn task_lines_are_parsed_as_documented() {
                 text: "Pack #travel".into(),
                 days_before: Some(3),
                 phase: Phase::Before,
+                subtask: false,
             },
             TemplateLine {
                 text: "Buy tickets".into(),
                 days_before: None,
                 phase: Phase::Before,
+                subtask: false,
             },
             TemplateLine {
                 text: "No tab here".into(),
                 days_before: None,
                 phase: Phase::Before,
+                subtask: false,
             },
         ]
     );
@@ -397,6 +400,7 @@ fn task_template_validation_order() {
         start_offset: "0",
         recur: WEEKLY_MON,
         remind: "23:55",
+        subtasks: "",
         ..Default::default()
     })
     .unwrap();
@@ -428,6 +432,7 @@ async fn task_template_round_trips_through_the_list(pool: PgPool) {
             ..Default::default()
         },
         remind: "07:00",
+        subtasks: "",
     };
     let saved = save_tt(&pool, form).await.unwrap();
     assert_eq!(saved.text, "Water the flowers #home #Garden");
@@ -549,6 +554,7 @@ async fn task_template_rules_give_their_codes_and_write_nothing(pool: PgPool) {
         (
             TaskTemplateForm {
                 remind: "07:00",
+                subtasks: "",
                 ..tt("t", "", "")
             },
             "remind_needs_due",
@@ -556,6 +562,7 @@ async fn task_template_rules_give_their_codes_and_write_nothing(pool: PgPool) {
         (
             TaskTemplateForm {
                 remind: "07:03",
+                subtasks: "",
                 ..tt("t", "1", "")
             },
             "remind_invalid",
@@ -563,6 +570,7 @@ async fn task_template_rules_give_their_codes_and_write_nothing(pool: PgPool) {
         (
             TaskTemplateForm {
                 remind: "24:00",
+                subtasks: "",
                 ..tt("t", "1", "")
             },
             "remind_invalid",
@@ -570,6 +578,7 @@ async fn task_template_rules_give_their_codes_and_write_nothing(pool: PgPool) {
         (
             TaskTemplateForm {
                 remind: "7am",
+                subtasks: "",
                 ..tt("t", "1", "")
             },
             "remind_invalid",
@@ -682,6 +691,7 @@ async fn using_a_task_template_creates_the_task(pool: PgPool) {
             start_offset: "1",
             recur: WEEKLY_MON,
             remind: "07:00",
+            subtasks: "",
         },
     )
     .await
@@ -1104,6 +1114,7 @@ async fn edit_replaces_all_fields_and_delete_removes_the_rule(pool: PgPool) {
             start_offset: "2",
             recur: WEEKLY_MON,
             remind: "09:00",
+            subtasks: "",
         },
     )
     .await

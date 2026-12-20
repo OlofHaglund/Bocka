@@ -22,7 +22,7 @@ const CHECK_NOW: i64 = 1_900_000_000;
 
 /// The rich fixture plus two task templates (one with every field, one plain) and
 /// one event template with two tags, a pause and two lines.
-fn with_templates() -> Value {
+pub(super) fn with_templates() -> Value {
     let mut f = rich();
     set(
         &mut f,
@@ -61,7 +61,7 @@ fn with_templates() -> Value {
 }
 
 /// Posts `file` and asserts the error `want`, and that nothing changed.
-async fn refused(
+pub(super) async fn refused(
     router: &axum::Router,
     token: &str,
     before: &Value,
@@ -79,7 +79,7 @@ async fn refused(
 }
 
 /// The checker's error (code, position) for a file, or `None` when it passes.
-fn check_error(file: &Value) -> Option<(String, String)> {
+pub(super) fn check_error(file: &Value) -> Option<(String, String)> {
     let parsed = match format::parse(&bytes(file)) {
         Ok(parsed) => parsed,
         Err(e) => return Some((e.code.to_owned(), e.at)),
@@ -207,6 +207,7 @@ async fn app_made_templates_survive_export_and_restore(pool: PgPool) {
                 start_offset: "0",
                 recur,
                 remind: "18:30",
+                subtasks: "",
             },
             Some(1_700_000_000 + 61 * i as i64),
         )

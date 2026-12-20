@@ -696,6 +696,12 @@ button.danger:hover { color: var(--error-bg); background: var(--error); }
 .template-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
 .template-line input[type="text"] { flex: 1 1 12rem; }
 .template-line button { margin: 0; }
+/* A subtask line of a template sits under its task (TK015). */
+.template-subline { margin-left: 1.5rem; }
+.template-line .add-subtask { flex: 0 0 auto; order: 1; margin-left: auto; }
+.template-line .add-subtask ~ button, .event-lines .template-line > button:not(.add-subtask) { order: 2; }
+.template-line input.repeat-number { flex: 0 0 5rem; width: 5rem; }
+.event-lines > li:not(.template-subline):not(:first-child) { padding-top: 0.5rem; border-top: 1px solid var(--border); }
 .template-line-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .template-line-actions button { flex: 1 1 8rem; margin: 0; }
 .task-choices { display: flex; flex-direction: column; gap: 0.25rem; max-height: 50vh; margin: 0.5rem 0 0; overflow-y: auto; }

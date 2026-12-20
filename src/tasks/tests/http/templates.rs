@@ -293,7 +293,7 @@ async fn list_task_choices_needs_a_session_and_only_reads(pool: PgPool) {
     // Equality also rules out any further key.
     assert_eq!(
         body,
-        serde_json::json!([{ "id": task, "text": format!("{hostile} #HIDDENTAG") }])
+        serde_json::json!([{ "id": task, "text": format!("{hostile} #HIDDENTAG"), "subtasks": [] }])
     );
     assert_eq!(tpl_world(&pool).await, before);
 }

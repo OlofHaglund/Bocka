@@ -133,27 +133,33 @@ template may leave the length empty. Chosen by the team:
 - Success shows "Saved as template." with a link to `/templates`.
 - Server function `save_event_as_template(event)` (dialog function).
 
-## Subtasks in templates (planned, TK015; not built)
+## Subtasks in templates (TK015)
 
-Owner decision: both kinds of template hold subtasks. The rest is the team's
-proposal, to be confirmed when the story is built, together with the EV002
-update about events of unknown length.
+Owner decisions: both kinds of template hold subtasks; "Save as template" includes
+them, the checked ones too, which are open in the new tasks; using a template creates
+them; they are edited on the Templates page. Chosen by the team:
 
-- One level, like [subtasks.md](subtasks.md). A subtask line has a text with
-  `#tag` words (the task template text rules) and, in an event template, its own
-  phase and days. In a task template it has a description and the two day offsets,
-  but no repeat rule and no reminder.
-- "Save as template" copies all subtasks, the completed ones too: next time
-  they need doing again. In an event template this covers the subtasks of each
-  task of the event; a subtask that is itself part of the event is saved once,
-  under its parent.
-- Using a template creates each parent and then its subtasks, in order, in the
-  same transaction.
-- In the edit dialogs every task line gets "Add subtask"; its subtask lines are
-  shown indented under it. "Choose tasks" brings a chosen task's subtasks along.
-- Limits: 50 subtasks in a task template; 50 lines in all in an event template.
-- Storage: a new migration. Backup: optional fields of version 1, missing means
-  no subtasks.
+- One level, like [subtasks.md](subtasks.md). A subtask line is only a text with
+  `#tag` words (the task template text rules), like "Add subtask" in the task's
+  dialog: no description, dates, repeat rule or reminder. "Save as template" keeps
+  the title and tags of each subtask only.
+- Task template: up to 50 subtasks (`template_subtasks`), in order, in the
+  "Subtasks" section of its dialog ("Add subtask", ×). The list shows "· N subtasks".
+- Event template: a subtask line comes after its task line (`sub\t\t<text>` in
+  `save_event_template`; first is `template_subtask`, as is one with days). It gets
+  the event's tags like every line, no due date, and no phase row. 50 lines in all,
+  subtasks counted. Every task line has "Add subtask"; removing it removes its
+  subtasks; a task line left empty drops its subtasks at Save. "Choose tasks" brings
+  a chosen task's subtasks along and counts them against the room.
+- "Save as template" from an event: each task of the event is followed by its
+  subtasks. A subtask that is part of the event is saved only under its parent; one
+  whose parent isn't part of the event is a task line of its own.
+- Use: parent and subtasks are created in order in one transaction, all or nothing,
+  with every task limit. The per-minute `task_rate` is checked once, for the
+  task itself; the tasks created count in the window, so the next use within a minute
+  may be refused.
+- Storage: `task_template_subtasks(template_id, position, text)` and
+  `event_template_tasks.subtask`. Backup: [backup-format.md](backup-format.md).
 
 ## Templates page (`/templates`)
 

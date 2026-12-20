@@ -98,6 +98,8 @@ pub fn task_error_message(code: &str) -> &'static str {
         "template_limit" => {
             "You have reached the limit of 100 task templates or 20 event templates."
         }
+        "template_subtask" => "A subtask must come after a task and has no days of its own.",
+        "template_subtasks" => "A task can have at most 50 subtasks.",
         "template_rate" => "Too many new templates. Wait a minute and try again.",
         "backup_json" => "The file is not a readable backup (it must be a JSON file).",
         "backup_format" => "The file is not a Bocka backup.",

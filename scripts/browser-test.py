@@ -2363,6 +2363,203 @@ def any_length(t):
             t.close_dialog()
 
 
+# The open template dialogs, found by their label (the choice dialog opens on top).
+TASK_TEMPLATE = "document.querySelector('dialog[open][aria-label=\"Task template\"]')"
+EVENT_TEMPLATE = "document.querySelector('dialog[open][aria-label=\"Event template\"]')"
+CHOOSE_TASKS = "document.querySelector('dialog[open][aria-label=\"Choose tasks\"]')"
+
+
+def labelled(root, label):
+    """The element with this aria-label in `root` (a JavaScript expression)."""
+    return f"{root}?.querySelector('[aria-label=\"{label}\"]')"
+
+
+def template_subtasks(t):
+    """Subtasks in task and event templates (TK015)."""
+    b = t.b
+    t.in_new_tag("camping", "Tent")
+    b.go()
+    t.add_task("Pack bag #gear")
+    other = t.app.login(t.password)
+    tag = t.tag_handle("camping")
+    pack = next(x["id"] for x in t.app.call("list_tasks", other, view="all")["active"] if x["title"] == "Pack bag")
+    for title in ("Socks", "Stove"):
+        t.app.call("create_subtask", other, parent=pack, title=title)
+    item = "all('.template-item').find((el) => text(el).startsWith(a))"
+
+    def fields(root):
+        """The text fields of the lines of a dialog: [label, value]."""
+        return f"all('.template-line input[type=text]', {root}).map((el) => [el.getAttribute('aria-label'), el.value])"
+
+    def open_templates():
+        b.command("WebDriver:Navigate", {"url": b.base + "/templates"})
+        b.wait("the code of the page runs", "codeRuns()")
+
+    def new_template(heading):
+        b.click(f"the button for a new {heading}",
+                f"document.getElementById('{heading.replace(' ', '-')}s-heading').parentElement.querySelector(':scope > button')")
+
+    def type_in(root, label, value):
+        b.type(label, labelled(root, label), value)
+
+    with t.step("the task template dialog adds and removes subtasks, and an empty one is left out at Save"):
+        open_templates()
+        new_template("task template")
+        b.type("the text", "document.getElementById('template-text')", "Clean house")
+        b.expect("no subtask yet", f"!seen({TASK_TEMPLATE}.querySelector('.template-line-list'))")
+        for _ in range(3):
+            b.click("Add subtask", f"button('Add subtask', {TASK_TEMPLATE})")
+        for n, value in ((1, "Kitchen"), (2, "Bath"), (3, "Attic")):
+            type_in(TASK_TEMPLATE, f"Subtask {n}", value)
+        b.click("× of subtask 2", labelled(TASK_TEMPLATE, "Remove subtask 2"))
+        b.wait_equal("the subtasks are numbered again", [["Subtask 1", "Kitchen"], ["Subtask 2", "Attic"]],
+                     fields(TASK_TEMPLATE))
+        b.click("Add subtask", f"button('Add subtask', {TASK_TEMPLATE})")
+        b.click("Save", f"button('Save', {TASK_TEMPLATE})")
+        b.wait("the dialog is closed", "!dialog()")
+        b.wait_equal("the list says how many", True, f"text({item}).includes('2 subtasks')", "Clean house")
+        saved = next(x for x in t.app.call("list_templates", other)["tasks"] if x["text"] == "Clean house")
+        if saved["subtasks"] != ["Kitchen", "Attic"]:
+            raise CheckFailed(f"stored subtasks: {saved['subtasks']!r}")
+    with t.step("after a reload Edit shows the subtasks, and a change is saved"):
+        b.reload()
+        b.wait("the code of the page runs", "codeRuns()")
+        b.click("Edit", f"button('Edit', {item})", "Clean house")
+        b.wait_equal("the subtasks", [["Subtask 1", "Kitchen"], ["Subtask 2", "Attic"]],
+                     fields(TASK_TEMPLATE))
+        type_in(TASK_TEMPLATE, "Subtask 2", " #dust")
+        b.click("Save", f"button('Save', {TASK_TEMPLATE})")
+        b.wait("the dialog is closed", "!dialog()")
+        b.reload()
+        b.wait("the code of the page runs", "codeRuns()")
+        b.click("Edit", f"button('Edit', {item})", "Clean house")
+        b.wait_equal("the changed subtask", [["Subtask 1", "Kitchen"], ["Subtask 2", "Attic #dust"]],
+                     fields(TASK_TEMPLATE))
+        b.click("Cancel", f"button('Cancel', {TASK_TEMPLATE})")
+        b.wait("the dialog is closed", "!dialog()")
+    with t.step("Create task makes the task with its subtasks under it, in order"):
+        b.click("Create task", f"button('Create task', {item})", "Clean house")
+        b.wait_path("/[?]view=all&notice=from_template")
+        b.hydrated()
+        b.wait_equal("the subtasks are under the task", ["Clean house", "Clean house"],
+                     "['Kitchen', 'Attic'].map(parentName)")
+        b.expect("in order", "names(activeRows()).indexOf('Kitchen') < names(activeRows()).indexOf('Attic')")
+    with t.step("Add subtask on an event template line puts it under that line, after its subtasks"):
+        open_templates()
+        new_template("event template")
+        t.replace_text("the name", "event-template-name", "Camping trip")
+        t.replace_text("the length", "event-template-length", "3")
+        b.click("the + button", f"{EVENT_TEMPLATE}.querySelector('.tag-add')")
+        b.type("the tag field", "document.getElementById('event-template-tag-input')", "campi")
+        b.wait_equal("the tags to choose", ["#camping"], "options('event-template-tag-list')")
+        b.press(DOWN)
+        b.press(ENTER)
+        b.wait_equal("the chosen tag", 1, f"all('.chip', {EVENT_TEMPLATE}).length")
+        b.click("Add task", f"button('Add task', {EVENT_TEMPLATE})")
+        type_in(EVENT_TEMPLATE, "Task 1", "Book site")
+        b.click("Add task", f"button('Add task', {EVENT_TEMPLATE})")
+        type_in(EVENT_TEMPLATE, "Task 2", "Drive")
+        b.click("Add subtask to task 1", labelled(EVENT_TEMPLATE, "Add subtask to task 1"))
+        type_in(EVENT_TEMPLATE, "Task 1: subtask 1", "Call ranger")
+        b.click("Add subtask to task 1", labelled(EVENT_TEMPLATE, "Add subtask to task 1"))
+        type_in(EVENT_TEMPLATE, "Task 1: subtask 2", "Pay fee")
+        b.wait_equal("the lines", [["Task 1", "Book site"], ["Task 1: subtask 1", "Call ranger"],
+                                   ["Task 1: subtask 2", "Pay fee"], ["Task 2", "Drive"]],
+                     fields(EVENT_TEMPLATE))
+        b.expect("a subtask line has no phase and no days",
+                 f"!{EVENT_TEMPLATE}.querySelector('.template-subline select, .template-subline input[type=number]')")
+    with t.step("removing a task line removes its subtasks"):
+        b.click("Add subtask to task 2", labelled(EVENT_TEMPLATE, "Add subtask to task 2"))
+        type_in(EVENT_TEMPLATE, "Task 2: subtask 1", "Fuel")
+        b.click("× of task 2", labelled(EVENT_TEMPLATE, "Remove task 2"))
+        b.wait_equal("the lines", [["Task 1", "Book site"], ["Task 1: subtask 1", "Call ranger"],
+                                   ["Task 1: subtask 2", "Pay fee"]],
+                     fields(EVENT_TEMPLATE))
+        b.click("× of a subtask", labelled(EVENT_TEMPLATE, "Remove subtask 1 of task 1"))
+        b.wait_equal("the subtask is gone, the next one renumbered",
+                     [["Task 1", "Book site"], ["Task 1: subtask 1", "Pay fee"]],
+                     fields(EVENT_TEMPLATE))
+        b.click("Add subtask to task 1", labelled(EVENT_TEMPLATE, "Add subtask to task 1"))
+        type_in(EVENT_TEMPLATE, "Task 1: subtask 2", "Call ranger")
+    with t.step("Choose tasks brings the subtasks of a chosen task along"):
+        b.click("Add task", f"button('Add task', {EVENT_TEMPLATE})")
+        b.click("Add subtask to task 2", labelled(EVENT_TEMPLATE, "Add subtask to task 2"))
+        type_in(EVENT_TEMPLATE, "Task 2: subtask 1", "Lost with its empty task")
+        b.click("Choose tasks", f"button('Choose tasks', {EVENT_TEMPLATE})")
+        choice = f"all('label', {CHOOSE_TASKS}).find((el) => text(el).startsWith(a))"
+        b.wait_equal("the task shows its subtasks", "Pack bag #gear · 2 subtasks", f"text({choice})", "Pack bag")
+        b.click("the task", f"{choice}.querySelector('input')", "Pack bag")
+        b.click("Add 1", f"button('Add 1', {CHOOSE_TASKS})")
+        b.wait("the choice is closed", f"!{CHOOSE_TASKS}")
+        b.wait_equal("the lines", [["Task 1", "Book site"], ["Task 1: subtask 1", "Pay fee"],
+                                   ["Task 1: subtask 2", "Call ranger"],
+                                   ["Task 2", ""], ["Task 2: subtask 1", "Lost with its empty task"],
+                                   ["Task 3", "Pack bag #gear"], ["Task 3: subtask 1", "Socks"],
+                                   ["Task 3: subtask 2", "Stove"]],
+                     fields(EVENT_TEMPLATE))
+    with t.step("Save leaves out the empty task line with its subtasks, and the list counts the tasks only"):
+        b.click("Save", f"button('Save', {EVENT_TEMPLATE})")
+        b.wait("the dialog is closed", "!dialog()")
+        b.wait_equal("the summary", True, f"text({item}).includes('3 days · 2 tasks')", "Camping trip")
+        saved = next(x for x in t.app.call("list_templates", other)["events"] if x["name"] == "Camping trip")
+        lines = [[x["text"], x["subtask"]] for x in saved["tasks"]]
+        want = [["Book site", False], ["Pay fee", True], ["Call ranger", True],
+                ["Pack bag #gear", False], ["Socks", True], ["Stove", True]]
+        if lines != want:
+            raise CheckFailed(f"stored lines: {lines!r}")
+        b.reload()
+        b.wait("the code of the page runs", "codeRuns()")
+        b.click("Edit", f"button('Edit', {item})", "Camping trip")
+        b.wait_equal("the lines after a reload", [["Task 1", "Book site"], ["Task 1: subtask 1", "Pay fee"],
+                                                  ["Task 1: subtask 2", "Call ranger"], ["Task 2", "Pack bag #gear"],
+                                                  ["Task 2: subtask 1", "Socks"], ["Task 2: subtask 2", "Stove"]],
+                     fields(EVENT_TEMPLATE))
+        b.click("Cancel", f"button('Cancel', {EVENT_TEMPLATE})")
+        b.wait("the dialog is closed", "!dialog()")
+    full = "\n".join(["before\t\tFull"] + ["sub\t\tline"] * 47)
+    t.app.call("save_event_template", other, id="", name="Almost full", length_days="3", tags=tag, pauses="",
+               tasks=full)
+    with t.step("Choose tasks counts the subtasks against the room left"):
+        b.reload()
+        b.wait("the code of the page runs", "codeRuns()")
+        b.click("Edit", f"button('Edit', {item})", "Almost full")
+        b.wait_equal("48 lines", 48, f"all('.template-line', {EVENT_TEMPLATE}).length")
+        b.click("Choose tasks", f"button('Choose tasks', {EVENT_TEMPLATE})")
+        choice = f"all('label', {CHOOSE_TASKS}).find((el) => text(el).startsWith(a))"
+        b.click("the task with two subtasks", f"{choice}.querySelector('input')", "Pack bag")
+        b.wait_equal("no room for three lines", "There is room for 2 more lines. Each subtask takes a line too.", f"text({CHOOSE_TASKS}.querySelector('[role=status]'))")
+        b.expect("Add is off", f"button('Add 1', {CHOOSE_TASKS}).disabled")
+        b.click("the task again", f"{choice}.querySelector('input')", "Pack bag")
+        b.click("a task without subtasks", f"{choice}.querySelector('input')", "Tent")
+        b.wait("Add is on", f"!button('Add 1', {CHOOSE_TASKS}).disabled")
+        b.click("Add 1", f"button('Add 1', {CHOOSE_TASKS})")
+        b.wait_equal("49 lines", 49, f"all('.template-line', {EVENT_TEMPLATE}).length")
+        b.click("Add subtask to task 2", labelled(EVENT_TEMPLATE, "Add subtask to task 2"))
+        b.wait_equal("50 lines", 50, f"all('.template-line', {EVENT_TEMPLATE}).length")
+        b.expect("no room for more", f"button('Add task', {EVENT_TEMPLATE}).disabled"
+                 f" && {labelled(EVENT_TEMPLATE, 'Add subtask to task 1')}.disabled")
+        b.click("Cancel", f"button('Cancel', {EVENT_TEMPLATE})")
+        b.wait("the dialog is closed", "!dialog()")
+    with t.step("the create-event dialog shows the subtask lines indented, and the event gets the subtasks"):
+        b.click("Use", f"button('Use', {item})", "Camping trip")
+        b.wait_equal("the name", "Camping trip", "value('event-name')")
+        # The line's own text (a task line also shows when it is due, in a span).
+        shown = ("all('.template-lines li', dialog()).map((li) => [[...li.childNodes].filter((n) => n.nodeType === 3)"
+                 ".map((n) => n.textContent).join('').trim(), li.classList.contains('template-subline')])")
+        b.wait_equal("the lines", [["Book site", False], ["Pay fee", True], ["Call ranger", True],
+                                   ["Pack bag #gear", False], ["Socks", True], ["Stove", True]], shown)
+        b.expect("a subtask line is indented",
+                 "parseFloat(getComputedStyle(dialog().querySelector('.template-subline')).marginLeft) > "
+                 "parseFloat(getComputedStyle(dialog().querySelector('.template-lines li')).marginLeft)")
+        today = datetime.date.fromisoformat(b.js("new Date().toLocaleDateString('sv')"))
+        t.pick_date("event_start", today)
+        b.click("Create", "button('Create', dialog())")
+        b.wait_path("/[?]view=event:[0-9a-f-]{36}")
+        b.wait_equal("the subtasks are under their tasks", ["Book site", "Book site", "Pack bag", "Pack bag"],
+                     "['Pay fee', 'Call ranger', 'Socks', 'Stove'].map(parentName)")
+        b.expect("in order", "names(activeRows()).indexOf('Pay fee') < names(activeRows()).indexOf('Call ranger')")
+
+
 def old_events(t):
     """The hidden old events in the settings, and removing them (EV004, EV005)."""
     b = t.b
@@ -2975,7 +3172,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, old_events, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
+SCENARIOS = [create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------

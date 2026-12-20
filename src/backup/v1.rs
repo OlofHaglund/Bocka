@@ -255,6 +255,9 @@ pub struct TaskTemplate {
     pub remind_at: Option<String>,
     /// The repeat rule, `null` for none.
     pub recurrence: Option<TemplateRecurrence>,
+    /// The subtask texts in order (TK015); optional, left out when empty.
+    #[serde(deserialize_with = "list", skip_serializing_if = "Vec::is_empty")]
+    pub subtasks: Vec<String>,
     /// Creation instant.
     pub created_at: Option<String>,
 }
@@ -314,4 +317,8 @@ pub struct TemplateTask {
     /// `before`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
+    /// A subtask of the line before it (TK015): no days and no phase. Optional,
+    /// missing means `false`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtask: Option<bool>,
 }

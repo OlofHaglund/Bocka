@@ -41,6 +41,7 @@ mod subtasks_unit;
 mod tag_view;
 mod tags;
 mod tags_unit;
+mod template_subtasks;
 mod templates;
 mod timers;
 mod validation;

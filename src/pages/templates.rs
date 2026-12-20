@@ -195,7 +195,17 @@ fn TaskTemplateSection(
                 name: template.text.clone(),
             };
             let id = template.id.clone();
-            let summary = template.summary.clone();
+            let summary = match template.subtasks.len() {
+                0 => template.summary.clone(),
+                n => {
+                    let count = if n == 1 { "1 subtask".to_owned() } else { format!("{n} subtasks") };
+                    [template.summary.as_str(), count.as_str()]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                }
+            };
             let text = template.text.clone();
             view! {
                 <li class="template-item">
@@ -254,7 +264,7 @@ fn EventTemplateSection(
                 name: template.name.clone(),
             };
             let id = template.id.clone();
-            let summary = match template.tasks.len() {
+            let summary = match template.tasks.iter().filter(|line| !line.subtask).count() {
                 0 => days(template.length_days),
                 1 => format!("{} · 1 task", days(template.length_days)),
                 n => format!("{} · {n} tasks", days(template.length_days)),

@@ -23,14 +23,14 @@ const FILTER_ID: &str = "task-choice-filter";
 
 /// The dialog. `open` is set by the event template dialog; opening clears the
 /// choice and reads the tasks. `room` is the number of task lines that can still
-/// be added. `on_add` gets the texts (title and `#tag` words) of the chosen tasks,
-/// in the order they were chosen. A chosen task stays chosen while the filter
+/// be added, subtasks included. `on_add` gets the chosen tasks with the texts (title
+/// and `#tag` words) of their subtasks (TK015), in the order they were chosen. A chosen task stays chosen while the filter
 /// hides it; the button shows how many are chosen.
 #[component]
 pub fn TaskChoiceDialog(
     open: RwSignal<bool>,
     #[prop(into)] room: Signal<usize>,
-    on_add: Callback<Vec<String>>,
+    on_add: Callback<Vec<TaskChoice>>,
 ) -> impl IntoView {
     let filter = RwSignal::new(String::new());
     let items = RwSignal::new(None::<Vec<TaskChoice>>);
@@ -68,6 +68,11 @@ pub fn TaskChoiceDialog(
     let row = move |item: TaskChoice| {
         let id = item.id.clone();
         let text = item.text.clone();
+        let subtasks = match item.subtasks.len() {
+            0 => None,
+            1 => Some(" · 1 subtask".to_owned()),
+            n => Some(format!(" · {n} subtasks")),
+        };
         view! {
             <label>
                 <input type="checkbox"
@@ -81,17 +86,19 @@ pub fn TaskChoiceDialog(
                             }
                         });
                     }/>
-                <span>{text}</span>
+                <span>{text}<span class="muted">{subtasks}</span></span>
             </label>
         }
     };
     let count = move || chosen.with(Vec::len);
-    let too_many = move || count() > room.get();
+    // Each subtask takes a line too.
+    let lines =
+        move || chosen.with(|list| list.iter().map(|c| 1 + c.subtasks.len()).sum::<usize>());
+    let too_many = move || lines() > room.get();
     let blocked = move || count() == 0 || too_many();
     let add = move |_| {
-        let texts = chosen.get_untracked().into_iter().map(|c| c.text).collect();
         open.set(false);
-        on_add.run(texts);
+        on_add.run(chosen.get_untracked());
     };
     view! {
         <Modal open=open label="Choose tasks" inner_open=Signal::derive(|| false)>
@@ -120,7 +127,7 @@ pub fn TaskChoiceDialog(
                 }
             }}
             <p class="muted" role="status">
-                {move || too_many().then(|| format!("There is room for {} more.", room.get()))}
+                {move || too_many().then(|| format!("There is room for {} more lines. Each subtask takes a line too.", room.get()))}
             </p>
             <div class="confirm-actions">
                 <button type="button" disabled=blocked

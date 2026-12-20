@@ -104,6 +104,13 @@ An event template's `length_days` is `null` (or missing) when the length differs
 time to time (EV002, [templates.md](templates.md) "Events of unknown length"); it was
 required before 0.4.0, so an older app refuses a file with such a template.
 
+Subtasks in templates (TK015): a task template's optional `subtasks` is a list of texts
+(the template text rules, at most 50, `template_subtasks`); an event template line's
+optional `subtask: true` makes it a subtask of the line before it, with no
+`days_before` and no `phase` other than `before`, and not first (`template_subtask`).
+The export leaves both out when there are none. An older app ignores them, so the
+subtasks are lost when such a file is restored there.
+
 A task's `parent` (TK009, [subtasks.md](subtasks.md)) is an optional field added
 within version 1: the id of the task's parent when it is a subtask. The export
 leaves it out for a task without a parent; a file without it restores every

@@ -456,6 +456,18 @@ async fn read_task_templates(
     ))
     .fetch_all(&mut *conn)
     .await?;
+    let subtask_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT t.public_id::text, s.text
+           FROM task_template_subtasks s JOIN task_templates t ON t.id = s.template_id
+          ORDER BY s.template_id, s.position",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    // Not `group`, which sorts: the order of the subtasks is kept.
+    let mut subtasks: HashMap<String, Vec<String>> = HashMap::new();
+    for (owner, text) in subtask_rows {
+        subtasks.entry(owner).or_default().push(text);
+    }
     Ok(rows
         .into_iter()
         .map(
@@ -487,6 +499,7 @@ async fn read_task_templates(
                     day: number(day),
                 });
                 v1::TaskTemplate {
+                    subtasks: subtasks.remove(&id).unwrap_or_default(),
                     id: Some(id),
                     text: Some(text),
                     description,
@@ -530,8 +543,8 @@ async fn read_event_templates(
     )
     .fetch_all(&mut *conn)
     .await?;
-    let line_rows: Vec<(i64, String, Option<i32>, String)> = sqlx::query_as(
-        "SELECT template_id, text, days_before, phase FROM event_template_tasks
+    let line_rows: Vec<(i64, String, Option<i32>, String, bool)> = sqlx::query_as(
+        "SELECT template_id, text, days_before, phase, subtask FROM event_template_tasks
           ORDER BY template_id, position",
     )
     .fetch_all(&mut *conn)
@@ -539,12 +552,13 @@ async fn read_event_templates(
     let mut tags = group(tag_links);
     let mut pauses = group(pause_links);
     let mut lines: HashMap<i64, Vec<v1::TemplateTask>> = HashMap::new();
-    for (owner, text, days, phase) in line_rows {
+    for (owner, text, days, phase, subtask) in line_rows {
         lines.entry(owner).or_default().push(v1::TemplateTask {
             text: Some(text),
             days_before: days.map(i64::from),
             // `before` is the default and left out, like a file without phases.
             phase: (phase != "before").then_some(phase),
+            subtask: subtask.then_some(true),
         });
     }
     Ok(rows

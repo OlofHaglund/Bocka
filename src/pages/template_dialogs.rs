@@ -25,12 +25,17 @@ use crate::tasks::{
     messages::task_error_message,
     phases::Phase,
     recurrence::{RecurText, Rule, add_days},
-    template_api::{EventTemplate, TaskTemplate, save_event_template, save_task_template},
+    template_api::{
+        EventTemplate, SUBTASK_LINE, TaskChoice, TaskTemplate, save_event_template,
+        save_task_template,
+    },
     validation::parse_date,
 };
 
 /// The most task lines in an event template (the server's `template_tasks` rule).
 const MAX_LINES: usize = 50;
+/// The most subtasks in a task template (the server's `template_subtasks` rule).
+const MAX_SUBTASKS: usize = 50;
 
 /// The text of an optional number field.
 fn number_text(n: Option<i32>) -> String {
@@ -68,6 +73,15 @@ pub fn TaskTemplateDialog(
     let start = RwSignal::new(String::new());
     let repeat = RepeatState::new();
     let remind = RwSignal::new(String::new());
+    // The subtask texts with a key each, for the keyed list (TK015).
+    let subtasks = RwSignal::new(Vec::<(u32, String)>::new());
+    let next_key = StoredValue::new(0u32);
+    let new_key = move || {
+        let key = next_key.get_value();
+        next_key.set_value(key + 1);
+        key
+    };
+    let subtasks_full = Signal::derive(move || subtasks.with(Vec::len) >= MAX_SUBTASKS);
     let error = RwSignal::new(None::<String>);
     let pending = RwSignal::new(false);
     let suggest = Suggest::new();
@@ -95,6 +109,14 @@ pub fn TaskTemplateDialog(
                 .and_then(|t| t.remind_at.clone())
                 .unwrap_or_default(),
         );
+        subtasks.set(
+            template
+                .map(|t| t.subtasks.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|text| (new_key(), text))
+                .collect(),
+        );
         error.set(None);
     });
     let due_date = Signal::derive(move || date_after(&today.get(), &due.get()));
@@ -107,6 +129,14 @@ pub fn TaskTemplateDialog(
         error.set(None);
         let id = editing.get_untracked().map(|t| t.id).unwrap_or_default();
         let rule = repeat.get_untracked();
+        // Empty rows are left out, as for the task lines of an event template.
+        let subtask_lines = subtasks.with_untracked(|list| {
+            list.iter()
+                .map(|(_, text)| text.trim())
+                .filter(|text| !text.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
         spawn_local(async move {
             let result = save_task_template(
                 id,
@@ -121,6 +151,7 @@ pub fn TaskTemplateDialog(
                 Some(rule.month),
                 Some(rule.day),
                 Some(remind.get_untracked()),
+                Some(subtask_lines),
             )
             .await;
             pending.set(false);
@@ -162,6 +193,41 @@ pub fn TaskTemplateDialog(
                         on_change=Callback::new(|()| {}) id="template_remind".to_owned()/>
                 </div>
                 <p class="muted">"Leave the days empty for no date; 0 is the day the template is used."</p>
+                <fieldset class="template-lines">
+                    <legend>"Subtasks"</legend>
+                    <ol class="template-line-list" hidden=move || subtasks.with(Vec::is_empty)>
+                        <For each=move || subtasks.get() key=|(key, _)| *key children=move |(key, _)| {
+                            let number = move || {
+                                subtasks.with(|list| list.iter().position(|(k, _)| *k == key).unwrap_or(0) + 1)
+                            };
+                            view! {
+                                <li class="template-line">
+                                    <input type="text" maxlength="200" autocomplete="off" placeholder="Title #tag"
+                                        aria-label=move || format!("Subtask {}", number())
+                                        prop:value=move || subtasks.with(|list| {
+                                            list.iter().find(|(k, _)| *k == key).map(|(_, t)| t.clone()).unwrap_or_default()
+                                        })
+                                        on:input=move |ev| {
+                                            let value = event_target_value(&ev);
+                                            subtasks.update(|list| {
+                                                if let Some(row) = list.iter_mut().find(|(k, _)| *k == key) {
+                                                    row.1 = value;
+                                                }
+                                            });
+                                        }/>
+                                    <button type="button" class="secondary"
+                                        aria-label=move || format!("Remove subtask {}", number())
+                                        on:click=move |_| subtasks.update(|list| list.retain(|(k, _)| *k != key))>"×"</button>
+                                </li>
+                            }
+                        }/>
+                    </ol>
+                    <div class="template-line-actions">
+                        <button type="button" class="secondary"
+                            disabled=subtasks_full
+                            on:click=move |_| subtasks.update(|list| list.push((new_key(), String::new())))>"Add subtask"</button>
+                    </div>
+                </fieldset>
                 <p class="error-banner" role="alert" hidden=move || error.get().is_none()>
                     {move || error.get().map(|code| task_error_message(&code))}
                 </p>
@@ -186,6 +252,8 @@ struct Line {
     phase: String,
     /// The days for the phase (empty: no due date).
     days: String,
+    /// A subtask of the task line before it (TK015): only the text counts.
+    subtask: bool,
 }
 
 /// What the days of a line count in its phase, for the field's label.
@@ -257,6 +325,7 @@ pub fn EventTemplateDialog(
                     text: line.text,
                     phase: line.phase,
                     days: number_text(line.days_before),
+                    subtask: line.subtask,
                 })
                 .collect(),
         );
@@ -288,13 +357,26 @@ pub fn EventTemplateDialog(
             .collect::<Vec<_>>()
             .join(" ");
         let pause_handles = paused.get_untracked().join(" ");
-        // Rows with an empty text are left out (design/templates.md); the server
-        // still refuses a blank line.
+        // Rows with an empty text are left out (design/templates.md), and with an
+        // empty task its subtasks; the server still refuses a blank line.
+        let mut keep = false;
         let task_lines = lines
             .get_untracked()
             .iter()
-            .filter(|line| !line.text.trim().is_empty())
-            .map(|line| format!("{}\t{}\t{}", line.phase, line.days.trim(), line.text))
+            .filter(|line| {
+                let filled = !line.text.trim().is_empty();
+                if !line.subtask {
+                    keep = filled;
+                }
+                filled && keep
+            })
+            .map(|line| {
+                if line.subtask {
+                    format!("{SUBTASK_LINE}\t\t{}", line.text)
+                } else {
+                    format!("{}\t{}\t{}", line.phase, line.days.trim(), line.text)
+                }
+            })
             .collect::<Vec<_>>()
             .join("\n");
         spawn_local(async move {
@@ -335,14 +417,48 @@ pub fn EventTemplateDialog(
     let choice_open = RwSignal::new(false);
     let room = Signal::derive(move || lines.with(|l| MAX_LINES.saturating_sub(l.len())));
     // New lines start in the Before phase with no due date.
-    let add_lines = move |texts: Vec<String>| {
+    let new_line = move |text: String, subtask: bool| Line {
+        key: new_key(),
+        text,
+        phase: Phase::Before.as_str().to_owned(),
+        days: String::new(),
+        subtask,
+    };
+    // Chosen tasks come with their subtasks (TK015).
+    let add_choices = move |choices: Vec<TaskChoice>| {
         lines.update(|list| {
-            list.extend(texts.into_iter().map(|text| Line {
-                key: new_key(),
-                text,
-                phase: Phase::Before.as_str().to_owned(),
-                days: String::new(),
-            }));
+            for choice in choices {
+                list.push(new_line(choice.text, false));
+                list.extend(choice.subtasks.into_iter().map(|text| new_line(text, true)));
+            }
+        });
+    };
+    // A new subtask goes after the last subtask of the task line `key`.
+    let add_subtask = move |key: u32| {
+        lines.update(|list| {
+            let Some(at) = list.iter().position(|l| l.key == key) else {
+                return;
+            };
+            let end = list[at + 1..]
+                .iter()
+                .position(|l| !l.subtask)
+                .map_or(list.len(), |n| at + 1 + n);
+            list.insert(end, new_line(String::new(), true));
+        });
+    };
+    // Removing a task line removes its subtasks too.
+    let remove_line = move |key: u32| {
+        lines.update(|list| {
+            let Some(at) = list.iter().position(|l| l.key == key) else {
+                return;
+            };
+            let mut end = at + 1;
+            if !list[at].subtask {
+                while end < list.len() && list[end].subtask {
+                    end += 1;
+                }
+            }
+            list.drain(at..end);
         });
     };
     // Keyed, so typing in a line keeps its fields (and the focus).
@@ -350,9 +466,29 @@ pub fn EventTemplateDialog(
         view! {
             <For each=move || lines.get() key=|line| line.key children=move |line| {
                 let key = line.key;
-                let number = move || {
-                    lines.with(|list| list.iter().position(|l| l.key == key).unwrap_or(0) + 1)
+                // The number of the task, and of the subtask under it.
+                let numbers = move || {
+                    lines.with(|list| {
+                        let at = list.iter().position(|l| l.key == key).unwrap_or(0);
+                        let task = list[..=at].iter().filter(|l| !l.subtask).count().max(1);
+                        let sub = list[..=at].iter().rev().take_while(|l| l.subtask).count();
+                        (task, sub)
+                    })
                 };
+                let number = move || numbers().0;
+                if line.subtask {
+                    return view! {
+                        <li class="template-line template-subline">
+                            <input type="text" maxlength="200" autocomplete="off" placeholder="Title #tag"
+                                aria-label=move || format!("Task {}: subtask {}", numbers().0, numbers().1)
+                                prop:value=move || line_value(key, |l| l.text.clone())
+                                on:input=move |ev| set_line(key, |l, v| l.text = v, event_target_value(&ev))/>
+                            <button type="button" class="secondary"
+                                aria-label=move || format!("Remove subtask {} of task {}", numbers().1, numbers().0)
+                                on:click=move |_| remove_line(key)>"×"</button>
+                        </li>
+                    }.into_any();
+                }
                 view! {
                     <li class="template-line">
                         <input type="text" maxlength="200" autocomplete="off"
@@ -374,9 +510,13 @@ pub fn EventTemplateDialog(
                             on:input=move |ev| set_line(key, |l, v| l.days = v, event_target_value(&ev))/>
                         <button type="button" class="secondary"
                             aria-label=move || format!("Remove task {}", number())
-                            on:click=move |_| lines.update(|list| list.retain(|l| l.key != key))>"×"</button>
+                            on:click=move |_| remove_line(key)>"×"</button>
+                        <button type="button" class="secondary add-subtask"
+                            aria-label=move || format!("Add subtask to task {}", number())
+                            disabled=move || room.get() == 0
+                            on:click=move |_| add_subtask(key)>"Add subtask"</button>
                     </li>
-                }
+                }.into_any()
             }/>
         }
     };
@@ -404,11 +544,11 @@ pub fn EventTemplateDialog(
                 <PauseList tasks=recurring paused=paused/>
                 <fieldset class="template-lines">
                     <legend>"Tasks"</legend>
-                    <ol class="template-line-list">{line_rows}</ol>
+                    <ol class="template-line-list event-lines">{line_rows}</ol>
                     <div class="template-line-actions">
                         <button type="button" class="secondary"
                             disabled=move || room.get() == 0
-                            on:click=move |_| add_lines(vec![String::new()])>"Add task"</button>
+                            on:click=move |_| lines.update(|list| list.push(new_line(String::new(), false)))>"Add task"</button>
                         <button type="button" class="secondary"
                             disabled=move || room.get() == 0
                             on:click=move |_| choice_open.set(true)>"Choose tasks"</button>
@@ -423,6 +563,6 @@ pub fn EventTemplateDialog(
                 </div>
             </form>
         </Modal>
-        <TaskChoiceDialog open=choice_open room=room on_add=Callback::new(add_lines)/>
+        <TaskChoiceDialog open=choice_open room=room on_add=Callback::new(add_choices)/>
     }
 }

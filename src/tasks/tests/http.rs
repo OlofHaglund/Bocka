@@ -38,6 +38,7 @@ mod remove_old_events;
 mod sub_tags;
 mod subtasks;
 mod tags;
+mod template_subtasks;
 mod templates;
 mod timers;
 mod views;

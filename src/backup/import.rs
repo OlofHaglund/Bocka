@@ -20,7 +20,7 @@ use crate::tasks::{
     service::lock_instance,
     tag_store::ensure_parent,
     tags::ancestor_names,
-    template_store::{insert_event_template_links, insert_template_rule},
+    template_store::{insert_event_template_links, insert_template_rule, insert_template_subtasks},
     timer_store, title_store,
 };
 
@@ -387,6 +387,7 @@ async fn insert_templates(
         if let Some(rule) = template.rule {
             insert_template_rule(conn, id, rule).await?;
         }
+        insert_template_subtasks(conn, id, &template.subtasks).await?;
     }
     for item in &checked.event_templates {
         let template = &item.template;

@@ -277,7 +277,8 @@ fn task_lines_with_phases_are_parsed() {
             &TemplateLine {
                 text: text.into(),
                 days_before: days,
-                phase
+                phase,
+                subtask: false,
             }
         );
     }
@@ -321,6 +322,7 @@ fn during_days_are_limited_by_the_length() {
         text: "t".into(),
         days_before: Some(days),
         phase,
+        subtask: false,
     };
     assert!(check_line_lengths(&[line(Phase::During, 6)], Some(7)).is_ok());
     assert!(check_line_lengths(&[line(Phase::During, 0)], Some(1)).is_ok());
