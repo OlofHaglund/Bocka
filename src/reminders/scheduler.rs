@@ -10,7 +10,10 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 use leptos::logging::{log, warn};
 use sqlx::PgPool;
 
-use super::{sender::PushSender, store};
+use super::{
+    sender::PushSender,
+    store::{self, Subscription},
+};
 
 /// Time between two passes.
 pub const INTERVAL: Duration = Duration::from_secs(30);
@@ -28,6 +31,8 @@ pub struct RunReport {
     pub notified: u32,
     /// Tasks whose reminder was over [`STALE_HOURS`] old: marked, not sent.
     pub stale: u32,
+    /// Tasks completed, moved or deleted after they were marked: not sent.
+    pub skipped: u32,
     /// Pushes the push services accepted.
     pub delivered: u32,
     /// Pushes that failed (other status, no answer, refused).
@@ -36,30 +41,105 @@ pub struct RunReport {
     pub removed: u32,
 }
 
-/// A task selected for a reminder: internal id, title, due date and reminder time
-/// (text), and whether it is stale.
-type DueRow = (i64, String, String, String, bool);
+/// A task selected for a reminder: internal id, due date and reminder time (text),
+/// and whether it is stale.
+type DueRow = (i64, String, String, bool);
 
-/// One pass. In one transaction it selects the active tasks with a reminder whose
-/// fire time (due date plus reminder time in the stored owner zone) has passed and
-/// whose `reminded_for` is not their current due date, oldest first, at most
-/// [`MAX_PER_RUN`], locked with `SKIP LOCKED`. A stale one is only marked. Every
-/// other one is pushed to every subscription (a 404 or 410 answer deletes that
-/// subscription; a subscription that cannot be reached is skipped for the rest of
-/// the pass), and then marked `reminded_for = due_date`, committed together: a
-/// reminder is sent at most once per due date (a crash before the commit may send
-/// it twice, GAP-76). `now` is Unix seconds (`None`: the database clock).
+/// One pass. `now` is Unix seconds (`None`: the database clock).
+///
+/// First, in one short transaction, it marks what is due (`mark_due`). Then it
+/// sends, without holding any lock, so an edit never waits for a push service. Right
+/// before each one is sent the task is read again: if it was completed, moved or
+/// deleted meanwhile, nothing is sent. So a reminder is sent at most once per due
+/// date. If the server stops between the two steps the push is lost; the popup in
+/// the app still shows the reminder.
+///
+/// Every reminder goes to every subscription, read anew each time, because a device
+/// may have logged out meanwhile. A 404 or 410 answer deletes that subscription; one
+/// that cannot be reached is skipped for the rest of the pass. A database error
+/// while sending is logged and the pass goes on, since the tasks are marked already.
 pub async fn run_once<S: PushSender>(
     pool: &PgPool,
     sender: &S,
     now: Option<i64>,
 ) -> Result<RunReport, sqlx::Error> {
     let mut report = RunReport::default();
+    let due = mark_due(pool, now).await?;
+    if due.is_empty() {
+        return Ok(report);
+    }
+    let mut unreachable: HashSet<i64> = HashSet::new();
+    for (id, due_date, time, stale) in due {
+        if stale {
+            report.stale += 1;
+            continue;
+        }
+        let (title, subscriptions) = match still_due(pool, id, &due_date, &time).await {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                report.skipped += 1;
+                continue;
+            }
+            Err(e) => {
+                warn!("reminder not sent: {e}");
+                continue;
+            }
+        };
+        let payload =
+            serde_json::json!({"title": format!("Due: {title}"), "time": time}).to_string();
+        for subscription in &subscriptions {
+            if unreachable.contains(&subscription.id) {
+                continue;
+            }
+            let stored = match sender.send(subscription, &payload).await {
+                Ok(200..=299) => {
+                    report.delivered += 1;
+                    record(pool, subscription.id, true).await
+                }
+                Ok(404 | 410) => {
+                    report.removed += 1;
+                    record(pool, subscription.id, false).await
+                }
+                Ok(status) => {
+                    report.failed += 1;
+                    warn!("push refused by the push service: status={status}");
+                    Ok(())
+                }
+                Err(e) => {
+                    report.failed += 1;
+                    unreachable.insert(subscription.id);
+                    warn!("push not sent: {e:?}");
+                    Ok(())
+                }
+            };
+            if let Err(e) = stored {
+                warn!("push result not stored: {e}");
+            }
+        }
+        report.notified += 1;
+    }
+    log!(
+        "reminders: notified={} stale={} skipped={} delivered={} failed={} removed_subscriptions={}",
+        report.notified,
+        report.stale,
+        report.skipped,
+        report.delivered,
+        report.failed,
+        report.removed
+    );
+    Ok(report)
+}
+
+/// Selects the active tasks with a reminder whose fire time (due date plus reminder
+/// time in the stored owner zone) has passed and whose `reminded_for` is not their
+/// current due date, oldest first, at most [`MAX_PER_RUN`], locked with `SKIP
+/// LOCKED`, and marks them `reminded_for = due_date` in the same transaction.
+async fn mark_due(pool: &PgPool, now: Option<i64>) -> Result<Vec<DueRow>, sqlx::Error> {
     let mut tx = pool.begin().await?;
     let due: Vec<DueRow> = sqlx::query_as(
         "WITH c AS (SELECT COALESCE(to_timestamp($1::bigint::float8), now()) AS at,
                            (SELECT time_zone FROM instance WHERE id = 1) AS zone)
-         SELECT t.id, t.title, to_char(t.due_date, 'YYYY-MM-DD'), to_char(t.remind_at, 'HH24:MI'),
+         SELECT t.id, to_char(t.due_date, 'YYYY-MM-DD'), to_char(t.remind_at, 'HH24:MI'),
                 c.at - ((t.due_date + t.remind_at) AT TIME ZONE c.zone)
                     > make_interval(hours => $2::int)
            FROM tasks t, c
@@ -75,65 +155,49 @@ pub async fn run_once<S: PushSender>(
     .bind(MAX_PER_RUN)
     .fetch_all(&mut *tx)
     .await?;
-    if due.is_empty() {
-        return Ok(report);
-    }
-    let mut subscriptions = if due.iter().any(|row| !row.4) {
-        store::all(&mut tx).await?
-    } else {
-        Vec::new()
-    };
-    let mut unreachable: HashSet<i64> = HashSet::new();
-    for (id, title, _, time, stale) in due {
-        if stale {
-            report.stale += 1;
-        } else {
-            let payload =
-                serde_json::json!({"title": format!("Due: {title}"), "time": time}).to_string();
-            let mut gone = Vec::new();
-            for subscription in &subscriptions {
-                if unreachable.contains(&subscription.id) {
-                    continue;
-                }
-                match sender.send(subscription, &payload).await {
-                    Ok(200..=299) => {
-                        report.delivered += 1;
-                        store::mark_success(&mut tx, subscription.id).await?;
-                    }
-                    Ok(404 | 410) => gone.push(subscription.id),
-                    Ok(status) => {
-                        report.failed += 1;
-                        warn!("push refused by the push service: status={status}");
-                    }
-                    Err(e) => {
-                        report.failed += 1;
-                        unreachable.insert(subscription.id);
-                        warn!("push not sent: {e:?}");
-                    }
-                }
-            }
-            for sub_id in gone {
-                store::delete(&mut tx, sub_id).await?;
-                subscriptions.retain(|s| s.id != sub_id);
-                report.removed += 1;
-            }
-            report.notified += 1;
-        }
-        sqlx::query("UPDATE tasks SET reminded_for = due_date WHERE id = $1")
-            .bind(id)
-            .execute(&mut *tx)
-            .await?;
-    }
+    let ids: Vec<i64> = due.iter().map(|row| row.0).collect();
+    sqlx::query("UPDATE tasks SET reminded_for = due_date WHERE id = ANY($1)")
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
-    log!(
-        "reminders: notified={} stale={} delivered={} failed={} removed_subscriptions={}",
-        report.notified,
-        report.stale,
-        report.delivered,
-        report.failed,
-        report.removed
-    );
-    Ok(report)
+    Ok(due)
+}
+
+/// The current title of a marked task and the devices to tell; `None` when the task
+/// is completed, deleted, or has another due date or reminder time than when it was
+/// marked.
+async fn still_due(
+    pool: &PgPool,
+    id: i64,
+    due_date: &str,
+    time: &str,
+) -> Result<Option<(String, Vec<Subscription>)>, sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    let title: Option<String> = sqlx::query_scalar(
+        "SELECT title FROM tasks
+          WHERE id = $1 AND completed_at IS NULL AND reminded_for = due_date
+            AND to_char(due_date, 'YYYY-MM-DD') = $2 AND to_char(remind_at, 'HH24:MI') = $3",
+    )
+    .bind(id)
+    .bind(due_date)
+    .bind(time)
+    .fetch_optional(&mut *conn)
+    .await?;
+    match title {
+        Some(title) => Ok(Some((title, store::all(&mut conn).await?))),
+        None => Ok(None),
+    }
+}
+
+/// Stores the answer for a subscription: delivered, or gone (it is deleted).
+async fn record(pool: &PgPool, subscription: i64, delivered: bool) -> Result<(), sqlx::Error> {
+    let mut conn = pool.acquire().await?;
+    if delivered {
+        store::mark_success(&mut conn, subscription).await
+    } else {
+        store::delete(&mut conn, subscription).await
+    }
 }
 
 /// Starts the background loop: one [`run_once`] every [`INTERVAL`] and the auth

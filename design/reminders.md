@@ -36,10 +36,14 @@ different valid value. The cookie rules are unchanged.
   `FOR UPDATE SKIP LOCKED`, at most 50 per run.
 - A fire time more than 24 hours old is only marked (`reminded_for = due_date`),
   not sent (server was down; no burst of stale notifications).
-- For each task: send one push to every subscription, then set
-  `reminded_for = due_date` in the same transaction as the selection, so a
-  reminder is sent at most once per due date (a crash between send and commit
-  may send it twice; accepted, GAP-76).
+- **Mark first, then send.** The selected tasks get `reminded_for = due_date` in
+  the same short transaction. Sending happens after it, without any lock, so
+  editing or checking a task never waits for a push service.
+- Right before a reminder is sent, the task is read again. Completed, deleted or
+  given another date or time meanwhile: nothing is sent. Otherwise one push goes
+  to every subscription that exists at that moment.
+- So a reminder is sent at most once per due date. If the server stops between
+  marking and sending, the push is lost; the in-app popup still shows it.
 - Changing the due date, the reminder time, or a recurring task moving on,
   makes it due again (because `reminded_for` no longer equals the due date).
 
