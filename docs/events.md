@@ -13,6 +13,8 @@ If you are hosting a dinner you might want to have all your cleaning tasks and s
 
 For those events where you are going away it also lets you decide to pause so recuring tasks. There is no reason to keep getting notifications about throwing out the trash when you are away.
 
+Tick the tasks to pause when you create the event, or press **Select all**.
+
 When you create the event, a paused task that is due during it moves to its first date after the event.
 
 You can have up to 100 events. If you reach that, delete some old ones.

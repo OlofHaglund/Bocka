@@ -93,6 +93,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - Name taken by a custom view (other case), empty or 51-character name, end before start, dates out of range, no tag, 11 tags, an unknown, malformed or non-recurring task handle, an unknown tag handle: an error and nothing written.
 - Foreign, `null` or missing `Origin`, or no session: nothing written.
 - An event can pause all 500 active tasks when they all repeat, and an event template can hold them.
+- "Select all" ticks every repeating task and turns into "Select none"; what is ticked is what is paused, in the event dialog and in the event template dialog (browser test).
 - The 101st event is `event_limit`, whatever the number of views, and the 21st view is `view_limit`, whatever the number of events; the 6th view or event within a minute is `view_rate`.
 - `/?view=event:<unknown>` and `event:zzz` show Today, identical to each other.
 

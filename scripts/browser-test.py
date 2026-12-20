@@ -1791,6 +1791,117 @@ def event(t):
         due_is(old, "the old due date")
 
 
+def pauses(t):
+    """Select all in the list of repeating tasks to pause, in events and templates (EV001, EV002)."""
+    b = t.b
+    b.go()
+    other = t.app.login(t.password)
+    # Repeating tasks of other scenarios would be in the list too.
+    for task in t.app.call("list_recurring_tasks", other):
+        t.app.call("delete_task", other, task=task["id"])
+    t.in_new_tag("pausing", "Not repeating")
+    # The button, and the title and tick of every task in the list.
+    listed = """[text(dialog()?.querySelector('.pause-all')),
+        all('.event-pauses label', dialog()).map((el) => [text(el.querySelector('span')), el.querySelector('input').checked])]"""
+    tasks = ["Water the plants", "Feed the cat", "Vacuum"]
+
+    def shows(button, *ticked):
+        """The button reads `button`, and only the tasks `ticked` are ticked."""
+        b.wait(f"all {len(tasks)} tasks are listed", "all('.event-pauses label', dialog()).length === a", len(tasks))
+        order = b.js("all('.event-pauses label span:not(.muted)', dialog()).map(text)")
+        b.wait_equal("the button and the ticked tasks", [button, [[name, name in ticked] for name in order]], listed)
+
+    def press(label):
+        b.click(label, "button(a, dialog())", label)
+
+    def tick(title):
+        b.click(f"the checkbox of {title}", "all('.event-pauses label', dialog())"
+                ".find((el) => text(el.querySelector('span')) === a).querySelector('input')", title)
+
+    def add_tag(prefix):
+        b.click("the + button", "dialog().querySelector('.tag-add')")
+        b.type("the tag field", f"document.getElementById('{prefix}-tag-input')", "pausi")
+        b.wait_equal("the tags to choose", ["#pausing"], f"options('{prefix}-tag-list')")
+        b.press(DOWN)
+        b.press(ENTER)
+        b.wait_equal("the chosen tag", 1, "all('.chip', dialog()).length")
+
+    def select(field, name):
+        """Select all, untick one, Select all, Select none: the dialog stays as it is."""
+        shows("Select all")
+        press("Select all")
+        shows("Select none", *tasks)
+        tick("Feed the cat")
+        shows("Select all", "Water the plants", "Vacuum")
+        press("Select all")
+        shows("Select none", *tasks)
+        press("Select none")
+        shows("Select all")
+        b.settle()
+        b.expect("the form was not sent", "!!dialog() && !all('.error-banner', dialog()).some(seen)")
+        b.expect("the typed name is still there", f"value('{field}') === a", name)
+
+    def open_edit():
+        b.right_click("the event in the pane", "paneEvent('All paused')")
+        b.choose("Edit")
+        b.wait("the dialog has loaded", "button('Save', dialog()) && !button('Save', dialog()).disabled")
+
+    with t.step("without repeating tasks there is no Select all, only No recurring tasks."):
+        press_new = "button('Create new Event')"
+        b.click("Create new Event", press_new)
+        b.wait_equal("the list", ["", [], "No recurring tasks."],
+                     f"[...{listed}, text(dialog()?.querySelector('.event-pauses p'))]")
+        t.close_dialog()
+    for title in tasks:
+        t.app.call("create_task", other, title=title, due_date="2031-03-03", start_date="", view="all", recur="weekly", recur_weekday="1")
+    b.reload()
+    with t.step("Select all ticks every repeating task, Select none unticks them, and the form is not sent"):
+        b.click("Create new Event", press_new)
+        t.replace_text("the name", "event-name", "All paused")
+        select("event-name", "All paused")
+    with t.step("an event created with Select all pauses all of them"):
+        for field in ("event_start", "event_end"):
+            b.click(f"the {field} button", f"document.getElementById('{field}_button')")
+            b.click("today", "dialog().querySelector('.calendar-day.today')")
+            b.wait("the calendar is closed", "!dialog().querySelector('.calendar')")
+        add_tag("event")
+        press("Select all")
+        press("Create")
+        b.wait_path("/[?]view=event:[0-9a-f-]{36}")
+        paused = "all('main p.muted').map(text).find((line) => line.endsWith(' paused'))?.split(' · ').pop()"
+        b.wait_equal("the event page", "3 tasks paused", paused)
+        b.reload()
+        b.wait_equal("the same after a reload", "3 tasks paused", paused)
+    with t.step("Edit shows them ticked, and without one of them the event pauses the others"):
+        open_edit()
+        shows("Select none", *tasks)
+        tick("Vacuum")
+        press("Save")
+        b.wait("the dialog is closed", "!dialog()")
+        b.wait_equal("the event page", "2 tasks paused", paused)
+        open_edit()
+        shows("Select all", "Water the plants", "Feed the cat")
+        t.close_dialog()
+    with t.step("Select all in an event template does the same and is saved"):
+        b.command("WebDriver:Navigate", {"url": b.base + "/templates"})
+        b.wait("the code of the page runs", "codeRuns()")
+        b.click("the button for a new event template",
+                "document.getElementById('event-templates-heading').parentElement.querySelector(':scope > button')")
+        t.replace_text("the name", "event-template-name", "Pauses all")
+        t.replace_text("the length", "event-template-length", "3")
+        select("event-template-name", "Pauses all")
+        add_tag("event-template")
+        press("Select all")
+        press("Save")
+        b.wait("the dialog is closed", "!dialog()")
+        b.command("WebDriver:Refresh")
+        b.wait("the code of the page runs", "codeRuns()")
+        b.click("Edit", "button('Edit', all('.template-item').find((el) => text(el).startsWith('Pauses all')))")
+        b.wait_equal("the name", "Pauses all", "value('event-template-name')")
+        shows("Select none", *tasks)
+        t.close_dialog()
+
+
 def rename_tag(t):
     """Renaming a tag (TA004)."""
     b = t.b
@@ -2137,7 +2248,7 @@ def offline(t):
 
 
 def mobile(t):
-    """The narrow layout (AS-64)."""
+    """The narrow layout."""
     b = t.b
     try:
         b.resize(500, 800)
@@ -2222,7 +2333,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, repeat, calendar, edit, description, tags, menu, delay, views, edit_view, event, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
+SCENARIOS = [create, check, repeat, calendar, edit, description, tags, menu, delay, views, edit_view, event, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------

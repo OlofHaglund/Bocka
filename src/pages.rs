@@ -26,6 +26,7 @@ mod home;
 mod left_pane;
 pub mod markdown;
 mod notifications;
+mod pause_list;
 mod pinning;
 pub mod reminders;
 mod settings;
