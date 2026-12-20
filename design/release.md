@@ -81,5 +81,6 @@ These settings live on GitHub, so no check in the repository can see them. The o
 - Rulesets: protect `main` (pull requests, no force push) and `v*` tags (only the owner may create; no deletion or update).
 - After the first publish, make the GHCR package public.
 - Before tagging: `scripts/browser-test.py --build` on the commit to release (needs Firefox and the dev Postgres, `scripts/db.sh up`). No line may say FAIL; a KNOWN BUG line is a decision of the maintainer.
+- Before tagging: the tests that need a real device or another browser, README "Tests by hand".
 - Release: `git tag v1.2.3 && git push origin v1.2.3`.
 - Verify: `gh attestation verify oci://ghcr.io/<owner>/bocka:v1.2.3 --owner <owner>`.

@@ -3,7 +3,7 @@
 //! codes, JSON answers, nothing written on errors, parallel calls), and the
 //! server-rendered hooks of dragging (the drag handle on active rows only, no tab
 //! stop, no handle in attributes, no drop zone). Database rules are in
-//! `tests/connect.rs`. Dragging itself has no browser test (GAP-105).
+//! `tests/connect.rs`; dragging itself is tested by `scripts/browser-test.py`.
 
 use axum::http::StatusCode;
 use leptos::server_fn::ServerFn;

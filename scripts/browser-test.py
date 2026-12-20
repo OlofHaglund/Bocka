@@ -16,7 +16,9 @@ Postgres container (start that first: scripts/db.sh up) and drives a headless
 Firefox with an empty profile over Marionette, the remote protocol built into
 Firefox. Clicks, keys and pointer moves are sent as input to the browser, not as
 JavaScript events; JavaScript is used to look at the page, and the one exception
-(dropping with the mouse, see `drag_with_mouse`) is explained there.
+(dropping with the mouse, see `drag_with_mouse`) is explained there. `description`
+also makes the page's requests fail for a moment, and keeps a link from opening.
+`offline` stops the server of this run and starts it again.
 
 A WARNING about "could not compile" is a rare fault of Firefox or of the computer,
 not of the app: see `Browser.compile_fault`.
@@ -217,8 +219,9 @@ class App:
             probe.bind(("127.0.0.1", 0))
             self.port = probe.getsockname()[1]
         self.base = f"http://localhost:{self.port}"
+        self.work = work
         self.log_path = work / "server.log"
-        environment = {
+        self.environment = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "DATABASE_URL": database.url(),
             "LEPTOS_SITE_ADDR": f"127.0.0.1:{self.port}",
@@ -226,12 +229,35 @@ class App:
             "LEPTOS_OUTPUT_NAME": "bocka",
             "RUST_BACKTRACE": "1",
         }
-        with open(self.log_path, "wb") as log:
+        self.process = None
+        self.start()
+
+    def start(self):
+        """Starts the server, always on the same port and with the same database."""
+        with open(self.log_path, "ab") as log:
             # The directory has no .env, so the app can't pick up the project's.
             self.process = subprocess.Popen(
-                [work / "bocka"], cwd=work, env=environment, start_new_session=True,
+                [self.work / "bocka"], cwd=self.work, env=self.environment, start_new_session=True,
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log,
             )
+
+    def stop(self):
+        """Stops the server, if it runs."""
+        if self.process:
+            stop_group(self.process)
+            self.process = None
+
+    @contextlib.contextmanager
+    def stopped(self):
+        """The server is stopped inside the block and runs again after it, also when
+        a step in the block failed, unless the block has started it itself."""
+        self.stop()
+        try:
+            yield
+        finally:
+            if not self.process:
+                self.start()
+            self.wait_ready()
 
     def wait_ready(self):
         """Waits until the server answers /healthz."""
@@ -1094,6 +1120,65 @@ def edit(t):
         b.wait_equal("the same after a reload", ["New title again"], "names(activeRows())")
 
 
+def description(t):
+    """Switching between the rendered description and its text (TK005)."""
+    b = t.b
+    t.in_new_tag("describing", "Described")
+    area = "document.getElementById('detail-description')"
+    # What the block shows: the bold word, or null while the text area is there.
+    bold = "(dialog()?.querySelector('.description-rendered strong')?.textContent ?? null)"
+    link = "dialog()?.querySelector('.description-rendered a')"
+    source = f"Some **bold** text\n\n[A link]({b.base}/healthz)"
+    t.open_task("Described")
+    b.type("the description", area, source.replace("\n", ENTER))
+    b.press(TAB)
+    b.wait_equal("the rendered description", "bold", bold)
+
+    def editing(text):
+        """The text area is there with this text and has the focus, caret at the end."""
+        b.wait_equal("[the text, the caret]", [text, len(text)],
+                     f"document.activeElement === {area} && [{area}.value, {area}.selectionStart]")
+        b.expect("the rendered block is gone", "!dialog().querySelector('.description-rendered')")
+
+    with t.step("Edit opens the text area with the source and the cursor at its end"):
+        b.click("Edit", "button('Edit', dialog())")
+        editing(source)
+        b.press(TAB)
+        b.wait_equal("the rendered description", "bold", bold)
+    with t.step("a click on a link in the rendered text does not start editing"):
+        # The link would open a new tab; the app still gets the click.
+        b.js("""void window.addEventListener('click', (ev) => {
+            window.__link = ev.target.closest('a')?.href;
+            if (window.__link) ev.preventDefault();
+        }, true)""")
+        b.click("the link", link)
+        b.wait_equal("the click was on the link", f"{b.base}/healthz", "window.__link")
+        # Time for the page to draw what the click changed.
+        b.js("new Promise((done) => setTimeout(() => requestAnimationFrame(() => setTimeout(() => done(true))), 50))")
+        b.expect("the text area did not open", f"!{area} && !!{link}")
+    with t.step("a click on the rendered text opens the text area"):
+        b.click("the bold word", "dialog()?.querySelector('.description-rendered strong')")
+        editing(source)
+    with t.step("after a failed save the text area stays open with the typed text"):
+        t.replace_text("the description", "detail-description", "Now **stronger**")
+        # Requests go to an address the browser refuses: a real failure of `fetch`.
+        b.js("void (window.__fetch = window.fetch, window.fetch = () => window.__fetch('http://127.0.0.1:1/'))")
+        b.press(TAB)
+        b.wait_equal("[the error, marked as wrong, the text]",
+                     ["Not saved: Something went wrong. Try again.", "true", "Now **stronger**"],
+                     f"[text(dialog().querySelector('.status-line')), {area}?.ariaInvalid, {area}?.value]")
+        b.expect("the text area is shown, nothing rendered", f"seen({area}) && {bold} === null")
+    with t.step("once requests work again, leaving the text area saves it, also after a reload"):
+        b.js("void (window.fetch = window.__fetch)")
+        b.click("the description", area)
+        b.press(TAB)
+        b.wait_equal("the rendered description", "stronger", bold)
+        t.saved()
+        b.reload()
+        t.open_task("Described")
+        b.wait_equal("the same after a reload", "stronger", bold)
+
+
 def tags(t):
     """Tag autocomplete by keyboard (TA001)."""
     b = t.b
@@ -1192,6 +1277,74 @@ def menu(t):
         b.press(ESCAPE)
         b.wait("the menu is closed", "!document.querySelector('.context-menu')")
         b.expect("the title has focus again", "document.activeElement === titleOf(active('Keep me'))")
+
+
+def delay(t):
+    """The "Delay to…" dialog and its banner (TK011)."""
+    b = t.b
+    t.in_new_tag("delaying", "Later")
+    due = "text(active('Later')?.querySelector('.task-due'))"
+    days = "all('.calendar-day', dialog()).map((el) => [el.ariaLabel, el.disabled])"
+
+    def open_delay():
+        b.right_click("the row", "titleOf(active('Later'))")
+        b.choose("Delay to…")
+        b.wait("the calendar", "dialog()?.querySelector('.calendar')")
+
+    def days_are_right(month, after):
+        """The calendar shows `month`; only its days later than `after` can be chosen."""
+        count = ((month.replace(day=28) + datetime.timedelta(days=4)).replace(day=1) - month).days
+        dates = [month + datetime.timedelta(days=n) for n in range(count)]
+        b.wait_equal("the days, and whether each is disabled",
+                     [[date.isoformat(), date <= after] for date in dates], days)
+
+    def turn(label):
+        b.click(label, "dialog().querySelector(`.calendar [aria-label=\"${a}\"]`)", label)
+
+    def pick(date):
+        """Picks a day; the banner and the row must have it, the row also after a reload."""
+        shown = date.isoformat() if date.year != today.year else date.isoformat()[5:]
+        b.click(f"the day {date}", "dialog().querySelector(`.calendar-day[aria-label=\"${a}\"]`)", date.isoformat())
+        b.wait("the dialog is closed", "!dialog()")
+        b.wait_equal("the banner", f"Delayed to {shown}.", "text(document.querySelector('.move-banner span'))")
+        b.wait_equal("the due date in the row", shown, due)
+        return shown
+
+    with t.step("Delay to… for a task without a due date: only days after today can be chosen"):
+        open_delay()
+        today = datetime.date.fromisoformat(b.wait("today", "dialog().querySelector('.today')?.ariaLabel"))
+        month = today.replace(day=1)
+        following = (month + datetime.timedelta(days=32)).replace(day=1)
+        days_are_right(month, today)
+        turn("Previous month")
+        days_are_right((month - datetime.timedelta(days=1)).replace(day=1), today)
+        turn("Next month")
+        turn("Next month")
+        days_are_right(following, today)
+    with t.step("a picked day moves the task and is in the banner, also after a reload"):
+        shown = pick(following.replace(day=15))
+        b.reload()
+        b.wait_equal("the due date after a reload", shown, due)
+    with t.step("the next time only days after the due date can be chosen, and tomorrow is not offered"):
+        b.right_click("the row", "titleOf(active('Later'))")
+        b.expect("Delay to tomorrow is not in the menu", "menuItem('Delay to…') && !menuItem('Delay to tomorrow')")
+        b.press(ESCAPE)
+        b.wait("the menu is closed", "!document.querySelector('.context-menu')")
+        open_delay()
+        days_are_right(following, following.replace(day=15))
+    with t.step("the banner has no Undo, and its Open task opens the task"):
+        pick(following.replace(day=16))
+        b.wait_equal("the buttons", ["Open task"], "all('.move-banner button').map(text)")
+        b.click("Open task", "button('Open task')")
+        b.wait_equal("the dialog shows the task", "Later", "dialog() && value('detail-title')")
+        b.wait("the banner is gone", "!document.querySelector('.move-banner')")
+        t.close_dialog()
+    with t.step("a completed task can't be delayed"):
+        b.click("its checkbox", "boxOf(active('Later'))")
+        b.right_click("the completed row", "titleOf(done('Later'))")
+        b.expect("there is a menu without Delay",
+                 "menuItem('Delete') && !menuItems().some((el) => text(el).startsWith('Delay'))")
+        b.press(ESCAPE)
 
 
 def views(t):
@@ -1571,21 +1724,42 @@ def handle_of(t, title):
     return t.b.wait(f"the handle of {title!r}", "active(a)?.querySelector('.drag-handle')", title)
 
 
-def drag_with_finger(t, source, target):
-    """A long press on the handle of one row, then a move onto another row. Touch
-    dragging is the app's own code on pointer events, so all of this is real input."""
-    row = t.b.wait(f"the row {target!r}", "titleOf(active(a))", target)
-    t.b.pointer([
-        {"type": "pointerMove", "origin": handle_of(t, source), "x": 0, "y": 0, "duration": 0},
-        {"type": "pointerDown", "button": 0},
-        {"type": "pause", "duration": 600},  # the app's long press is 500 ms
-        {"type": "pointerMove", "origin": row, "x": 0, "y": 0, "duration": 100},
-        {"type": "pointerUp", "button": 0},
-    ], kind="touch")
+# The place that makes a subtask independent: there only while one is dragged.
+ZONE = "document.querySelector('.drop-zone')"
 
 
-def drag_with_mouse(t, source, target):
-    """Drags the handle of one row onto another row with the mouse (HTML drag and drop).
+def drop_place(t, source, target):
+    """Where to point at, once `source` is being dragged: the row `target`, or the
+    zone without a target. The zone must be there for a subtask only."""
+    b = t.b
+    if b.js("parentName(a)", source):
+        b.wait_equal("the zone", "Drop here to make it a task of its own", f"seen({ZONE}) && text({ZONE})")
+    else:
+        b.expect("there is no zone for a task that is no subtask", f"!{ZONE}")
+    if target is None:
+        return b.wait("the zone", ZONE)
+    return b.wait(f"the row {target!r}", "titleOf(active(a))", target)
+
+
+def drag_with_finger(t, source, target=None):
+    """A long press on the handle of one row, then a move onto another row (or the
+    zone). Touch dragging is the app's own code on pointer events, so all of this is
+    real input."""
+    try:
+        t.b.pointer([
+            {"type": "pointerMove", "origin": handle_of(t, source), "x": 0, "y": 0, "duration": 0},
+            {"type": "pointerDown", "button": 0},
+            {"type": "pause", "duration": 600},  # the app's long press is 500 ms
+        ], kind="touch")
+        place = drop_place(t, source, target)
+        t.b.pointer([{"type": "pointerMove", "origin": place, "x": 0, "y": 0, "duration": 100}], kind="touch")
+    finally:
+        t.b.pointer([{"type": "pointerUp", "button": 0}], kind="touch")
+
+
+def drag_with_mouse(t, source, target=None):
+    """Drags the handle of one row onto another row, or onto the zone, with the mouse
+    (HTML drag and drop).
 
     Press and moves are real input: Firefox itself starts the drag and sends the
     trusted `dragstart` and `dragover` events. Marionette can't drop, though: on
@@ -1597,8 +1771,8 @@ def drag_with_mouse(t, source, target):
     # The row stops the event on its way up, so it is watched on its way down.
     b.js("""void (window.__over = null, window.__watching ||= (
         document.addEventListener('dragover', (ev) => { window.__over = ev; }, true), true))""")
-    row = b.wait(f"the row {target!r}", "titleOf(active(a))", target)
     handle = handle_of(t, source)
+    accepts = "active(a)" if target else ZONE
 
     def move(origin, x, y, duration):
         return {"type": "pointerMove", "origin": origin, "x": x, "y": y, "duration": duration}
@@ -1607,12 +1781,15 @@ def drag_with_mouse(t, source, target):
         b.pointer([
             move(handle, 0, 0, 0), {"type": "pointerDown", "button": 0},
             move(handle, 6, 6, 40), move(handle, 12, 12, 40),
-            move(row, 0, 0, 100), move(row, 5, 0, 40),
         ])
-        b.expect("the target row is marked as a place to drop",
-                 "active(a).classList.contains('drop-target')", target)
-        b.wait("the page accepts a drop on the target row",
-               "__over?.isTrusted && __over.defaultPrevented && active(a).contains(__over.target)", target)
+        b.wait("the page knows about the drag", f"document.querySelector('.drop-target') || {ZONE}")
+        place = drop_place(t, source, target)
+        b.pointer([move(place, 0, 0, 100), move(place, 5, 0, 40)])
+        if target:
+            b.expect("the target row is marked as a place to drop",
+                     "active(a).classList.contains('drop-target')", target)
+        b.wait("the page accepts a drop there",
+               f"__over?.isTrusted && __over.defaultPrevented && {accepts}.contains(__over.target)", target)
         b.js("""void __over.target.dispatchEvent(new DragEvent('drop', {
             bubbles: true, cancelable: true, clientX: __over.clientX, clientY: __over.clientY}))""")
     finally:
@@ -1638,6 +1815,66 @@ def subtasks(t):
         b.wait_equal("its parent after Undo", "", "active('Dragged') ? parentName('Dragged') : null")
         b.reload()
         b.wait_equal("the same after a reload", "", "active('Dragged') ? parentName('Dragged') : null")
+    own = "active(a) ? parentName(a) : null"
+    with t.step("a subtask dropped with the mouse on the zone becomes a task of its own, also after a reload"):
+        b.expect("the zone is not there before", f"!{ZONE}")
+        drag_with_mouse(t, "Touched")
+        b.wait_equal("the banner", "Now a task of its own.", moved)
+        b.wait_equal("it has no parent", "", own, "Touched")
+        b.expect("the zone is gone", f"!{ZONE}")
+        b.reload()
+        b.wait_equal("the same after a reload", "", own, "Touched")
+    with t.step("Make subtask of… lists the possible parents only, and a chosen one gets the task"):
+        b.right_click("the row", "titleOf(active('Dragged'))")
+        b.expect("Make independent is not offered", "!menuItem('Make independent')")
+        b.press(ESCAPE)
+        for name in ("Touched", "Dragged"):
+            b.right_click("the row", "titleOf(active(a))", name)
+            b.choose("Make subtask of…")
+            choices = "all('.parent-choices button', dialog()).map(text)"
+            b.wait("the choices", f"{choices}.includes('Parent')")
+            # The task itself, and the second time also a task that is a subtask by then.
+            hidden = ["Touched"] if name == "Touched" else ["Touched", "Dragged"]
+            b.expect("no impossible parent is listed", f"!{choices}.some((el) => a.includes(el))", hidden)
+            b.type("the filter", "document.getElementById('parent-filter')", "pAREN")
+            b.wait_equal("the filtered choices", ["Parent"], choices)
+            b.click("Parent", "button('Parent', dialog())")
+            b.wait("the dialog is closed", "!dialog()")
+            b.wait_equal("the banner", "Moved to subtasks of Parent.", moved)
+            b.wait_equal("its parent", "Parent", "parentName(a)", name)
+        b.reload()
+        b.wait_equal("the same after a reload", ["Parent"] * 2, "['Touched', 'Dragged'].map(parentName)")
+    # Regression: the subtask's row is inside its parent's, whose menu opened instead.
+    with t.step("a right click on a subtask offers Make independent"):
+        b.right_click("the subtask", "titleOf(active('Dragged'))")
+        b.expect("it is not in the menu", "!!menuItem('Make independent')")
+    b.press(ESCAPE)
+    b.wait("the menu is closed", "!document.querySelector('.context-menu')")
+    with t.step("a right click on a subtask and Delete deletes the subtask only"):
+        b.right_click("the subtask", "titleOf(active('Dragged'))")
+        b.choose("Delete")
+        b.wait("the subtask is gone", "!active('Dragged')")
+        b.wait_equal("the tasks left", ["Parent", "Touched"], "names(activeRows())", timeout=1)
+    b.click("Undo", "button('Undo')")
+    b.wait("all tasks are back", "active('Parent') && parentName('Touched') && parentName('Dragged')")
+    with t.step("Make independent in the menu opened with the keyboard does what it says, also after a reload"):
+        b.js("boxOf(active('Dragged')).focus()")
+        b.press(TAB)
+        b.expect("the title has focus", "document.activeElement === titleOf(active('Dragged'))")
+        b.press(SHIFT, F10)
+        b.choose("Make independent")
+        b.wait_equal("the banner", "Now a task of its own.", moved)
+        b.wait_equal("it has no parent", "", own, "Dragged")
+        b.reload()
+        b.wait_equal("the same after a reload", "", own, "Dragged")
+    with t.step("a finger can drop a subtask on the zone too, and Undo gives it its parent back"):
+        drag_with_finger(t, "Touched")
+        b.wait_equal("the banner", "Now a task of its own.", moved)
+        b.wait_equal("it has no parent", "", own, "Touched")
+        b.click("Undo", "button('Undo')")
+        b.wait_equal("its parent after Undo", "Parent", "parentName('Touched')")
+        b.reload()
+        b.wait_equal("the same after a reload", "Parent", "parentName('Touched')")
     question = "text(dialog()?.querySelector('h2')) === 'Are all subtasks done?'"
     with t.step("checking the parent asks about its open subtasks; No leaves all open"):
         b.click("the parent's checkbox", "boxOf(active('Parent'))")
@@ -1655,6 +1892,61 @@ def subtasks(t):
         b.reload()
         b.wait("the same after a reload", "done('Parent') && done('Touched')")
         b.wait_equal("the open tasks", ["Dragged"], "names(activeRows())")
+
+
+def offline(t):
+    """The service worker and the offline page (APP008)."""
+    b = t.b
+    t.in_new_tag("travelling", "Only on the server")
+    view = b.js("location.pathname + location.search")
+    page = "[text(document.querySelector('h1')), location.pathname + location.search]"
+    with t.step("the service worker runs and has stored the two offline files, nothing else"):
+        b.wait("the worker is active and serves this page", """navigator.serviceWorker.getRegistration('/').then(
+            (found) => found?.active?.state === 'activated' && found.scope === location.origin + '/'
+                && found.active.scriptURL === location.origin + '/sw.js' && !!navigator.serviceWorker.controller)""")
+        b.reload()  # a view with a task in it, loaded through the worker
+        b.wait("the task", "active('Only on the server')")
+        stored = b.js("""(async () => {
+            const found = {};
+            for (const name of await caches.keys()) {
+                const cache = await caches.open(name);
+                for (const request of await cache.keys()) {
+                    found[new URL(request.url).pathname] = await (await cache.match(request)).text();
+                }
+            }
+            return found;
+        })()""")
+        files = {f"/{name}": (t.app.site / name).read_text() for name in ("offline.html", "offline.css")}
+        if stored != files:
+            raise CheckFailed(f"stored are {sorted(stored)}, or their text is not that of the files")
+    with t.app.stopped():
+        with t.step("with the server stopped a view shows the offline page, without any task"):
+            b.command("WebDriver:Navigate", {"url": b.base + view})
+            b.wait_equal("[the heading, the address]", ["You are offline", view], page)
+            b.expect("its stylesheet is used", "document.styleSheets[0]?.cssRules.length > 0")
+            b.expect("no task is in it", "!document.documentElement.textContent.includes('Only on the server')")
+        with t.step("Try again with the server still stopped shows the offline page again"):
+            b.js("void (window.__before = true)")
+            b.click("Try again", "button('Try again')")
+            b.wait("a new page", "!window.__before && document.readyState === 'complete'")
+            b.wait_equal("[the heading, the address]", ["You are offline", view], page)
+        with t.step("the address of the backup gives an error of the browser, not the offline page"):
+            try:
+                b.command("WebDriver:Navigate", {"url": b.base + "/settings/backup.json"})
+            except MarionetteError as error:
+                if "connectionFailure" not in str(error):
+                    raise
+            else:
+                raise CheckFailed(f"a page was shown: {b.js('text(document.body)')[:100]!r}")
+            b.command("WebDriver:Navigate", {"url": b.base + view})
+            b.wait_equal("[the heading, the address]", ["You are offline", view], page)
+        with t.step("once the server runs again, Try again leads back to the same view"):
+            t.app.start()
+            t.app.wait_ready()
+            b.click("Try again", "button('Try again')")
+            b.hydrated()
+            b.wait_equal("its tasks", ["Only on the server"], "names(activeRows())")
+            b.expect("the address is the same", "location.pathname + location.search === a", view)
 
 
 def mobile(t):
@@ -1743,7 +2035,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, repeat, edit, tags, menu, views, edit_view, event, rename_tag, delete_tag, subtasks, mobile, theme, password, logout]
+SCENARIOS = [create, check, repeat, edit, description, tags, menu, delay, views, edit_view, event, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------
@@ -1759,7 +2051,7 @@ def arguments():
     options = parser.parse_args()
     if options.list:
         for scenario in SCENARIOS:
-            print(f"{scenario.__name__:<10} {scenario.__doc__.splitlines()[0]}")
+            print(f"{scenario.__name__:<11} {scenario.__doc__.splitlines()[0]}")
         sys.exit(0)
     wanted = [name for name in options.only.split(",") if name]
     unknown = set(wanted) - {scenario.__name__ for scenario in SCENARIOS}
@@ -1788,7 +2080,7 @@ def test(options, undo):
     undo.append(database.drop)
     database.create()
     app = App(work, binary, site, database)
-    undo.append(lambda: stop_group(app.process))
+    undo.append(app.stop)
     browser = Browser(work, app)
     undo.append(lambda: stop_group(browser.process))
     app.wait_ready()
@@ -1802,7 +2094,7 @@ def test(options, undo):
         print("          nothing else can be tested without a login")
     t.scenario = "server"
     panics = [line for line in app.log_path.read_text(errors="replace").splitlines() if "panicked" in line]
-    if panics or app.process.poll() is not None:
+    if panics or not app.process or app.process.poll() is not None:
         t.fail("the server ran without a panic", " | ".join(panics[:3]) or "it stopped")
     print(
         f"{t.passed} passed, {t.failures} failed, {t.known} known bug(s), "
