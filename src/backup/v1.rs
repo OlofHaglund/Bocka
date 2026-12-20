@@ -260,7 +260,7 @@ pub struct EventTemplate {
     pub id: Option<String>,
     /// Name.
     pub name: Option<String>,
-    /// Days from start to end, both included.
+    /// Days from start to end, both included; `None` when it differs from time to time.
     pub length_days: Option<i64>,
     /// Ids of the template's tags.
     #[serde(deserialize_with = "list")]

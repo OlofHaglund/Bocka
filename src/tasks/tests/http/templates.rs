@@ -34,7 +34,7 @@ async fn tpl_world(pool: &PgPool) -> String {
     .fetch_all(pool)
     .await
     .unwrap();
-    let events: Vec<(String, i32, f64)> = sqlx::query_as(
+    let events: Vec<(String, Option<i32>, f64)> = sqlx::query_as(
         "SELECT name, length_days, extract(epoch FROM updated_at)::float8
            FROM event_templates ORDER BY id",
     )
@@ -633,6 +633,29 @@ async fn save_event_template_over_http(pool: PgPool) {
         assert_eq!(r.body, format!("ServerError|{code}"));
     }
     assert_eq!(tpl_world(&pool).await, before);
+}
+
+/// EV002 "Unknown length": the dialog's empty field is saved as no length, and the
+/// Templates page shows "Any length" for it and the days for the others.
+#[sqlx::test]
+async fn an_empty_length_is_saved_and_shown_as_any_length(pool: PgPool) {
+    let token = login(&pool).await;
+    let (_, tag) = insert_tag(&pool, "Trip").await;
+    event_template(&pool, "Vacation", &tag, "").await;
+    let router = super::app(&pool);
+    let get = async || {
+        let r = send(&router, Call::get("/templates").session(&token)).await;
+        markup(&r.body)
+    };
+    let html = get().await;
+    assert!(html.contains("3 days") && !html.contains("Any length"));
+    let body = et_body("", "Work trip", "", &tag, "during\t200\tReport");
+    let r = send(&router, api(SaveEventTemplate::PATH, body, &token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains("\"length_days\":null"), "{}", r.body);
+    let html = get().await;
+    assert!(html.contains("3 days"), "{html}");
+    assert_eq!(html.matches("Any length").count(), 1, "{html}");
 }
 
 /// EV002: an event template with every text at its maximum, in the characters that take

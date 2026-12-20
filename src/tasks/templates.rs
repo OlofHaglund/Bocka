@@ -188,7 +188,7 @@ pub struct TemplateLine {
 pub struct EventTemplateForm<'a> {
     /// The name.
     pub name: &'a str,
-    /// The length in days.
+    /// The length in days; empty when it differs from time to time.
     pub length: &'a str,
     /// Tag handles separated by whitespace.
     pub tags: &'a str,
@@ -205,8 +205,8 @@ pub struct NewEventTemplate {
     pub name: String,
     /// The lowercase name, unique among event templates.
     pub name_key: String,
-    /// Days from start to end, both included.
-    pub length: i32,
+    /// Days from start to end, both included; `None` when it differs from time to time.
+    pub length: Option<i32>,
     /// The distinct tag handles (1 to 10).
     pub tags: Vec<String>,
     /// The distinct task handles to pause (0 to 50).
@@ -278,8 +278,14 @@ pub fn validate_line(text: &str, phase: &str, days: &str) -> Result<TemplateLine
 
 /// Checks the lines against the event's length (EV001 phases): a `during` line's
 /// days must be less than `length` (0 is the start day, length − 1 the last day),
-/// else `template_offset`.
-pub fn check_line_lengths(lines: &[TemplateLine], length: i32) -> Result<(), TemplateError> {
+/// else `template_offset`. Without a length any number of days fits.
+pub fn check_line_lengths(
+    lines: &[TemplateLine],
+    length: Option<i32>,
+) -> Result<(), TemplateError> {
+    let Some(length) = length else {
+        return Ok(());
+    };
     let too_long = lines
         .iter()
         .any(|line| line.phase == Phase::During && line.days_before.is_some_and(|n| n >= length));
@@ -291,15 +297,14 @@ pub fn check_line_lengths(lines: &[TemplateLine], length: i32) -> Result<(), Tem
 }
 
 /// Validates an event template in this order: name (the view and event name
-/// rules), length (`template_length`), tags (format, at most 10, at least one:
+/// rules), length (`template_length`; empty is none), tags (format, at most 10, at least one:
 /// `event_tags`), pauses (format), task lines (with their phase and
 /// the `during` limit of the length).
 pub fn validate_event_template(
     form: &EventTemplateForm<'_>,
 ) -> Result<NewEventTemplate, TaskError> {
     let name = validate_name(form.name)?;
-    let length = parse_number(form.length, 1, LENGTH_MAX, TemplateError::Length)?
-        .ok_or(TemplateError::Length)?;
+    let length = parse_number(form.length, 1, LENGTH_MAX, TemplateError::Length)?;
     let tags = parse_tag_handles(form.tags)?;
     if tags.is_empty() {
         return Err(ViewError::EventTags.into());

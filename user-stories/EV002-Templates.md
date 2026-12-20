@@ -4,10 +4,12 @@
 
 As a user I often have reoccuring events. I would like to be able to create a template that I can use to create new events.
 
-Update: I would also like to select tasks I already have when I add tasks to an event template.
+I would also like to select tasks I already have when I add tasks to an event template.
+
+For some templates I don't know the length of the event. Example: business trips can be everything from a few days to a week.
 
 ### Decisions
-Design in [templates.md](../design/templates.md). Owner decisions: a template holds the event (length, tags, paused tasks) and a list of tasks that are created with due dates relative to the event's start; using it asks for the start date; templates are made with "Save as template" from an event and created, edited and deleted on the Templates page (TK008); "select tasks" picks from the existing active tasks and copies their title and tags into new task lines.
+Design in [templates.md](../design/templates.md). Owner decisions: a template holds the event (length, tags, paused tasks) and a list of tasks that are created with due dates relative to the event's start; using it asks for the start date; templates are made with "Save as template" from an event and created, edited and deleted on the Templates page (TK008); "select tasks" picks from the existing active tasks and copies their title and tags into new task lines; the length may be left empty when it differs from time to time (the rules for that were chosen by the team).
 
 ## Abuse Cases
 
@@ -76,6 +78,9 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - Handles: malformed, unknown, task, view and event handles all give `template_gone` for use, edit and delete.
 - Limits: the 21st event template is `template_limit`; the rate is shared with task templates.
 - Choose tasks: `list_task_choices` returns the active tasks newest first (subtasks included, completed ones not) with the title and ` #tag` per tag, only `id` and `text`; it writes nothing; 401 with no data without a session; a returned text saved as a line is accepted unchanged.
+- Unknown length: saving with an empty length round-trips as none, also through edit in both directions, "Templates" shows "Any length", and a During line may then have 0–365 days; with a length the limit is back.
+- Using such a template needs an end date (`date_invalid` without one); a During task after the chosen end is due on the last day; the dialog fills in no end date and clears one that came from another template's length.
+- A backup with and without the length restores the same; a length of 0, 367 or text is refused.
 - CSRF and session for every writing function.
 - Rendering: the create-event dialog has the Template select; the event's context menu and the event view header have "Save as template"; hostile names are escaped.
 - Backup: event templates with tags, pauses and lines are exported and restored with their ids; a backup without `event_templates` restores with none; a template naming an unknown tag or task in a backup is refused.

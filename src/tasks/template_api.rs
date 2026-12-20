@@ -59,8 +59,8 @@ pub struct EventTemplate {
     pub id: String,
     /// The name; render as text only.
     pub name: String,
-    /// Days from start to end, both included.
-    pub length_days: i32,
+    /// Days from start to end, both included; `None` when it differs from time to time.
+    pub length_days: Option<i32>,
     /// The tags, sorted by name ignoring case.
     pub tags: Vec<TagView>,
     /// Handles of the paused tasks that are still active recurring tasks (a task
@@ -189,7 +189,7 @@ pub async fn save_task_template(
 
 /// Saves an event template: a new one when `id` is empty, otherwise the template
 /// with that handle, all fields replaced (`template_gone` when unknown).
-/// `length_days` is the length in days, `tags` 1 to 10 tag handles and `pauses` any
+/// `length_days` is the length in days (empty: it differs), `tags` 1 to 10 tag handles and `pauses` any
 /// number of recurring task handles (separated by spaces). `tasks` holds the task
 /// lines, separated by a line feed; each line is an optional phase word
 /// (`before`, `start_day`, `during`, `after`; missing means `before`) and a tab,

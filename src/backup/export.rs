@@ -468,7 +468,7 @@ async fn read_task_templates(
 async fn read_event_templates(
     conn: &mut PgConnection,
 ) -> Result<Vec<v1::EventTemplate>, sqlx::Error> {
-    let rows: Vec<(i64, String, String, i32, String)> = sqlx::query_as(concat!(
+    let rows: Vec<(i64, String, String, Option<i32>, String)> = sqlx::query_as(concat!(
         "SELECT id, public_id::text, name, length_days, ",
         "to_json(created_at AT TIME ZONE 'UTC') #>> '{}'",
         " FROM event_templates ORDER BY created_at, public_id"
@@ -514,7 +514,7 @@ async fn read_event_templates(
         .map(|(id, public_id, name, length, created)| v1::EventTemplate {
             id: Some(public_id),
             name: Some(name),
-            length_days: Some(i64::from(length)),
+            length_days: length.map(i64::from),
             tags: tags.remove(&id).unwrap_or_default(),
             pauses: pauses.remove(&id).unwrap_or_default(),
             tasks: lines.remove(&id).unwrap_or_default(),

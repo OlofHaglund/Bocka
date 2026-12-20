@@ -237,7 +237,7 @@ async fn read_event_templates(
     conn: &mut PgConnection,
     only: Option<i64>,
 ) -> Result<Vec<EventTemplate>, TaskError> {
-    let rows: Vec<(i64, String, String, i32)> = sqlx::query_as(
+    let rows: Vec<(i64, String, String, Option<i32>)> = sqlx::query_as(
         "SELECT id, public_id::text, name, length_days FROM event_templates
           WHERE $1::bigint IS NULL OR id = $1
           ORDER BY name_key, id",

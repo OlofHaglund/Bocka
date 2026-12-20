@@ -314,7 +314,7 @@ fn bad_phases_and_days_in_lines() {
 
 /// templates.md: a `during` line's days are 0 to length − 1; N ≥ length is
 /// `template_offset` (at save and through the template validation). Other
-/// phases do not depend on the length.
+/// phases do not depend on the length, and without a length any number fits (EV002).
 #[test]
 fn during_days_are_limited_by_the_length() {
     let line = |phase, days| TemplateLine {
@@ -322,11 +322,18 @@ fn during_days_are_limited_by_the_length() {
         days_before: Some(days),
         phase,
     };
-    assert!(check_line_lengths(&[line(Phase::During, 6)], 7).is_ok());
-    assert!(check_line_lengths(&[line(Phase::During, 0)], 1).is_ok());
-    assert!(check_line_lengths(&[line(Phase::During, 7)], 7).is_err());
-    assert!(check_line_lengths(&[line(Phase::During, 1)], 1).is_err());
-    assert!(check_line_lengths(&[line(Phase::After, 300), line(Phase::Before, 300)], 1).is_ok());
+    assert!(check_line_lengths(&[line(Phase::During, 6)], Some(7)).is_ok());
+    assert!(check_line_lengths(&[line(Phase::During, 0)], Some(1)).is_ok());
+    assert!(check_line_lengths(&[line(Phase::During, 7)], Some(7)).is_err());
+    assert!(check_line_lengths(&[line(Phase::During, 1)], Some(1)).is_err());
+    assert!(
+        check_line_lengths(
+            &[line(Phase::After, 300), line(Phase::Before, 300)],
+            Some(1)
+        )
+        .is_ok()
+    );
+    assert!(check_line_lengths(&[line(Phase::During, 365)], None).is_ok());
     let tag = "00000000-0000-4000-8000-000000000001";
     let form = |tasks| EventTemplateForm {
         name: "Trip",

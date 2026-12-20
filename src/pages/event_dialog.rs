@@ -8,7 +8,8 @@
 //! When creating, a **Template** select at the top (EV002, `design/templates.md`) lists the event
 //! templates: choosing one fills the name, the tags and the paused tasks (only
 //! those still in the checklist) and shows the template's task lines read-only;
-//! picking a start date then sets the end date to start + length - 1. Every field
+//! picking a start date then sets the end date to start + length - 1, unless the
+//! template has no length: then the owner chooses the end date. Every field
 //! can still be changed; choosing "None" again clears what the template filled.
 //! The chosen template's handle is sent with `create_event`, which creates the
 //! lines' tasks.
@@ -37,8 +38,10 @@ use crate::tasks::{
 };
 
 /// The end date of an event of `length` days that starts on `start` (date text),
-/// or `None` when the start is not a date or the end does not fit.
-fn end_of(start: &str, length: i32) -> Option<String> {
+/// or `None` when the length is not known, the start is not a date or the end does
+/// not fit.
+fn end_of(start: &str, length: Option<i32>) -> Option<String> {
+    let length = length?;
     let start = parse_date(start).ok().flatten()?;
     add_days(start, i64::from(length) - 1).map(|d| d.to_string())
 }
@@ -206,6 +209,16 @@ pub fn EventDialog(state: EventDialogState, #[prop(into)] today: Signal<String>)
             .get()
             .and_then(|list| list.into_iter().find(|t| t.id == id))
     });
+    // The end date that was last filled in from a template's length. Filling in `None`
+    // clears the end date only while it is still that one, never the owner's own.
+    let filled_end = StoredValue::new(None::<String>);
+    let fill_end = move |date: Option<String>| {
+        let own = filled_end.get_value() != Some(end.get_untracked());
+        if date.is_some() || !own {
+            end.set(date.clone().unwrap_or_default());
+        }
+        filled_end.set_value(date);
+    };
     // Fills the fields when a template is chosen; clears them when "None" is
     // chosen again. The effect's value is the template that was filled last.
     Effect::new(move |previous: Option<Option<EventTemplate>>| {
@@ -232,14 +245,13 @@ pub fn EventDialog(state: EventDialogState, #[prop(into)] today: Signal<String>)
                         .cloned()
                         .collect(),
                 );
-                if let Some(end_date) = end_of(&start.get_untracked(), t.length_days) {
-                    end.set(end_date);
-                }
+                fill_end(end_of(&start.get_untracked(), t.length_days));
             }
             None if previous.as_ref().is_some_and(Option::is_some) => {
                 name.set(String::new());
                 tags.set(Vec::new());
                 paused.set(Vec::new());
+                fill_end(None);
             }
             _ => {}
         }
@@ -250,7 +262,7 @@ pub fn EventDialog(state: EventDialogState, #[prop(into)] today: Signal<String>)
             .get_untracked()
             .and_then(|t| end_of(&date, t.length_days))
         {
-            end.set(end_date);
+            fill_end(Some(end_date));
         }
         start.set(date);
     });

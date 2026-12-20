@@ -83,7 +83,7 @@ pub fn task_error_message(code: &str) -> &'static str {
         "template_offset" => {
             "Enter the number of days as a whole number from 0 to 365 (During: less than the length; On the start day: 0 or empty)."
         }
-        "template_length" => "An event template must last from 1 to 366 days.",
+        "template_length" => "The length must be from 1 to 366 days, or empty if it differs.",
         "template_name_taken" => "You already have an event template with that name.",
         "template_tasks" => "An event template can have at most 50 tasks.",
         "template_text_long" => {

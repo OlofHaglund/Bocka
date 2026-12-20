@@ -241,7 +241,8 @@ pub fn EventTemplateDialog(
         name.set(template.map(|t| t.name.clone()).unwrap_or_default());
         length.set(
             template
-                .map(|t| t.length_days.to_string())
+                .and_then(|t| t.length_days)
+                .map(|n| n.to_string())
                 .unwrap_or_default(),
         );
         tags.set(template.map(|t| t.tags.clone()).unwrap_or_default());
@@ -390,8 +391,10 @@ pub fn EventTemplateDialog(
                 <label for="event-template-length">"Length (days)"</label>
                 <input id="event-template-length" type="number" min="1" max="366" step="1"
                     inputmode="numeric" autocomplete="off" class="repeat-number"
+                    aria-describedby="event-template-length-hint"
                     prop:value=move || length.get()
                     on:input=move |ev| length.set(event_target_value(&ev))/>
+                <p id="event-template-length-hint" class="muted">"Leave empty if it differs from time to time."</p>
                 <div class="detail-tags">
                     <span class="label">"Tags"</span>
                     <TagChips tags=tags id_prefix="event-template" on_remove=remove_tag/>

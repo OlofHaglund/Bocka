@@ -852,6 +852,17 @@ class Run:
         self.b.press(CONTROL, "a")
         self.b.type(what, field, new)
 
+    def pick_date(self, field, date):
+        """Picks a day of this month or the next in a calendar of the open dialog."""
+        b = self.b
+        b.click(f"the {field} button", f"document.getElementById('{field}_button')")
+        day = "dialog().querySelector(`.calendar-day[aria-label=\"${a}\"]`)"
+        b.wait("the calendar", "dialog().querySelector('.calendar')")
+        if not b.js(day, date.isoformat()):
+            b.click("the next month", "dialog().querySelector('.calendar [aria-label=\"Next month\"]')")
+        b.click(f"the day {date}", day, date.isoformat())
+        b.wait("the calendar is closed", "!dialog().querySelector('.calendar')")
+
     def fill_password(self, *fields, password=None):
         """Types the owner's password (or `password`) into the fields, once the code
         of the page runs."""
@@ -1664,15 +1675,7 @@ def event(t):
     tag_view = b.js("location.search")
     due = "text(active('Take out the trash')?.querySelector('.task-due'))"
 
-    def pick(field, date):
-        """Picks a day in the calendar of the open dialog."""
-        b.click(f"the {field} button", f"document.getElementById('{field}_button')")
-        day = "dialog().querySelector(`.calendar-day[aria-label=\"${a}\"]`)"
-        b.wait("the calendar", "dialog().querySelector('.calendar')")
-        if not b.js(day, date.isoformat()):
-            b.click("the next month", "dialog().querySelector('.calendar [aria-label=\"Next month\"]')")
-        b.click(f"the day {date}", day, date.isoformat())
-        b.wait("the calendar is closed", "!dialog().querySelector('.calendar')")
+    pick = t.pick_date
 
     def tick():
         b.click("the paused task", "all('.event-pauses label', dialog())"
@@ -1790,6 +1793,123 @@ def event(t):
         b.click("Delete", "button('Delete', dialog())")
         b.wait("the event is gone", "!dialog() && !paneEvent('Short trip')")
         due_is(old, "the old due date")
+
+
+def any_length(t):
+    """An event template without a length, and the end date it leaves open (EV002)."""
+    b = t.b
+    t.in_new_tag("business", "Not in an event")
+    today = datetime.date.fromisoformat(b.js("new Date().toLocaleDateString('sv')"))
+    day = lambda n: today + datetime.timedelta(days=n)
+    text_of = lambda date: date.isoformat() if date else ""
+    dates = "['event_start', 'event_end'].map((name) => dialog().querySelector(`[name=${name}]`).value)"
+    item = "text(all('.template-item').find((el) => text(el).startsWith(a)))"
+
+    def open_templates():
+        b.command("WebDriver:Navigate", {"url": b.base + "/templates"})
+        b.wait("the code of the page runs", "codeRuns()")
+
+    def template(name):
+        b.click(f"the template {name}", "all('option', document.getElementById('event-template')).find((el) => text(el) === a)", name)
+        b.wait_equal("the name", "" if name == "None" else name, "value('event-name')")
+
+    def dates_are(start, end):
+        b.settle()
+        b.wait_equal("the dates", [text_of(start), text_of(end)], dates)
+
+    def new_event():
+        """The dialog with nothing left from before."""
+        b.reload()
+        b.click("Create new Event", "button('Create new Event')")
+        b.wait("the templates", "all('option', document.getElementById('event-template')).length >= 3")
+
+    other = t.app.login(t.password)
+    t.app.call("save_event_template", other, id="", name="Fixed trip", length_days="3",
+               tags=t.tag_handle("business"), pauses="", tasks="")
+    with t.step("a template is saved with an empty length, which its hint allows, and reads Any length"):
+        open_templates()
+        b.click("the button for a new event template",
+                "document.getElementById('event-templates-heading').parentElement.querySelector(':scope > button')")
+        t.replace_text("the name", "event-template-name", "Open trip")
+        b.wait_equal("the hint of the length", "Leave empty if it differs from time to time.",
+                     "text(document.getElementById(document.getElementById('event-template-length').getAttribute('aria-describedby')))")
+        b.click("the + button", "dialog().querySelector('.tag-add')")
+        b.type("the tag field", "document.getElementById('event-template-tag-input')", "busin")
+        b.wait_equal("the tags to choose", ["#business"], "options('event-template-tag-list')")
+        b.press(DOWN)
+        b.press(ENTER)
+        b.wait_equal("the chosen tag", 1, "all('.chip', dialog()).length")
+        b.click("Save", "button('Save', dialog())")
+        b.wait("the dialog is closed", "!dialog()")
+        b.wait("Any length in the list", f"{item}?.includes('Any length')", "Open trip")
+        b.expect("the other one has its days", f"{item}.includes('3 days')", "Fixed trip")
+    with t.step("Edit gives it a length and takes it away again"):
+        for length, shown in (("5", "5 days"), ("", "Any length")):
+            b.click("Edit", "button('Edit', all('.template-item').find((el) => text(el).startsWith('Open trip')))")
+            b.wait_equal("the name", "Open trip", "value('event-template-name')")
+            if length:
+                b.expect("the length is empty", "value('event-template-length') === ''")
+                t.replace_text("the length", "event-template-length", length)
+            else:
+                b.expect("the length is there", "value('event-template-length') === '5'")
+                t.replace_text("the length", "event-template-length", BACKSPACE)
+            b.click("Save", "button('Save', dialog())")
+            b.wait("the dialog is closed", "!dialog()")
+            b.wait(f"{shown} in the list", f"{item}?.includes('{shown}')", "Open trip")
+    handle = next(e["id"] for e in t.app.call("list_templates", other)["events"] if e["name"] == "Open trip")
+    t.app.call("save_event_template", other, id=handle, name="Open trip", length_days="", pauses="",
+               tags=t.tag_handle("business"),
+               tasks="1\tPack\nduring\t1\tMeet\nduring\t200\tReport\nafter\t0\tUnpack")
+    with t.step("an end date chosen by hand stays when the template without a length is chosen first"):
+        new_event()
+        t.pick_date("event_start", today)
+        t.pick_date("event_end", day(5))
+        template("Open trip")
+        dates_are(today, day(5))
+        t.pick_date("event_start", day(1))
+        dates_are(day(1), day(5))
+    with t.step("a template with a length fills in the end date, the one without clears it"):
+        new_event()
+        t.pick_date("event_start", today)
+        template("Fixed trip")
+        dates_are(today, day(2))
+        template("Open trip")
+        dates_are(today, None)
+        template("Fixed trip")
+        dates_are(today, day(2))
+    with t.step("an end date chosen by hand after a template with a length stays too"):
+        new_event()
+        template("Fixed trip")
+        t.pick_date("event_start", today)
+        t.pick_date("event_end", day(5))
+        template("Open trip")
+        dates_are(today, day(5))
+    with t.step("an end date from a length is cleared with None in between as well"):
+        new_event()
+        t.pick_date("event_start", today)
+        template("Fixed trip")
+        template("None")
+        template("Open trip")
+        dates_are(today, None)
+    with t.step("Use leaves the end date empty when the start is picked, and it is required"):
+        open_templates()
+        b.click("Use", "button('Use', all('.template-item').find((el) => text(el).startsWith('Open trip')))")
+        b.wait_equal("the name", "Open trip", "value('event-name')")
+        t.pick_date("event_start", today)
+        dates_are(today, None)
+        b.click("Create", "button('Create', dialog())")
+        b.wait("the error", "all('.error-banner', dialog()).some((el) => seen(el) && text(el))")
+        dates_are(today, None)
+    with t.step("the event gets its tasks, During after the end due on the last day"):
+        t.pick_date("event_end", day(3))
+        b.click("Create", "button('Create', dialog())")
+        b.wait_path("/[?]view=event:[0-9a-f-]{36}")
+        want = {"Pack": day(-1), "Meet": day(1), "Report": day(3), "Unpack": day(4)}
+        for title, date in want.items():
+            b.wait(f"the task {title}", "active(a)", title)
+            t.open_task(title)
+            b.wait_equal(f"the due date of {title}", date.isoformat(), "dialog().querySelector('[name=detail_due]').value")
+            t.close_dialog()
 
 
 def old_events(t):
@@ -2404,7 +2524,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, repeat, calendar, edit, description, tags, menu, delay, views, edit_view, event, old_events, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
+SCENARIOS = [create, check, repeat, calendar, edit, description, tags, menu, delay, views, edit_view, event, any_length, old_events, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------

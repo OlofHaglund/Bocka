@@ -41,12 +41,12 @@ struct DeleteTarget {
     name: String,
 }
 
-/// "N days", "1 day".
-fn days(n: i32) -> String {
-    if n == 1 {
-        "1 day".to_owned()
-    } else {
-        format!("{n} days")
+/// The length of an event template: "N days", "1 day", or "Any length" without one.
+fn days(length: Option<i32>) -> String {
+    match length {
+        None => "Any length".to_owned(),
+        Some(1) => "1 day".to_owned(),
+        Some(n) => format!("{n} days"),
     }
 }
 
