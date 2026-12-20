@@ -66,7 +66,9 @@ Settings:
 - Every `uses:` pinned to a full commit SHA with the version in a comment.
 - `${{ }}` expressions only in `env:`, `with:`, `if:` and job settings, never inside `run:` scripts.
 
-## Owner setup (README)
+## Owner setup
+
+These settings live on GitHub, so no check in the repository can see them. The owner confirmed on 2026-12-20 that they are in place; look at them again when the repository moves or gets a new owner.
 
 - Create the `release` environment with `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`; set the `DOCKERHUB_NAMESPACE` variable.
 - Rulesets: protect `main` (pull requests, no force push) and `v*` tags (only the owner may create; no deletion or update).
