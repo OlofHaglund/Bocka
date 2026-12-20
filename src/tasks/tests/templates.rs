@@ -1366,10 +1366,6 @@ async fn event_template_rules_give_their_codes_and_write_nothing(pool: PgPool) {
         .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let pauses51: String = (0..51)
-        .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
-        .collect::<Vec<_>>()
-        .join(" ");
     let lines51 = vec!["x"; 51].join("\n");
     let long = "n".repeat(51);
     let before = world(&pool).await;
@@ -1392,7 +1388,6 @@ async fn event_template_rules_give_their_codes_and_write_nothing(pool: PgPool) {
         (et("v", "3", UNKNOWN, "", ""), "tag_gone"),
         (et("v", "3", "zzz", "", ""), "tag_gone"),
         (et("v", "3", &rec, "", ""), "tag_gone"),
-        (et("v", "3", &tag, &pauses51, ""), "event_pauses"),
         (et("v", "3", &tag, &nonrec, ""), "task_gone"),
         (et("v", "3", &tag, &done, ""), "task_gone"),
         (et("v", "3", &tag, UNKNOWN, ""), "task_gone"),

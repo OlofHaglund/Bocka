@@ -479,7 +479,7 @@ async fn every_rule_of_creating_holds_for_an_edit(pool: PgPool) {
             .join(" ")
     };
     let (long, huge) = ("n".repeat(51), "x".repeat(10_000));
-    let (eleven, fifty_one) = (many(11), many(51));
+    let eleven = many(11);
     let tag_unknown = format!("{t} {UNKNOWN}");
     let task_unknown = format!("{p} {UNKNOWN}");
     let task_plain = format!("{p} {plain}");
@@ -525,7 +525,6 @@ async fn every_rule_of_creating_holds_for_an_edit(pool: PgPool) {
         cases.push((EventForm { tags, ..x }, want));
     }
     for (pauses, want) in [
-        (fifty_one.as_str(), "event_pauses"),
         (UNKNOWN, "task_gone"),
         ("1", "task_gone"),
         ("'; DROP TABLE tasks;--", "task_gone"),
@@ -634,40 +633,6 @@ async fn pauses_of_finished_tasks_survive(pool: PgPool) {
     assert_eq!(pauses, want);
     check(&pool, &plain, true, Some(NOW)).await;
     assert_eq!(due(&pool, &plain).await, "2026-11-30", "still skipped");
-}
-
-/// An event pauses at most 50 tasks (`design/events.md`), also through an edit made
-/// while one of them was completed.
-#[sqlx::test]
-async fn an_edit_never_leaves_more_than_fifty_active_pauses(pool: PgPool) {
-    let (_, tag) = insert_tag(&pool, "T").await;
-    let once = RecurFields {
-        until: "2026-11-09",
-        ..MONDAYS
-    };
-    let mut tasks = Vec::new();
-    for i in 0..51 {
-        tasks.push(repeating(&pool, &format!("t{i}"), "2026-11-09", once).await);
-    }
-    let (first, others) = (tasks[..50].join(" "), tasks[1..].join(" "));
-    let trip = form("Trip", "2027-01-01", "2027-01-05", &tag, &first);
-    let ev = event(&pool, &trip).await;
-    check(&pool, &tasks[0], true, Some(NOW)).await;
-    let change = EventForm {
-        pauses: &others,
-        ..trip
-    };
-    save(&pool, &ev, &change).await;
-    check(&pool, &tasks[0], false, Some(NOW)).await;
-    // What the dialog reads must be possible to save again.
-    let read = get_event(&pool, &ev).await.unwrap();
-    let pauses = read.pauses.join(" ");
-    let same = EventForm {
-        pauses: &pauses,
-        ..trip
-    };
-    let r = update_event(&pool, &ev, &same, Some(NOW)).await;
-    assert_eq!(code(&r), "ok", "{} pauses", read.pauses.len());
 }
 
 /// EV003: a tag that only this event used is deleted when removed; one that a task, a

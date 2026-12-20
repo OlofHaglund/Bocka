@@ -635,12 +635,13 @@ async fn save_event_template_over_http(pool: PgPool) {
     assert_eq!(tpl_world(&pool).await, before);
 }
 
-/// EV002: the largest event template the rules allow fits in one request: every
-/// field at its maximum and in the characters that take most room (12 bytes each when
-/// percent-encoded): an emoji name, 10 tags, 50 paused tasks and 50 task lines of
-/// 200 emoji with the longest phase and offset. All of it is stored.
+/// EV002: an event template with every text at its maximum, in the characters that take
+/// most room (12 bytes each when percent-encoded), fits in one request together with
+/// 50 paused tasks: an emoji name, 10 tags and 50 task lines of 200 emoji with the
+/// longest phase and offset. All of it is stored. (500 paused tasks with ordinary
+/// text: `many_pauses.rs`.)
 #[sqlx::test]
-async fn the_largest_event_template_fits_in_one_request(pool: PgPool) {
+async fn the_longest_texts_of_an_event_template_fit_in_one_request(pool: PgPool) {
     let token = login(&pool).await;
     let mut tag_handles = Vec::new();
     for i in 0..10 {

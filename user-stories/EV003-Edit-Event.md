@@ -36,7 +36,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Script with a session; a changed backup file.
 - **Target asset:** The rules for events and stored dates.
 - **Goal:** Store through an edit or a restore what a create refuses.
-- **Abuse path:** 1) Save no tags, 51 pauses, a taken name, reversed dates, unknown handles, or the handle of a view, tag or task. 2) Restore a file with only one of the two moved dates, or with impossible dates.
+- **Abuse path:** 1) Save no tags, a taken name, reversed dates, unknown handles, or the handle of a view, tag or task. 2) Restore a file with only one of the two moved dates, or with impossible dates.
 - **Impact:** M. **Likelihood:** L.
 
 ## Mitigations
@@ -59,7 +59,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - A task whose date or rule the owner changed, a delayed task, a checked, completed or unpaused task stays.
 - Every rule of `create_event` gives the same code and changes nothing; editing works with 20 views and is not limited by the creation rate; the event may keep its name, also in another case.
 - A task the owner put inside one event stays there when another event that pauses it changes or is deleted.
-- A pause of a task that is completed or no longer repeats survives an edit, unless the event would get more than 50 pauses.
+- A pause of a task that is completed or no longer repeats survives an edit.
 - A tag that only this event used is deleted when removed; one still used stays.
 - The handle of a view, tag or task, an unknown or malformed handle is `view_gone` for both functions.
 - Foreign, `null` or missing `Origin` (`update_event`), or no session (both): nothing is changed or returned.

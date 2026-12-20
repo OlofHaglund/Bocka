@@ -253,26 +253,36 @@ async fn an_old_file_with_stale_pauses_restores_without_them(pool: PgPool) {
     assert_eq!(after["tasks"].as_array().unwrap().len(), 3);
 }
 
-/// The limit of 50 pauses counts the active ones: with 50 of them and more stale ones a
-/// file restores, with 51 it is refused and changes nothing.
+/// EV001, EV002: an event and an event template that pause all 500 active tasks survive a
+/// round trip; stale pauses of the event are still left out.
 #[sqlx::test]
-async fn only_active_pauses_count_for_the_limit(pool: PgPool) {
+async fn five_hundred_pauses_survive_a_round_trip(pool: PgPool) {
     let (router, token) = owner(&pool).await;
-    let tasks = |active: u32| -> Vec<Value> {
-        (1..=active)
-            .map(|n| weekly(n, true))
-            .chain((61..=63).map(|n| weekly(n, false)))
-            .chain([task(64, "no rule")])
-            .collect()
-    };
-    restore_ok(&router, &token, &pausing(tasks(50))).await;
-    let want: Vec<String> = (101..=150).map(id).collect();
+    let want: Vec<String> = (101..=600).map(id).collect();
+    let tasks = (1..=500)
+        .map(|n| weekly(n, true))
+        .chain((501..=560).map(|n| weekly(n, false)))
+        .collect();
+    let mut file = pausing(tasks);
+    set(
+        &mut file,
+        "event_templates",
+        json!([{
+            "id": id(9001), "name": "Trip", "length_days": 7, "tags": [id(1)],
+            "pauses": want, "tasks": [], "created_at": "2026-04-03T09:00:00Z"
+        }]),
+    );
+    restore_ok(&router, &token, &file).await;
     assert_eq!(stored_pauses(&pool).await, want);
-    let before = exported(&router, &token).await;
-    let reply = restore(&router, Restore::new(&token, bytes(&pausing(tasks(51))))).await;
-    let code = error_code(&reply);
-    assert!(code.starts_with("event_pauses"), "{code}");
-    assert_eq!(exported(&router, &token).await, before);
+    let first = exported(&router, &token).await;
+    for list in ["events", "event_templates"] {
+        let mut pauses: Vec<String> =
+            serde_json::from_value(first[list][0]["pauses"].clone()).unwrap();
+        pauses.sort();
+        assert_eq!(pauses, want, "{list}");
+    }
+    restore_ok(&router, &token, &first).await;
+    assert_eq!(exported(&router, &token).await, first);
 }
 
 /// The export leaves out the pauses of a completed task and of one whose rule was

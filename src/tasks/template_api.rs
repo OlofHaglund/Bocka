@@ -189,8 +189,8 @@ pub async fn save_task_template(
 
 /// Saves an event template: a new one when `id` is empty, otherwise the template
 /// with that handle, all fields replaced (`template_gone` when unknown).
-/// `length_days` is the length in days, `tags` 1 to 10 tag handles and `pauses` up
-/// to 50 recurring task handles (separated by spaces). `tasks` holds the task
+/// `length_days` is the length in days, `tags` 1 to 10 tag handles and `pauses` any
+/// number of recurring task handles (separated by spaces). `tasks` holds the task
 /// lines, separated by a line feed; each line is an optional phase word
 /// (`before`, `start_day`, `during`, `after`; missing means `before`) and a tab,
 /// then the line's days for that phase (empty: no due date), a tab, and the text

@@ -2,15 +2,14 @@
 //! tasks to pause. Pure functions, no database. The name rules are those of a view
 //! name (events and custom views share one name space).
 
+use std::collections::HashSet;
+
 use super::{
     custom_views::{ViewError, parse_tag_handles, validate_name},
     error::TaskError,
     tags::name_key,
     validation::{CalDate, DateError, parse_date, parse_handle},
 };
-
-/// Most tasks one event can pause.
-pub const MAX_EVENT_PAUSES: usize = 50;
 
 /// The request values of `create_event`, all as typed (text).
 #[derive(Debug, Clone, Copy)]
@@ -40,7 +39,7 @@ pub struct NewEvent {
     pub end: CalDate,
     /// The distinct tag handles (1 to 10).
     pub tags: Vec<String>,
-    /// The distinct task handles to pause (0 to [`MAX_EVENT_PAUSES`]).
+    /// The distinct task handles to pause (none is fine).
     pub pauses: Vec<String>,
 }
 
@@ -50,18 +49,16 @@ fn required_date(raw: &str) -> Result<CalDate, DateError> {
 }
 
 /// Parses the task handles to pause: each must be well formed (else
-/// [`TaskError::Gone`]), duplicates count once, at most [`MAX_EVENT_PAUSES`]
-/// remain ([`ViewError::EventPauses`]).
+/// [`TaskError::Gone`]), duplicates count once. There is no limit of its own: only
+/// active recurring tasks can be paused, and the number of active tasks is limited.
 pub fn parse_pause_handles(raw: &str) -> Result<Vec<String>, TaskError> {
+    let mut seen: HashSet<String> = HashSet::new();
     let mut handles: Vec<String> = Vec::new();
     for word in raw.split_whitespace() {
         let handle = parse_handle(word).ok_or(TaskError::Gone)?;
-        if !handles.contains(&handle) {
+        if seen.insert(handle.clone()) {
             handles.push(handle);
         }
-    }
-    if handles.len() > MAX_EVENT_PAUSES {
-        return Err(ViewError::EventPauses.into());
     }
     Ok(handles)
 }

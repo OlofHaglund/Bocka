@@ -67,7 +67,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A6 | `list_task_choices` requires a session and only reads; texts are shown as text nodes only; a copied line passes the same rules as a typed one at save. | Tests: no session gives 401 and no data; a copied text is stored through the normal rules. |
 
 ### Validation checks (tests)
-- Save: valid template round-trips through `list_templates`; each rule gives its code and writes nothing (name empty, 51 characters, Cc/Cf, duplicate name in another case, length 0 and 367, no tag and 11 tags, unknown tag, 51 pauses, non-recurring task, 51 task lines, a line with a bad text, days −1 and 366).
+- Save: valid template round-trips through `list_templates`; each rule gives its code and writes nothing (name empty, 51 characters, Cc/Cf, duplicate name in another case, length 0 and 367, no tag and 11 tags, unknown tag, non-recurring task, 51 task lines, a line with a bad text, days −1 and 366).
 - Use: `create_event` with the template and start S creates the event and one task per line, due S − N (none when N is none), with the line's tags plus the event's tags, no start date, rule or reminder; the tasks are in the event view; a line whose tags and the event's tags are more than 10 gives `tag_count`; a due date before 2000-01-01 gives `date_range`.
 - All or nothing: with `task_limit`, `task_total`, `tag_limit`, `event_limit` or `view_rate` reached, nothing is written (no event, no task, no tag).
 - The tags and pauses sent with the form are used, not the template's; the dialog prefill lists only active recurring tasks.

@@ -43,8 +43,6 @@ pub enum ViewError {
     Rate,
     /// An event has no tag (EV001).
     EventTags,
-    /// An event pauses more than the allowed number of tasks (EV001).
-    EventPauses,
 }
 
 impl ViewError {
@@ -63,7 +61,6 @@ impl ViewError {
             Self::EventLimit => "event_limit",
             Self::Rate => "view_rate",
             Self::EventTags => "event_tags",
-            Self::EventPauses => "event_pauses",
         }
     }
 }

@@ -11,7 +11,7 @@ use super::api::{EventDetail, EventLink, RecurringTask, TaskDetail};
 /// Creates an event for the signed-in user. All parameters are text so that
 /// parsing and every error code stay under the server's control: `start_date` and
 /// `end_date` are the date field texts (both required); `tags` is 1 to 10 tag
-/// handles and `pauses` up to 50 recurring task handles, each separated by
+/// handles and `pauses` any number of recurring task handles, each separated by
 /// spaces. `template` is the handle of an event template (EV002; missing or empty:
 /// none): one task per task line is created with the event's tags, all or nothing;
 /// an unknown or malformed handle is `template_gone`. Runs the `Origin` guard

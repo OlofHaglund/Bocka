@@ -553,10 +553,6 @@ async fn invalid_events_are_rejected_and_write_nothing(pool: PgPool) {
         .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let fifty_one: String = (1..=51)
-        .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
-        .collect::<Vec<_>>()
-        .join(" ");
     let huge = "x".repeat(10_000);
     let tag_unknown = format!("{tag} {UNKNOWN}");
     let rec_unknown = format!("{rec} {UNKNOWN}");
@@ -591,7 +587,6 @@ async fn invalid_events_are_rejected_and_write_nothing(pool: PgPool) {
         (form(ok.0, ok.1, ok.2, UNKNOWN, ""), "tag_gone"),
         (form(ok.0, ok.1, ok.2, "1", ""), "tag_gone"),
         (form(ok.0, ok.1, ok.2, "zzz", ""), "tag_gone"),
-        (form(ok.0, ok.1, ok.2, &tag, &fifty_one), "event_pauses"),
         (form(ok.0, ok.1, ok.2, &tag, UNKNOWN), "task_gone"),
         (form(ok.0, ok.1, ok.2, &tag, "zzz"), "task_gone"),
         (form(ok.0, ok.1, ok.2, &tag, "1"), "task_gone"),
@@ -610,33 +605,19 @@ async fn invalid_events_are_rejected_and_write_nothing(pool: PgPool) {
         assert_eq!(code(&r), *expected, "{f:?}");
     }
     assert_eq!(dump(&pool).await, before);
-    // Exactly 50 pauses and 10 tags are fine.
-    let mut many = Vec::new();
-    for i in 0..50 {
-        many.push(
-            recurring_at(
-                &pool,
-                &format!("r{i}"),
-                "2027-02-01",
-                WEEKLY_MON,
-                NOW - 1_000_000 + 61 * i,
-            )
-            .await
-            .1,
-        );
-    }
+    // Exactly 10 tags are fine.
     let mut tags = Vec::new();
     for i in 0..10 {
         tags.push(insert_tag(&pool, &format!("t{i}")).await.1);
     }
     let r = create_event(
         &pool,
-        &form("Max", ok.1, ok.2, &tags.join(" "), &many.join(" ")),
+        &form("Max", ok.1, ok.2, &tags.join(" "), &rec),
         Some(NOW),
     )
     .await
     .unwrap();
-    assert_eq!(r.paused, 50);
+    assert_eq!(r.paused, 1);
 }
 
 /// EV001-A2: names are unique among views and events ignoring case, in both

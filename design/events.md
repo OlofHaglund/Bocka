@@ -24,10 +24,9 @@ recurrence in [recurrence.md](recurrence.md).
 | Name | Required, same rules as a view name (1–50 characters, no Cc/Cf); unique together with the custom view names, ignoring case (`view_name_taken`). |
 | Start date, end date | Required, `YYYY-MM-DD` in the task date range; the start is not after the end (`date_order`). |
 | Tags | 1 to 10 existing tags (chosen like in the create-view dialog). A task is **part of the event** when it has at least one of them. |
-| Paused tasks | A checklist of the active recurring tasks (title, rule description), none selected by default. At most 50 (`event_pauses`). |
+| Paused tasks | A checklist of the active recurring tasks (title, rule description), none selected by default. All of them can be paused: there is no limit but the 500 active tasks (owner decision, 2026-12-20). |
 
-Errors use the existing view and date codes plus `event_tags` (no tag) and
-`event_pauses`. Created with a Create button, in the instance lock. At most
+Errors use the existing view and date codes plus `event_tags` (no tag). Created with a Create button, in the instance lock. At most
 **100 events** (`event_limit`; owner decision, 2026-12-20: not counted with the
 custom views), and 5 views and events together per minute (`view_rate`).
 

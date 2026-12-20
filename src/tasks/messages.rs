@@ -59,7 +59,6 @@ pub fn task_error_message(code: &str) -> &'static str {
         "view_rate" => "Too many new views or events. Wait a minute and try again.",
         "event_limit" => "You have reached the limit of 100 events.",
         "event_tags" => "Choose at least one tag for the event.",
-        "event_pauses" => "An event can pause at most 50 tasks.",
         "event_gone" => "That event could not be found.",
         "event_not_member" => {
             "That task is not part of the event. Add one of the event's tags first."

@@ -23,6 +23,7 @@ mod edit_view;
 mod events;
 mod list;
 mod malformed;
+mod many_pauses;
 mod mobile;
 mod overdue;
 mod pages;

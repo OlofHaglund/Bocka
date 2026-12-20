@@ -136,7 +136,7 @@ UI: title, description, dates and their range and order, recurrence
 tags with `/` included, TA003) and case uniqueness, view and event names and their uniqueness, view conditions,
 event period, the limits (2000 tasks, 500 active, 100 tags counting the missing
 parents of sub tags that the restore creates (TA003), 10 tags per task
-or view, 20 views, 100 events, 50 pauses per event), and the template
+or view, 20 views, 100 events), and the template
 rules of the template dialogs (text, offsets 0–365, length 1–366, at most 50 task
 lines, event template names unique ignoring case, 100 task templates and 20 event
 templates; codes `template_*`). Also:

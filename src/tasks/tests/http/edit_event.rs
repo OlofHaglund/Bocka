@@ -209,10 +209,6 @@ async fn refusals_carry_only_a_code(pool: PgPool) {
     let tag = tag_handle(&pool, "tag1").await;
     let before = stored(&pool).await;
     let router = super::app(&pool);
-    let fifty_one: Vec<String> = (1..=51)
-        .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
-        .collect();
-    let fifty_one = fifty_one.join(" ");
     let reversed = (DATES.1, DATES.0);
     let (bad, gone) = (StatusCode::BAD_REQUEST, StatusCode::NOT_FOUND);
     for (name, dates, tags, pauses, status, code) in [
@@ -224,7 +220,6 @@ async fn refusals_carry_only_a_code(pool: PgPool) {
         ("x", ("", DATES.1), &tag, &task, bad, "date_invalid"),
         ("x", DATES, "", &task, bad, "event_tags"),
         ("x", DATES, UNKNOWN, &task, gone, "tag_gone"),
-        ("x", DATES, &tag, &fifty_one, bad, "event_pauses"),
         ("x", DATES, &tag, &plain, gone, "task_gone"),
     ] {
         let change = body(&event, name, dates, tags, pauses);

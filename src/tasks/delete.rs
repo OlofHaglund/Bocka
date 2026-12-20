@@ -19,7 +19,6 @@ use sqlx::{PgConnection, PgPool};
 
 use super::{
     error::TaskError,
-    events::MAX_EVENT_PAUSES,
     phases::Phase,
     service::{MAX_ACTIVE_TASKS, MAX_TOTAL_TASKS, find_task, lock_instance},
     subtask_store::link_facts,
@@ -425,8 +424,7 @@ async fn relink_tags(
     Ok(ids)
 }
 
-/// Pauses the task again for the events that still exist and have room (an event
-/// pauses at most [`MAX_EVENT_PAUSES`] tasks).
+/// Pauses the task again for the events that still exist.
 async fn restore_pauses(
     conn: &mut PgConnection,
     task_id: i64,
@@ -436,12 +434,10 @@ async fn restore_pauses(
     sqlx::query(
         "INSERT INTO event_pauses (event_id, task_id)
          SELECT e.id, $1 FROM events e
-          WHERE e.public_id = ANY($2::uuid[])
-            AND (SELECT count(*) FROM event_pauses p WHERE p.event_id = e.id) < $3",
+          WHERE e.public_id = ANY($2::uuid[])",
     )
     .bind(task_id)
     .bind(&handles)
-    .bind(MAX_EVENT_PAUSES as i64)
     .execute(&mut *conn)
     .await?;
     Ok(())

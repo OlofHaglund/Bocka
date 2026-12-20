@@ -168,10 +168,6 @@ async fn invalid_events_are_rejected_with_codes_and_write_nothing(pool: PgPool) 
         .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let fifty_one: String = (1..=51)
-        .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
-        .collect::<Vec<_>>()
-        .join(" ");
     let (s, e) = ("2026-12-01", "2026-12-05");
     let bad = StatusCode::BAD_REQUEST;
     let gone = StatusCode::NOT_FOUND;
@@ -197,7 +193,6 @@ async fn invalid_events_are_rejected_with_codes_and_write_nothing(pool: PgPool) 
         (body("v", "", e, &tag, ""), bad, "date_invalid"),
         (body("v", s, e, "", ""), bad, "event_tags"),
         (body("v", s, e, &eleven, ""), bad, "view_tags"),
-        (body("v", s, e, &tag, &fifty_one), bad, "event_pauses"),
         (body("v", s, e, UNKNOWN, ""), gone, "tag_gone"),
         (body("v", s, e, "1", ""), gone, "tag_gone"),
         (body("v", s, e, "zzz", ""), gone, "tag_gone"),

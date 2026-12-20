@@ -11,7 +11,7 @@ use super::{
     custom_views::ViewError,
     error::TaskError,
     event_pause,
-    events::{EventForm, MAX_EVENT_PAUSES, NewEvent, validate_event},
+    events::{EventForm, NewEvent, validate_event},
     recur_store,
     service::lock_instance,
     tag_store::delete_if_unused,
@@ -261,8 +261,7 @@ pub async fn get_event(pool: &PgPool, handle: &str) -> Result<EventDetail, TaskE
 /// row: the event is found ([`TaskError::ViewGone`]), the tags (`tag_gone`) and the
 /// active recurring tasks (`task_gone`) are resolved, a name that a view or another
 /// event has is `view_name_taken`, and everything is replaced. Pauses of tasks that are
-/// completed or do not repeat now are not in the dialog and stay, as long as the event
-/// then has at most [`MAX_EVENT_PAUSES`]. When the period or
+/// completed or do not repeat now are not in the dialog and stay. When the period or
 /// the pauses changed, the tasks concerned get the date that fits
 /// ([`event_pause::settle`]). Tags nothing uses any more are deleted. The handle,
 /// creation time, pin and the phases of the tasks stay. On any error nothing is
@@ -348,19 +347,6 @@ pub async fn update_event(
     )
     .bind(id)
     .bind(&task_ids)
-    .execute(&mut *tx)
-    .await?;
-    // Pauses of finished tasks stay while there is room: unchecking such a task must not
-    // take the event over its limit.
-    sqlx::query(
-        "DELETE FROM event_pauses
-          WHERE event_id = $1 AND task_id IN (
-                SELECT task_id FROM event_pauses WHERE event_id = $1
-                 ORDER BY task_id = ANY($2::bigint[]) DESC, task_id DESC OFFSET $3)",
-    )
-    .bind(id)
-    .bind(&task_ids)
-    .bind(MAX_EVENT_PAUSES as i64)
     .execute(&mut *tx)
     .await?;
     let mut concerned = released;
