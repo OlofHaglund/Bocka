@@ -15,7 +15,7 @@
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::recurrence::RecurSpec;
+use super::{actions::TaskAction, recurrence::RecurSpec};
 
 /// A tag as sent to the browser: its handle and display name. Database ids are
 /// deliberately not included.
@@ -218,6 +218,8 @@ pub struct TaskDetail {
     pub parent: Option<TaskRef>,
     /// For a task that is not a subtask, its subtasks, oldest first (TK009).
     pub subtasks: Vec<SubtaskItem>,
+    /// What happens when the task is checked, in order (TK012).
+    pub actions: Vec<TaskAction>,
 }
 
 /// The due date the create form of an event view prefills for each phase (EV001

@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{format::BackupError, instant, v1};
 use crate::tasks::{
+    actions::{Action, ActionError, MAX_ACTIONS, Trigger, validate_action},
     custom_views::{NewView, ViewError, ViewForm, parse_window, validate_view},
     error::TaskError,
     events::{EventForm, NewEvent, validate_event},
@@ -95,6 +96,8 @@ pub struct CheckedTask {
     pub recurrence: Option<CheckedRule>,
     /// Id of the parent task (a task of the file) when this is a subtask (TK009).
     pub parent: Option<String>,
+    /// The actions that run when the task is checked (TK012), in order.
+    pub actions: Vec<Action>,
 }
 
 /// A checked custom view.
@@ -412,7 +415,33 @@ fn check_task(
         tags,
         recurrence,
         parent: None,
+        actions: check_actions(&task.actions, index)?,
     })
+}
+
+/// Checks the actions of a task (TK012) with the rules of the dialog: at most
+/// [`MAX_ACTIONS`] (`action_limit`), the trigger and type (`action_invalid`), title and
+/// days.
+fn check_actions(actions: &[v1::TaskAction], index: usize) -> Result<Vec<Action>, BackupError> {
+    if actions.len() > MAX_ACTIONS {
+        return Err(BackupError::rule(ActionError::Limit, "tasks", index));
+    }
+    actions
+        .iter()
+        .map(|action| {
+            let trigger = action.trigger.as_deref().and_then(Trigger::parse);
+            if trigger != Some(Trigger::Completed) {
+                return Err(BackupError::rule(ActionError::Invalid, "tasks", index));
+            }
+            let days = action.days.map(|n| n.to_string()).unwrap_or_default();
+            validate_action(
+                action.kind.as_deref().unwrap_or(""),
+                &days,
+                action.text.as_deref().unwrap_or(""),
+            )
+            .map_err(|e| BackupError::rule(e, "tasks", index))
+        })
+        .collect()
 }
 
 /// Checks the parents of the tasks (TK009) once every task is known, with the

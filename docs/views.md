@@ -32,7 +32,7 @@ You can pin a sub tag to get it in the left pane as well.
 
 Right-click a tag and choose **Rename** or **Delete**. On a phone, press and hold it instead. For a sub tag, open its main tag and right-click the sub tag above the list.
 
-- **Rename** changes the name everywhere: on tasks, in views, events and templates. Sub tags follow, so renaming `#trip` to `#travel` turns `#trip/packing` into `#travel/packing`.
+- **Rename** changes the name everywhere: on tasks, in views, events, templates and actions. Sub tags follow, so renaming `#trip` to `#travel` turns `#trip/packing` into `#travel/packing`.
 - **Delete** takes the tag and its sub tags off all tasks. The tasks are kept. You first see which views, events and event templates use the tag. Those that have no other rule or tag are deleted too, and the list shows which ones. Deleting a tag cannot be undone.
 
 ## Pinned views

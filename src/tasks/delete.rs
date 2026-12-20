@@ -181,7 +181,7 @@ async fn paused_by(conn: &mut PgConnection, task_id: i64) -> Result<Vec<String>,
 }
 
 /// The task's stored phases (EV001 phases) as event ids and phase words.
-async fn phases_of(
+pub(super) async fn phases_of(
     conn: &mut PgConnection,
     task_id: i64,
 ) -> Result<Vec<(String, String)>, TaskError> {

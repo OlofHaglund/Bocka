@@ -99,6 +99,24 @@ pub struct Task {
     /// out of the file for a task without a parent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// The task's actions (TK012), in order; optional, left out when there are none.
+    #[serde(deserialize_with = "list", skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<TaskAction>,
+}
+
+/// An action of a task (TK012, `design/actions.md`).
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskAction {
+    /// When it runs (`completed`).
+    pub trigger: Option<String>,
+    /// What it does (`create_task`).
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    /// The title of the new task with its `#tag` words.
+    pub text: Option<String>,
+    /// The due date in days from the day it runs; `null` for none.
+    pub days: Option<i64>,
 }
 
 /// A repeat rule with its stored state.

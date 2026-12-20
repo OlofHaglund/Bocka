@@ -169,6 +169,23 @@ async fn read_tasks(
     .fetch_all(&mut *conn)
     .await?;
     let mut tags = group(links);
+    let action_rows: Vec<(i64, String, String, String, Option<i32>)> = sqlx::query_as(
+        "SELECT task_id, trigger, kind, text, days FROM task_actions
+          WHERE $1::bigint IS NULL OR task_id = $1
+          ORDER BY task_id, trigger, position",
+    )
+    .bind(only)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut actions: HashMap<i64, Vec<v1::TaskAction>> = HashMap::new();
+    for (task, trigger, kind, text, days) in action_rows {
+        actions.entry(task).or_default().push(v1::TaskAction {
+            trigger: Some(trigger),
+            kind: Some(kind),
+            text: Some(text),
+            days: days.map(i64::from),
+        });
+    }
     let rules: Vec<RuleRow> = sqlx::query_as(
         "SELECT task_id, kind, n, unit, weekday, month, day, to_char(anchor, 'YYYY-MM-DD'),
                 active, to_char(prev_due_date, 'YYYY-MM-DD'), to_char(prev_start_date, 'YYYY-MM-DD'),
@@ -257,6 +274,7 @@ async fn read_tasks(
                     tags: tags.remove(&id).unwrap_or_default(),
                     recurrence: rules.remove(&id),
                     parent,
+                    actions: actions.remove(&id).unwrap_or_default(),
                 }
             },
         )

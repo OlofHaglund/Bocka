@@ -28,6 +28,7 @@ use std::collections::VecDeque;
 use leptos::{html, prelude::*, task::spawn_local, web_sys::Element};
 
 use super::{
+    actions::{ActionLines, ActionsSection},
     browser,
     date_picker::{DateField, RepeatState},
     dialog::Modal,
@@ -37,6 +38,8 @@ use super::{
     tag_suggest::{CreateEntry, Suggest, Suggestion, TagPicker, TagTitleInput},
 };
 use crate::tasks::{
+    action_api::save_task_actions,
+    actions::Trigger,
     api::TagView,
     api::{
         SubtaskItem, TaskDetail, TaskEvent, TaskRef, error_code, get_task_detail,
@@ -66,6 +69,8 @@ enum SaveKind {
     RemoveTag(String),
     /// Set the task's phase in the event with this handle (EV001 phases).
     Phase(String, String),
+    /// Save the actions that run when the task is checked (TK012), all together.
+    Actions(String),
     /// Save the task as a new task template (TK008), after the changes before it.
     SaveAsTemplate,
 }
@@ -138,6 +143,10 @@ pub struct DetailState {
     parent: RwSignal<Option<TaskRef>>,
     /// The subtasks, when the task is not a subtask (TK009).
     subtasks: RwSignal<Vec<SubtaskItem>>,
+    /// The actions that run when the task is checked, as edited (TK012).
+    actions: ActionLines,
+    /// The last save of the actions failed.
+    actions_bad: RwSignal<bool>,
     /// The last title save failed.
     title_bad: RwSignal<bool>,
     /// The last description save failed.
@@ -183,6 +192,8 @@ impl DetailState {
             completed: RwSignal::new(false),
             parent: RwSignal::new(None),
             subtasks: RwSignal::new(Vec::new()),
+            actions: ActionLines::default(),
+            actions_bad: RwSignal::new(false),
             title_bad: RwSignal::new(false),
             description_bad: RwSignal::new(false),
             dates_bad: RwSignal::new(false),
@@ -213,6 +224,7 @@ impl DetailState {
         self.title_bad.set(false);
         self.description_bad.set(false);
         self.dates_bad.set(false);
+        self.actions_bad.set(false);
         self.template_note.set(None);
         self.template_pending.set(false);
         self.parent.set(None);
@@ -248,6 +260,7 @@ impl DetailState {
         self.completed.set(detail.completed);
         self.parent.set(detail.parent);
         self.subtasks.set(detail.subtasks);
+        self.actions.fill(detail.actions);
     }
 
     /// Reads the open task's subtasks and completion again after a subtask was
@@ -287,7 +300,10 @@ impl DetailState {
                     std::mem::discriminant(a) == std::mem::discriminant(b)
                         && matches!(
                             a,
-                            SaveKind::Title(_) | SaveKind::Description(_) | SaveKind::Dates(..)
+                            SaveKind::Title(_)
+                                | SaveKind::Description(_)
+                                | SaveKind::Dates(..)
+                                | SaveKind::Actions(_)
                         )
                 }
             };
@@ -350,6 +366,15 @@ impl DetailState {
                 )
                 .await,
                 Some(self.dates_bad),
+            ),
+            SaveKind::Actions(actions) => (
+                save_task_actions(
+                    task.clone(),
+                    Trigger::Completed.as_str().to_owned(),
+                    actions,
+                )
+                .await,
+                Some(self.actions_bad),
             ),
             SaveKind::AddTag(name) => (
                 add_task_tag(task.clone(), name)
@@ -444,12 +469,15 @@ impl DetailState {
             completed: self.completed.get_untracked(),
             parent: self.parent.get_untracked(),
             subtasks: self.subtasks.get_untracked(),
+            // Never shown from an answer: the lines are the owner's (see `apply`).
+            actions: Vec::new(),
             recurrence: self.repeat.get_untracked().to_spec(),
         }
     }
 
     /// Shows what the server saved, but never over text the user is still
-    /// changing or over a change that is waiting to be saved.
+    /// changing or over a change that is waiting to be saved. The action lines stay as
+    /// they are: one without a title is not stored yet.
     fn apply(self, detail: TaskDetail) {
         let waiting = |pick: fn(&SaveKind) -> bool| {
             self.queue
@@ -780,6 +808,10 @@ pub fn TaskDialog(
                             create=CreateEntry::Always on_pick=add_tag open=picker_open/>
                     </div>
                     <PhaseSelects state=state/>
+                    <ActionsSection actions=state.actions invalid=state.actions_bad
+                        on_change=Callback::new(move |()| {
+                            state.save(SaveKind::Actions(state.actions.to_field()));
+                        })/>
                     <div class="detail-actions">
                         <button type="button" class="secondary"
                             disabled=move || state.template_pending.get()

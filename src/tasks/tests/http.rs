@@ -10,6 +10,7 @@
 //! stylesheet), [`malformed`] (requests the framework cannot read), [`pwa`] (the installed app), [`tags`] (tags and tag views) and
 //! [`views`] (custom views).
 
+mod actions;
 mod appearance;
 mod check;
 mod connect;

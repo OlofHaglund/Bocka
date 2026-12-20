@@ -13,6 +13,7 @@
 //! the other instants from [`at`], or backdate stored columns. Concurrency tests
 //! wrap their joins in [`bounded`], so a hang fails instead of waiting forever.
 
+mod actions;
 mod check;
 mod connect;
 mod create;

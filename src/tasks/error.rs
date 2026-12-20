@@ -3,6 +3,7 @@
 use std::fmt;
 
 use super::{
+    actions::ActionError,
     custom_views::ViewError,
     delay::DelayError,
     recurrence::RecurError,
@@ -34,6 +35,8 @@ pub enum TaskError {
     Template(TemplateError),
     /// A subtask rule was broken (TK009).
     Subtask(SubtaskError),
+    /// An action of a task broke a rule (TK012).
+    Action(ActionError),
     /// The task cannot be delayed (TK011).
     Delay(DelayError),
     /// The push endpoint is not an allowed push-service address (TK006-A1).
@@ -90,6 +93,7 @@ impl TaskError {
             Self::View(e) => e.code(),
             Self::Template(e) => e.code(),
             Self::Subtask(e) => e.code(),
+            Self::Action(e) => e.code(),
             Self::Delay(e) => e.code(),
             Self::Unauthenticated => "unauthenticated",
             Self::LimitReached => "task_limit",
@@ -121,6 +125,12 @@ impl std::error::Error for TaskError {}
 impl From<TitleError> for TaskError {
     fn from(err: TitleError) -> Self {
         Self::Title(err)
+    }
+}
+
+impl From<ActionError> for TaskError {
+    fn from(err: ActionError) -> Self {
+        Self::Action(err)
     }
 }
 

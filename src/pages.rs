@@ -14,6 +14,7 @@ use crate::auth::{
     messages::error_message,
 };
 
+mod actions;
 pub mod browser;
 mod connecting;
 mod context_menu;

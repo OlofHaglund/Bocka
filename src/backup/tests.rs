@@ -8,6 +8,7 @@
 //! checks, hostile files, rollback, reminders, what is kept) and [`settings`] (the
 //! page, change password, logout).
 
+mod actions;
 mod edit_event;
 mod edit_tags;
 mod export;

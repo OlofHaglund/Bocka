@@ -13,6 +13,8 @@ use sqlx::{PgConnection, PgPool};
 
 use super::check::{Checked, CheckedRule, CheckedTask};
 use crate::tasks::{
+    action_store,
+    actions::Trigger,
     custom_views::NewView,
     error::TaskError,
     service::lock_instance,
@@ -180,7 +182,7 @@ pub(crate) async fn link_parents(
     Ok(())
 }
 
-/// Inserts one task row and returns its internal id. `reminded_for` stays empty
+/// Inserts one task row with its actions (TK012) and returns its internal id. `reminded_for` stays empty
 /// ([`mark_passed_reminders`] sets it afterwards).
 pub(crate) async fn insert_task(
     conn: &mut PgConnection,
@@ -205,6 +207,7 @@ pub(crate) async fn insert_task(
     .bind(&task.last_completed_at)
     .fetch_one(&mut *conn)
     .await?;
+    action_store::insert(conn, id, Trigger::Completed, &task.actions).await?;
     Ok(id)
 }
 

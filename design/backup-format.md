@@ -116,6 +116,9 @@ cycle), the subtask must have no subtasks of its own (`subtask_depth`) and no
 `recurrence` (`subtask_recur`), and a parent has at most 50 subtasks (the 51st is
 `subtask_limit`).
 
+A task's `actions` (TK012, [actions.md](actions.md)) is an optional list added within
+version 1, in order; the export leaves it out when it is empty.
+
 The `pinned_at` of a tag, view or event (VL004, [views.md](views.md) "Pinning") is
 an optional instant added within version 1: when it was pinned. The export leaves
 it out for one that is not pinned; a file without it restores nothing as pinned. It

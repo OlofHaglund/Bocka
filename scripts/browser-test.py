@@ -1319,6 +1319,147 @@ def edit(t):
         b.wait_equal("the same after a reload", ["New title again"], "names(activeRows())")
 
 
+def actions(t):
+    """The actions of a task in its dialog (TK012)."""
+    b = t.b
+    try:
+        t.in_new_tag("laundry", "Hang up")
+        session = t.app.login(t.password)
+        lines = "all('.action-line', dialog())"
+        # What the section shows: [title, days] per action.
+        shown = f"{lines}.map((li) => all('input', li).map((input) => input.value))"
+        title, days = (f"{lines}[%d]?.querySelector('{field}')" for field in (":scope > input", ".action-days input"))
+        press = "all('.detail-actions-section button', dialog()).find((el) => el.ariaLabel === a && !el.disabled)"
+
+        def stored(name="Hang up"):
+            """The task as another device reads it."""
+            tasks = t.app.call("list_tasks", session, view="all")["active"]
+            handle = next(task["id"] for task in tasks if task["title"] == name)
+            return t.app.call("get_task_detail", session, task=handle)
+
+        def stored_is(*expected):
+            """The stored actions, once the page has saved them."""
+            t.saved()
+            found = [[a["text"], "" if a["days"] is None else str(a["days"])] for a in stored()["actions"]]
+            if found != list(expected):
+                raise CheckFailed(f"stored actions: expected {expected!r}, found {found!r}")
+
+        def add(number, text, due):
+            b.click("Add action", "button('Add action', dialog())")
+            b.type("the title", title % number, text)
+            b.type("the days", days % number, due + TAB)
+
+        def again(*expected):
+            """After a reload the dialog shows these actions."""
+            b.reload()
+            t.open_task("Hang up")
+            b.wait_equal("the actions after a reload", list(expected), shown)
+
+        dry, fold = ["Put away #closet", "1"], ["Fold <b>it</b>", ""]
+        b.resize(1200, 1500)
+        with t.step("two added actions are saved and there in order after a reload"):
+            t.open_task("Hang up")
+            b.expect("there are none yet", f"{lines}.length === 0")
+            add(0, *dry)
+            add(1, *fold)
+            stored_is(dry, fold)
+            again(dry, fold)
+        b.resize(1200, 900)
+        with t.step("what is below two actions can be reached in a window 900 pixels high"):
+            b.js("void button('Delete', dialog()).scrollIntoView()")
+            b.settle()
+            b.expect("Delete is inside the window", "button('Delete', dialog()).getBoundingClientRect().bottom <= innerHeight")
+        b.resize(1200, 1500)
+        with t.step("the arrows move an action, and × removes one; the first can't go up nor the last down"):
+            off = "all('.detail-actions-section button:disabled', dialog()).map((el) => el.ariaLabel)"
+            ends = ["Move action 1 up", "Move action 2 down"]
+            b.wait_equal("the buttons that are off", ends, off)
+            b.click("down", press, "Move action 1 down")
+            b.wait_equal("the new order", [fold, dry], shown)
+            b.wait_equal("the buttons that are off", ends, off)
+            stored_is(fold, dry)
+            b.click("up", press, "Move action 2 up")
+            b.wait_equal("the old order", [dry, fold], shown)
+            b.click("down", press, "Move action 1 down")
+            stored_is(fold, dry)
+            b.click("remove", press, "Remove action 1")
+            b.wait_equal("the other one is left", [dry], shown)
+            stored_is(dry)
+            again(dry)
+        with t.step("a line without a title stays while editing and is not saved"):
+            add(1, "", "3")
+            stored_is(dry)
+            b.wait_equal("it is still there", [dry, ["", "3"]], shown)
+            add(2, "Iron", "0")
+            stored_is(dry, ["Iron", "0"])
+            b.wait_equal("it is still between them", [dry, ["", "3"], ["Iron", "0"]], shown)
+            again(dry, ["Iron", "0"])
+            b.click("remove", press, "Remove action 2")
+            stored_is(dry)
+        with t.step("a wrong number of days says so, saves nothing and stays in the field"):
+            error = "Not saved: Enter the number of days as a whole number from 0 to 365."
+            state = "[text(dialog().querySelector('.status-line')), seen(dialog().querySelector('.detail-actions-section .field-error'))]"
+            for wrong in ("366", "-1", "1.5", "abc"):
+                b.click("the days", days % 0)
+                b.press(CONTROL, "a")
+                b.type("the days", days % 0, wrong + TAB)
+                b.wait_equal("[the error, the note at the actions]", [error, True], state)
+                b.expect("the typed number is still there", f"({days % 0}).value === a", wrong)
+                if [a["days"] for a in stored()["actions"]] != [1]:
+                    raise CheckFailed("the stored actions changed")
+            b.press(SHIFT, TAB)
+            b.press(CONTROL, "a")
+            b.type("the days", days % 0, "1" + TAB)
+            b.wait_equal("[no error, no note]", ["Saved", False], state)
+        with t.step("text typed while another save is answered is kept and saved"):
+            add(1, "Fold", "2")
+            stored_is(dry, ["Fold", "2"])
+            # The answer to the next request arrives when `__answer` is called.
+            b.js("""void (window.__fetch = window.fetch, window.fetch = async (...args) => {
+                window.fetch = window.__fetch;
+                const answer = await window.__fetch(...args);
+                await new Promise((done) => { window.__answer = done; });
+                return answer;
+            })""")
+            b.type("the first title", title % 0, " now" + TAB)
+            b.wait("the answer is held back", "!!window.__answer")
+            b.type("the second title", title % 1, " neatly")
+            b.js("void window.__answer()")
+            t.saved()
+            dry[0] += " now"
+            b.wait_equal("both texts", [dry, ["Fold neatly", "2"]], shown)
+            b.expect("the cursor is still there", f"document.activeElement === {title % 1}")
+            b.press(TAB)
+            b.settle()
+            stored_is(dry, ["Fold neatly", "2"])
+            again(dry, ["Fold neatly", "2"])
+        with t.step("Escape in a changed action saves it too"):
+            b.type("the title", title % 1, " again")
+            t.close_dialog()
+            b.settle()
+            again(dry, ["Fold neatly again", "2"])
+            b.click("remove", press, "Remove action 2")
+            stored_is(dry)
+            t.close_dialog()
+        with t.step("checking creates the task for tomorrow with the tags, unchecking removes it"):
+            tomorrow = b.js("((d) => (d.setDate(d.getDate() + 1), d.toLocaleDateString('sv')))(new Date())")
+            rows = "[names(activeRows()).sort(), names(doneRows())]"
+            for _ in range(2):
+                b.click("the checkbox", "boxOf(active('Hang up'))")
+                b.wait_equal("[active, completed]", [["Put away now"], ["Hang up"]], rows)
+                made = stored("Put away now")
+                found = [made["due_date"], [tag["name"] for tag in made["tags"]]]
+                if found != [tomorrow, ["closet", "laundry"]]:
+                    raise CheckFailed(f"the created task: {found!r}")
+                b.click("the completed checkbox", "boxOf(done('Hang up'))")
+                b.wait_equal("[active, completed]", [["Hang up"], []], rows)
+            b.reload()
+            b.wait_equal("the same after a reload", [["Hang up"], []], rows)
+            b.expect("its tag is gone", "!paneLink('#closet')")
+    finally:
+        b.resize(1200, 900)
+
+
 def description(t):
     """Switching between the rendered description and its text (TK005)."""
     b = t.b
@@ -2524,7 +2665,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, repeat, calendar, edit, description, tags, menu, delay, views, edit_view, event, any_length, old_events, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
+SCENARIOS = [create, check, repeat, calendar, edit, actions, description, tags, menu, delay, views, edit_view, event, any_length, old_events, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------

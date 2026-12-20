@@ -54,3 +54,15 @@ After every move a message says where the task went, with an **Undo** button tha
 A task that has subtasks of its own, or that repeats, cannot become a subtask, and a task can have at most 50 subtasks.
 
 Without a mouse: open the task's menu (right-click, a long press on its title, or the Menu key or Shift+F10 on its title) and choose **Make subtask of…**. Type in the filter field to find the task, then choose it. On a subtask, **Make independent** makes it a task of its own.
+
+## Actions
+
+A task can create new tasks by itself when you check it. For example, checking "Hang up the laundry" can create "Put the clothes away" for tomorrow.
+
+Open the task by clicking its title and press **Add action** under **When checked**. Type the title of the new task and how many days after you check the task it is due. Leave the days empty for no due date, or use 0 for the same day. Tags can be added with `#`. Use the arrows to change the order and × to remove an action. A task can have up to 10 actions, and they are saved as you go.
+
+The new task also gets the tags of the task you checked. A repeating task creates the new tasks every time you check it.
+
+If you uncheck the task, the tasks it created are removed again, unless you have changed or checked them. For a repeating task this works on the same day.
+
+If there is no room for the new tasks, for example because you have 500 open tasks, the task isn't checked and you see why.

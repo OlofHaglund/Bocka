@@ -13,6 +13,7 @@
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 use super::{
+    action_store,
     custom_views::{ViewError, parse_tag_handles},
     error::TaskError,
     event_pause, phase_store,
@@ -326,6 +327,10 @@ pub async fn set_completed(
 /// Uncheck of a recurring task that was checked today restores the previous due
 /// and start dates (one level); in every other state it changes nothing. An
 /// uncheck changes only the task itself, never its subtasks or its parent.
+/// A check that completes a task (or moves it on) runs its actions (TK012), also those of
+/// the subtasks completed with it; a task or tag limit then refuses the whole check. An
+/// uncheck removes what the actions of that check created, if it is unchanged
+/// ([`action_store`]).
 /// A malformed or unknown handle is [`TaskError::Gone`] in every case, with
 /// nothing written. Handles are never logged.
 pub async fn set_completed_with(
@@ -358,10 +363,22 @@ pub async fn set_completed_with(
     };
     let stored = recur_store::load(&mut tx, id).await?;
     if check.completed {
-        let open = subtask_store::open_count(&mut tx, id).await?;
-        check_completion(open, check.complete_subtasks).inspect_err(|e| {
+        let open = subtask_store::open_subtasks(&mut tx, id).await?;
+        check_completion(open.len() as i64, check.complete_subtasks).inspect_err(|e| {
             leptos::logging::warn!("check refused: code={}", e.code());
         })?;
+        // The day the actions count from (TK012).
+        let day = parse_date(&today)
+            .ok()
+            .flatten()
+            .ok_or_else(|| TaskError::Internal("today is not a date".into()))?;
+        // The tasks this check completes: the task itself if it was open, and its
+        // open subtasks.
+        let checked: Vec<i64> = (!was_completed)
+            .then_some(id)
+            .into_iter()
+            .chain(open)
+            .collect();
         match stored {
             Some(stored) if stored.active && !was_completed => {
                 let state = RecurringState {
@@ -371,20 +388,29 @@ pub async fn set_completed_with(
                     today,
                 };
                 match advance_recurring(&mut tx, &state, stored, check.shown_due, now).await? {
-                    Advanced::MovedOn => subtask_store::reopen_all(&mut tx, id).await?,
-                    Advanced::Ended => subtask_store::complete_open(&mut tx, id).await?,
+                    Advanced::MovedOn => {
+                        subtask_store::reopen_all(&mut tx, id).await?;
+                        action_store::run_completed(&mut tx, &checked, Some(id), day, now).await?;
+                    }
+                    Advanced::Ended => {
+                        subtask_store::complete_open(&mut tx, id).await?;
+                        action_store::run_completed(&mut tx, &checked, None, day, now).await?;
+                    }
                     Advanced::Ignored => {}
                 }
             }
             _ => {
                 check_plain(&mut tx, id, now).await?;
                 subtask_store::complete_open(&mut tx, id).await?;
+                action_store::run_completed(&mut tx, &checked, None, day, now).await?;
             }
         }
     } else if was_completed {
+        // First, so the tasks it removes make room under the active limit.
+        action_store::undo_completed(&mut tx, id).await?;
         uncheck_completed(&mut tx, id).await?;
-    } else if stored.is_some() && done_today {
-        restore_previous_dates(&mut tx, id).await?;
+    } else if stored.is_some() && done_today && restore_previous_dates(&mut tx, id).await? {
+        action_store::undo_completed(&mut tx, id).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -431,11 +457,12 @@ async fn uncheck_completed(tx: &mut Transaction<'_, Postgres>, id: i64) -> Resul
 }
 
 /// Undoes the latest check of a recurring task: the previous due and start dates
-/// come back and the undo information is cleared, so a repeat changes nothing.
+/// come back and the undo information is cleared, so a repeat changes nothing. Returns
+/// whether there was a check to undo.
 async fn restore_previous_dates(
     tx: &mut Transaction<'_, Postgres>,
     id: i64,
-) -> Result<(), TaskError> {
+) -> Result<bool, TaskError> {
     let restored = sqlx::query(
         "UPDATE tasks t
             SET due_date = r.prev_due_date, start_date = r.prev_start_date,
@@ -455,7 +482,7 @@ async fn restore_previous_dates(
         .execute(&mut **tx)
         .await?;
     }
-    Ok(())
+    Ok(restored.rows_affected() > 0)
 }
 
 /// What [`advance_recurring`] needs to know about the task.

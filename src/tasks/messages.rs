@@ -44,7 +44,7 @@ pub fn task_error_message(code: &str) -> &'static str {
         "tag_gone" => "That tag could not be found.",
         "tag_taken" => "You already have a tag with that name.",
         "tag_template" => {
-            "A template that uses the tag would be longer than 200 characters with the new name."
+            "A template or action that uses the tag would be longer than 200 characters with the new name."
         }
         "tag_confirm" => "What uses the tag has changed. Check the list and confirm again.",
         "view_name_empty" => "Enter a name for the view.",
@@ -71,6 +71,9 @@ pub fn task_error_message(code: &str) -> &'static str {
         "subtask_depth" => {
             "A subtask cannot have subtasks of its own, and a task with subtasks cannot become a subtask."
         }
+        "action_invalid" => "That action is not known. Reload the page and try again.",
+        "action_days" => "Enter the number of days as a whole number from 0 to 365.",
+        "action_limit" => "A task can have at most 10 actions.",
         "subtask_self" => "A task cannot be its own subtask.",
         "subtask_limit" => "A task can have at most 50 subtasks.",
         "subtask_recur" => "A subtask cannot repeat, and a repeating task cannot become a subtask.",

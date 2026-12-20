@@ -351,6 +351,8 @@ async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
         "list_parent_candidates",
         // TK011 delaying.
         "delay_task",
+        // TK012 actions.
+        "save_task_actions",
         // VL004 pinning.
         "set_pinned",
         // VL005 editing a view.
