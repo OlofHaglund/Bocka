@@ -408,20 +408,37 @@ button.task-title:hover { color: var(--text); background: var(--bg); }
 .tag-picker-popup { position: absolute; left: 0; top: 100%; z-index: 20; width: 16rem; padding-top: 0.25rem; }
 .tag-picker-popup .suggest-list { top: 100%; border-radius: 4px; }
 
-/* Modal dialogs (task detail view, create view). */
+/* Modal dialogs (task detail view, create view). The dialog fills the window and
+   scrolls; the box in it is as high as its content, so lists and calendars that open in
+   it are not cut off. A click beside the box is a click on the dialog. */
 dialog.modal {
   box-sizing: border-box;
-  width: min(36rem, calc(100vw - 2rem));
-  max-height: calc(100vh - 2rem);
-  padding: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 1rem;
   color: var(--text);
+  background: transparent;
+  border: 0;
+  outline: 0;
+  overflow: auto;
+}
+dialog.modal[open] { display: grid; }
+dialog.modal::backdrop { background: var(--backdrop); }
+.modal-body {
+  box-sizing: border-box;
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  max-width: 36rem;
+  margin: auto;
+  padding: 1.25rem 1rem 1rem;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 8px;
-  overflow: visible;
 }
-dialog.modal::backdrop { background: var(--backdrop); }
-.modal-body { position: relative; padding: 1.25rem 1rem 1rem; }
 .modal-close {
   position: absolute;
   top: 0.25rem;
