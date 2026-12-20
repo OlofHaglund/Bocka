@@ -144,5 +144,5 @@ Related: [task-model.md](task-model.md), [views.md](views.md),
   `parent` (the parent's task uuid in the file, `backup_refs` otherwise;
   depth, self, limit and recurrence rules checked by the same rule functions,
   error with position). Missing means no parent.
-- **Templates:** a task template made from a parent does not include its
-  subtasks (GAP-100).
+- **Templates:** a template does not include subtasks yet; TK015 adds them
+  ([templates.md](templates.md) "Subtasks in templates").
