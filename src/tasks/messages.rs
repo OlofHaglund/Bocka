@@ -71,6 +71,8 @@ pub fn task_error_message(code: &str) -> &'static str {
         "subtask_depth" => {
             "A subtask cannot have subtasks of its own, and a task with subtasks cannot become a subtask."
         }
+        "timer_invalid" => "Set the timer to between 1 minute and 24 hours.",
+        "timer_checked" => "The task is checked. Uncheck it to start its timer.",
         "action_invalid" => "That action is not known. Reload the page and try again.",
         "action_days" => "Enter the number of days as a whole number from 0 to 365.",
         "action_limit" => "A task can have at most 10 actions.",

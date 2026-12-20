@@ -1,6 +1,7 @@
 # Actions
 
-TK012 is built; TK013 (timer) and TK014 (`change_title`, `notify`) are planned. The
+TK012 and TK013 ([timer.md](timer.md)) are built; TK014 (`change_title`, `notify`) is
+planned. The
 answers under "Decisions" are the owner's; "Details" was chosen by the team.
 
 An action is something Bocka does by itself with a task when something happens.

@@ -16,6 +16,7 @@ use super::{
     context_menu::{DelayOffer, MenuRequest, MenuTarget},
     date_picker::short_date,
     subtasks::SubtaskConfirm,
+    timers::TimerLeft,
 };
 use crate::tasks::{
     api::{SetTaskCompleted, TagView, TaskRef, TaskView},
@@ -163,6 +164,7 @@ fn TaskRow(
         format!("task-title-{id}")
     };
     let handle = id.clone();
+    let timer_task = id.clone();
     let (view_for_subtasks, today_for_subtasks) = (view.clone(), today.clone());
     let nested_parent = id.clone();
     let menu_target = MenuTarget::Task {
@@ -273,6 +275,7 @@ fn TaskRow(
                         <span class="task-remind-time">{time}</span>
                     </span>
                 })}
+                {(!checked).then(|| view! { <TimerLeft task=timer_task/> })}
                 {event_marker.map(|m| view! { <span class="event-marker">{m}</span> })}
             </span>
             {(!subtasks.is_empty()).then(|| view! {

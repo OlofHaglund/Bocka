@@ -41,6 +41,7 @@ mod tag_view;
 mod tags;
 mod tags_unit;
 mod templates;
+mod timers;
 mod validation;
 mod views;
 mod views_unit;

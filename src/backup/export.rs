@@ -186,6 +186,15 @@ async fn read_tasks(
             days: days.map(i64::from),
         });
     }
+    let mut timers: HashMap<i64, i64> = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT task_id, minutes::bigint FROM task_timers
+          WHERE $1::bigint IS NULL OR task_id = $1",
+    )
+    .bind(only)
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .collect();
     let rules: Vec<RuleRow> = sqlx::query_as(
         "SELECT task_id, kind, n, unit, weekday, month, day, to_char(anchor, 'YYYY-MM-DD'),
                 active, to_char(prev_due_date, 'YYYY-MM-DD'), to_char(prev_start_date, 'YYYY-MM-DD'),
@@ -275,6 +284,7 @@ async fn read_tasks(
                     recurrence: rules.remove(&id),
                     parent,
                     actions: actions.remove(&id).unwrap_or_default(),
+                    timer_minutes: timers.remove(&id),
                 }
             },
         )

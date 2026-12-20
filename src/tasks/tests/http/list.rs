@@ -353,6 +353,10 @@ async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
         "delay_task",
         // TK012 actions.
         "save_task_actions",
+        // TK013 timers.
+        "start_timer",
+        "stop_timer",
+        "list_timers",
         // VL004 pinning.
         "set_pinned",
         // VL005 editing a view.
@@ -374,7 +378,7 @@ async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
             .trim_start_matches("/api/")
             .trim_end_matches(|c: char| c.is_ascii_digit());
         assert!(!name.contains("setting"), "unexpected server function {p}");
-        if ["task", "tag", "view", "pin", "event"]
+        if ["task", "tag", "view", "pin", "event", "timer"]
             .iter()
             .any(|k| name.contains(k))
         {

@@ -102,13 +102,17 @@ pub struct Task {
     /// The task's actions (TK012), in order; optional, left out when there are none.
     #[serde(deserialize_with = "list", skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<TaskAction>,
+    /// The length of the task's timer in minutes (TK013); optional. Whether it runs is
+    /// not in the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timer_minutes: Option<i64>,
 }
 
 /// An action of a task (TK012, `design/actions.md`).
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TaskAction {
-    /// When it runs (`completed`).
+    /// When it runs (`completed`, `timer_ended`).
     pub trigger: Option<String>,
     /// What it does (`create_task`).
     #[serde(rename = "type")]

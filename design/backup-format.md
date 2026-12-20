@@ -118,6 +118,8 @@ cycle), the subtask must have no subtasks of its own (`subtask_depth`) and no
 
 A task's `actions` (TK012, [actions.md](actions.md)) is an optional list added within
 version 1, in order; the export leaves it out when it is empty.
+So is its `timer_minutes` (TK013, [timer.md](timer.md)), a number from 1 to 1440. Whether
+a timer runs is not in the file.
 
 The `pinned_at` of a tag, view or event (VL004, [views.md](views.md) "Pinning") is
 an optional instant added within version 1: when it was pinned. The export leaves

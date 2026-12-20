@@ -21,6 +21,7 @@ use super::{
     subtasks::check_rule,
     tag_store,
     tags::parse_title,
+    timer_store,
     validation::{CalDate, validate_dates, validate_description, validate_remind},
 };
 
@@ -38,7 +39,7 @@ type DetailRow = (
 /// Loads the detail of the task with internal id `task_id` (already looked up
 /// by handle), including its tags, the events it is part of with its phase in
 /// each (EV001 phases), its parent or its subtasks (TK009),
-/// and its actions (TK012).
+/// its actions (TK012) and its timer (TK013).
 pub(super) async fn load_detail(
     conn: &mut PgConnection,
     task_id: i64,
@@ -79,6 +80,8 @@ pub(super) async fn load_detail(
         parent,
         subtasks,
         actions: action_store::load(conn, task_id, Trigger::Completed).await?,
+        timer_actions: action_store::load(conn, task_id, Trigger::TimerEnded).await?,
+        timer_minutes: timer_store::minutes(conn, task_id).await?,
     })
 }
 

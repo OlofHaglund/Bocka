@@ -27,6 +27,7 @@ use super::{
     subtasks::check_completion,
     tag_store,
     tags::{TagError, parse_title},
+    timer_store,
     validation::{CalDate, RemindAt, parse_date, parse_handle, validate_dates, validate_remind},
 };
 
@@ -327,7 +328,7 @@ pub async fn set_completed(
 /// Uncheck of a recurring task that was checked today restores the previous due
 /// and start dates (one level); in every other state it changes nothing. An
 /// uncheck changes only the task itself, never its subtasks or its parent.
-/// A check that completes a task (or moves it on) runs its actions (TK012), also those of
+/// A check that completes a task (or moves it on) stops its timer (TK013) and runs its actions (TK012), also those of
 /// the subtasks completed with it; a task or tag limit then refuses the whole check. An
 /// uncheck removes what the actions of that check created, if it is unchanged
 /// ([`action_store`]).
@@ -379,7 +380,8 @@ pub async fn set_completed_with(
             .into_iter()
             .chain(open)
             .collect();
-        match stored {
+        // Whether something was checked, and the task whose uncheck undoes it all.
+        let undone_with = match stored {
             Some(stored) if stored.active && !was_completed => {
                 let state = RecurringState {
                     id,
@@ -390,20 +392,24 @@ pub async fn set_completed_with(
                 match advance_recurring(&mut tx, &state, stored, check.shown_due, now).await? {
                     Advanced::MovedOn => {
                         subtask_store::reopen_all(&mut tx, id).await?;
-                        action_store::run_completed(&mut tx, &checked, Some(id), day, now).await?;
+                        Some(Some(id))
                     }
                     Advanced::Ended => {
                         subtask_store::complete_open(&mut tx, id).await?;
-                        action_store::run_completed(&mut tx, &checked, None, day, now).await?;
+                        Some(None)
                     }
-                    Advanced::Ignored => {}
+                    Advanced::Ignored => None,
                 }
             }
             _ => {
                 check_plain(&mut tx, id, now).await?;
                 subtask_store::complete_open(&mut tx, id).await?;
-                action_store::run_completed(&mut tx, &checked, None, day, now).await?;
+                Some(None)
             }
+        };
+        if let Some(undone_with) = undone_with {
+            timer_store::stop_tasks(&mut tx, &checked).await?;
+            action_store::run_completed(&mut tx, &checked, undone_with, day, now).await?;
         }
     } else if was_completed {
         // First, so the tasks it removes make room under the active limit.

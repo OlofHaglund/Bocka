@@ -66,3 +66,13 @@ The new task also gets the tags of the task you checked. A repeating task create
 If you uncheck the task, the tasks it created are removed again, unless you have changed or checked them. For a repeating task this works on the same day.
 
 If there is no room for the new tasks, for example because you have 500 open tasks, the task isn't checked and you see why.
+
+## Timer
+
+Every task can have a timer, for example for a washing machine. Open the task, fill in hours and minutes under **Timer** and press **Start** or Enter. A timer can run for up to 24 hours. The time left is shown in the task and in the lists. **Stop** ends the timer without running any actions.
+
+Under **When the time is up** you can add actions, in the same way as under **When checked**. The days count from the day the time is up.
+
+When the time is up, the actions run and a message at the top of the page says so. This also works when you don't have Bocka open: the server keeps the time. If the server was off, the actions run when it starts again. If there is no room for the new tasks, none of them are created and the message says why.
+
+Checking a task stops its timer. The length is remembered for the next time you start it.

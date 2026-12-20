@@ -132,29 +132,61 @@ pub(super) async fn run_completed(
             forget(tx, source).await?;
         }
         for action in load(tx, source, Trigger::Completed).await? {
-            match ActionKind::parse(&action.kind) {
-                Some(ActionKind::CreateTask) => {
-                    let id = create_task(tx, source, &action, today, now).await?;
-                    let as_created = look(tx, id).await?;
-                    sqlx::query(
-                        "INSERT INTO action_created_tasks (task_id, checked_task_id, as_created)
-                         VALUES ($1, $2, $3)",
-                    )
-                    .bind(id)
-                    .bind(undone_with.unwrap_or(source))
-                    .bind(as_created)
-                    .execute(&mut **tx)
-                    .await?;
-                    created += 1;
-                }
-                None => return Err(TaskError::Internal("unknown stored action".into())),
-            }
+            let Some(id) = run(tx, source, &action, today, now).await? else {
+                continue;
+            };
+            let as_created = look(tx, id).await?;
+            sqlx::query(
+                "INSERT INTO action_created_tasks (task_id, checked_task_id, as_created)
+                 VALUES ($1, $2, $3)",
+            )
+            .bind(id)
+            .bind(undone_with.unwrap_or(source))
+            .bind(as_created)
+            .execute(&mut **tx)
+            .await?;
+            created += 1;
         }
     }
     if created > 0 {
         leptos::logging::log!("actions run: tasks_created={created}");
     }
     Ok(())
+}
+
+/// Runs the `timer_ended` actions of the task `source`, whose time was up on the day
+/// `today`, in order (TK013). Nothing is remembered: unchecking doesn't undo them. After
+/// an error the caller rolls back.
+pub(super) async fn run_timer_ended(
+    tx: &mut Transaction<'_, Postgres>,
+    source: i64,
+    today: CalDate,
+    now: Option<i64>,
+) -> Result<(), TaskError> {
+    let actions = load(tx, source, Trigger::TimerEnded).await?;
+    for action in &actions {
+        run(tx, source, action, today, now).await?;
+    }
+    if !actions.is_empty() {
+        leptos::logging::log!("timer actions run: count={}", actions.len());
+    }
+    Ok(())
+}
+
+/// Runs one action of the task `source`; returns the task it created, if any.
+async fn run(
+    tx: &mut Transaction<'_, Postgres>,
+    source: i64,
+    action: &TaskAction,
+    today: CalDate,
+    now: Option<i64>,
+) -> Result<Option<i64>, TaskError> {
+    match ActionKind::parse(&action.kind) {
+        Some(ActionKind::CreateTask) => {
+            Ok(Some(create_task(tx, source, action, today, now).await?))
+        }
+        None => Err(TaskError::Internal("unknown stored action".into())),
+    }
 }
 
 /// Creates the task of a `create_task` action: the action's text and tags, then the

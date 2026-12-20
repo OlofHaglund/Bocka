@@ -1,6 +1,6 @@
 # Task timer
 
-TK013, with the actions of TK014. Actions and triggers in general are in
+TK013 is built; the actions of TK014 are planned. Actions and triggers in general are in
 [actions.md](actions.md). Unless it says owner, the team chose it.
 
 ## Using it
@@ -11,7 +11,8 @@ TK013, with the actions of TK014. Actions and triggers in general are in
 - A task row shows the time left of a running timer. It is counted down in the browser
   from the end time, with the server's clock as the reference, so a wrong clock on the
   device doesn't matter.
-- Starting a running timer again starts it over. Stopping runs no actions.
+- `start_timer` on a running timer starts it over (in the dialog: Stop, then Start).
+  A checked task's timer can't be started (`timer_checked`). Stopping runs no actions.
 - Checking or deleting the task stops its timer. Unchecking and Undo don't start it
   again. A subtask can have a timer, too.
 
@@ -42,16 +43,21 @@ TK013, with the actions of TK014. Actions and triggers in general are in
 
 - `task_timers(task_id pk, minutes 1–1440, ends_at null, ended_at null, failed null)`:
   `ends_at` is set while it runs; `ended_at` and the error code feed the popup for 12
-  hours.
-- `tasks.title_before`: the title before an action changed it, for repeating tasks.
+  hours. Stopping or checking clears all three.
+- TK014: `tasks.title_before`: the title before an action changed it, for repeating tasks.
 
 ## Backup
 
-A task's optional `timer_minutes` (the length) and `title_before`, and `timer_ended`
-actions. A running timer is not in the backup; after a restore it is stopped.
+A task's optional `timer_minutes` (the length) and `timer_ended` actions; with TK014
+also `title_before`. A running timer is not in the backup; after a restore it is stopped.
 
 ## Server functions
 
-`start_timer(task, minutes)`, `stop_timer(task)`: dialog functions (Origin guard,
-session). The end time is worked out by the server. `timer_minutes` outside 1–1440 is
-`timer_invalid`.
+- `start_timer(task, minutes)`, `stop_timer(task)`: dialog functions (Origin guard,
+  session).
+- `list_timers()`: read-only, session. The server's clock, the running timers and those
+  that ended in the last 12 hours. The page reads it with every list, once a minute,
+  when a timer should have ended and when the device's clock jumps. It fetches the list
+  again after a timer ended.
+
+The end time is worked out by the server. A length outside 1–1440 is `timer_invalid`.

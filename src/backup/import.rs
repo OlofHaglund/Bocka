@@ -21,6 +21,7 @@ use crate::tasks::{
     tag_store::ensure_parent,
     tags::ancestor_names,
     template_store::{insert_event_template_links, insert_template_rule},
+    timer_store,
 };
 
 /// How many records of each kind a restore replaced or inserted.
@@ -182,7 +183,7 @@ pub(crate) async fn link_parents(
     Ok(())
 }
 
-/// Inserts one task row with its actions (TK012) and returns its internal id. `reminded_for` stays empty
+/// Inserts one task row with its actions (TK012) and timer (TK013) and returns its internal id. `reminded_for` stays empty
 /// ([`mark_passed_reminders`] sets it afterwards).
 pub(crate) async fn insert_task(
     conn: &mut PgConnection,
@@ -208,6 +209,10 @@ pub(crate) async fn insert_task(
     .fetch_one(&mut *conn)
     .await?;
     action_store::insert(conn, id, Trigger::Completed, &task.actions).await?;
+    action_store::insert(conn, id, Trigger::TimerEnded, &task.timer_actions).await?;
+    if let Some(minutes) = task.timer_minutes {
+        timer_store::insert_minutes(conn, id, minutes).await?;
+    }
     Ok(id)
 }
 

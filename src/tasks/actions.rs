@@ -13,6 +13,8 @@ pub const MAX_ACTIONS: usize = 10;
 pub enum Trigger {
     /// The task is checked.
     Completed,
+    /// The time of the task's timer is up (TK013).
+    TimerEnded,
 }
 
 impl Trigger {
@@ -20,6 +22,7 @@ impl Trigger {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "completed" => Some(Self::Completed),
+            "timer_ended" => Some(Self::TimerEnded),
             _ => None,
         }
     }
@@ -28,6 +31,7 @@ impl Trigger {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Completed => "completed",
+            Self::TimerEnded => "timer_ended",
         }
     }
 }

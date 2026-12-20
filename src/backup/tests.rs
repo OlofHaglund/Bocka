@@ -19,6 +19,7 @@ mod settings;
 mod sub_tags;
 mod subtasks;
 mod templates;
+mod timers;
 
 use axum::{
     Router,

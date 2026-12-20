@@ -38,6 +38,7 @@ mod sub_tags;
 mod subtasks;
 mod tags;
 mod templates;
+mod timers;
 mod views;
 
 pub(super) use crate::auth::tests::harness::*;

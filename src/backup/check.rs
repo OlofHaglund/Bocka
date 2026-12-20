@@ -24,6 +24,7 @@ use crate::tasks::{
         NewEventTemplate, NewTaskTemplate, TaskTemplateForm, TemplateError, check_line_lengths,
         validate_event_template, validate_line, validate_task_template,
     },
+    timers::parse_minutes,
     validation::{
         CalDate, RemindAt, parse_date, parse_handle, validate_dates, validate_description,
         validate_remind, validate_title,
@@ -98,6 +99,10 @@ pub struct CheckedTask {
     pub parent: Option<String>,
     /// The actions that run when the task is checked (TK012), in order.
     pub actions: Vec<Action>,
+    /// The actions that run when the time of its timer is up (TK013), in order.
+    pub timer_actions: Vec<Action>,
+    /// The length of its timer in minutes (TK013).
+    pub timer_minutes: Option<i32>,
 }
 
 /// A checked custom view.
@@ -402,6 +407,12 @@ fn check_task(
     if tags.len() > TAGS_PER_TASK {
         return Err(BackupError::rule(TagError::Count, "tasks", index));
     }
+    let timer_minutes = task
+        .timer_minutes
+        .map(|minutes| parse_minutes(&minutes.to_string()))
+        .transpose()
+        .map_err(|e| BackupError::rule(e, "tasks", index))?;
+    let (actions, timer_actions) = check_actions(&task.actions, index)?;
     Ok(CheckedTask {
         id,
         title,
@@ -415,33 +426,39 @@ fn check_task(
         tags,
         recurrence,
         parent: None,
-        actions: check_actions(&task.actions, index)?,
+        actions,
+        timer_actions,
+        timer_minutes,
     })
 }
 
-/// Checks the actions of a task (TK012) with the rules of the dialog: at most
-/// [`MAX_ACTIONS`] (`action_limit`), the trigger and type (`action_invalid`), title and
-/// days.
-fn check_actions(actions: &[v1::TaskAction], index: usize) -> Result<Vec<Action>, BackupError> {
-    if actions.len() > MAX_ACTIONS {
-        return Err(BackupError::rule(ActionError::Limit, "tasks", index));
+/// Checks the actions of a task (TK012) with the rules of the dialog: the trigger and
+/// type (`action_invalid`), title and days, and at most [`MAX_ACTIONS`] per trigger
+/// (`action_limit`). Returns those for `completed` and for `timer_ended`.
+fn check_actions(
+    actions: &[v1::TaskAction],
+    index: usize,
+) -> Result<(Vec<Action>, Vec<Action>), BackupError> {
+    let (mut completed, mut timer_ended) = (Vec::new(), Vec::new());
+    for action in actions {
+        let list = match action.trigger.as_deref().and_then(Trigger::parse) {
+            Some(Trigger::Completed) => &mut completed,
+            Some(Trigger::TimerEnded) => &mut timer_ended,
+            None => return Err(BackupError::rule(ActionError::Invalid, "tasks", index)),
+        };
+        if list.len() == MAX_ACTIONS {
+            return Err(BackupError::rule(ActionError::Limit, "tasks", index));
+        }
+        let days = action.days.map(|n| n.to_string()).unwrap_or_default();
+        let action = validate_action(
+            action.kind.as_deref().unwrap_or(""),
+            &days,
+            action.text.as_deref().unwrap_or(""),
+        )
+        .map_err(|e| BackupError::rule(e, "tasks", index))?;
+        list.push(action);
     }
-    actions
-        .iter()
-        .map(|action| {
-            let trigger = action.trigger.as_deref().and_then(Trigger::parse);
-            if trigger != Some(Trigger::Completed) {
-                return Err(BackupError::rule(ActionError::Invalid, "tasks", index));
-            }
-            let days = action.days.map(|n| n.to_string()).unwrap_or_default();
-            validate_action(
-                action.kind.as_deref().unwrap_or(""),
-                &days,
-                action.text.as_deref().unwrap_or(""),
-            )
-            .map_err(|e| BackupError::rule(e, "tasks", index))
-        })
-        .collect()
+    Ok((completed, timer_ended))
 }
 
 /// Checks the parents of the tasks (TK009) once every task is known, with the

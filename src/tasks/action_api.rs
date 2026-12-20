@@ -6,7 +6,7 @@ use leptos::prelude::*;
 use super::api::TaskDetail;
 
 /// Replaces the actions that the task `task` (a handle) runs when `trigger` fires
-/// (`completed`) and returns the task as saved. `actions` has one action per line, in
+/// (`completed` or `timer_ended`) and returns the task as saved. `actions` has one action per line, in
 /// order: type, tab, days, tab, title (`create_task\t1\tPut the clothes away`); empty
 /// removes them all. Errors: `task_gone` (404), `action_invalid`, `action_days`,
 /// `action_limit` and the title and tag rules; nothing is written then. Runs the

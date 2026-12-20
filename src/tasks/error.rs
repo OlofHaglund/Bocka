@@ -10,6 +10,7 @@ use super::{
     subtasks::SubtaskError,
     tags::{TagError, TitleInputError},
     templates::TemplateError,
+    timers::TimerError,
     validation::{DateError, DescriptionError, RemindError, TitleError},
 };
 
@@ -37,6 +38,8 @@ pub enum TaskError {
     Subtask(SubtaskError),
     /// An action of a task broke a rule (TK012).
     Action(ActionError),
+    /// The timer of a task broke a rule (TK013).
+    Timer(TimerError),
     /// The task cannot be delayed (TK011).
     Delay(DelayError),
     /// The push endpoint is not an allowed push-service address (TK006-A1).
@@ -94,6 +97,7 @@ impl TaskError {
             Self::Template(e) => e.code(),
             Self::Subtask(e) => e.code(),
             Self::Action(e) => e.code(),
+            Self::Timer(e) => e.code(),
             Self::Delay(e) => e.code(),
             Self::Unauthenticated => "unauthenticated",
             Self::LimitReached => "task_limit",
@@ -131,6 +135,12 @@ impl From<TitleError> for TaskError {
 impl From<ActionError> for TaskError {
     fn from(err: ActionError) -> Self {
         Self::Action(err)
+    }
+}
+
+impl From<TimerError> for TaskError {
+    fn from(err: TimerError) -> Self {
+        Self::Timer(err)
     }
 }
 

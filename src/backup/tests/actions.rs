@@ -124,7 +124,7 @@ async fn hostile_actions_are_refused(pool: PgPool) {
         (json!(vec![good.clone(); 11]), "action_limit"),
         (changed("type", json!("notify")), "action_invalid"),
         (changed("type", Value::Null), "action_invalid"),
-        (changed("trigger", json!("timer_ended")), "action_invalid"),
+        (changed("trigger", json!("created")), "action_invalid"),
         (changed("trigger", Value::Null), "action_invalid"),
         (json!([{}]), "action_invalid"),
         (changed("days", json!(-1)), "action_days"),

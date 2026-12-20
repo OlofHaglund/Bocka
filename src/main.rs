@@ -63,6 +63,8 @@ async fn serve() {
     )
     .unwrap_or_else(|err| panic!("cannot prepare web push: {err}"));
     reminders::scheduler::spawn(pool.clone(), std::sync::Arc::new(push_sender));
+    // Task timers (TK013): their actions run when the time is up.
+    bocka::tasks::timer_store::spawn(pool.clone());
 
     let conf = get_configuration(None).expect("invalid Leptos configuration");
     let leptos_options = conf.leptos_options;

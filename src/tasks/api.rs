@@ -220,6 +220,10 @@ pub struct TaskDetail {
     pub subtasks: Vec<SubtaskItem>,
     /// What happens when the task is checked, in order (TK012).
     pub actions: Vec<TaskAction>,
+    /// What happens when the time of its timer is up, in order (TK013).
+    pub timer_actions: Vec<TaskAction>,
+    /// The length of its latest timer in minutes (TK013).
+    pub timer_minutes: Option<i32>,
 }
 
 /// The due date the create form of an event view prefills for each phase (EV001

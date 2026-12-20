@@ -711,6 +711,15 @@ button.danger:hover { color: var(--error-bg); background: var(--error); }
 .action-line .action-days input[type="text"] { flex: none; width: 4rem; margin: 0; }
 .action-line .action-days { display: flex; align-items: center; gap: 0.5rem; margin: 0 auto 0 0; font-weight: normal; white-space: nowrap; }
 
+/* Task timers (TK013, design/timer.md): in the detail view, a row and the popup. */
+.detail-timer h3 { margin: 0.5rem 0 0.25rem; font-size: 1rem; }
+.timer-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.timer-row input { width: 4rem; margin: 0; }
+.timer-row button { width: auto; margin: 0; }
+.timer-left, .task-timer-left { font-variant-numeric: tabular-nums; }
+.task-timer { display: inline-flex; align-items: center; gap: 0.25rem; }
+.timer-failed { flex-basis: 100%; color: var(--error); }
+
 /* Subtasks (TK009, design/subtasks.md): a parent's subtasks indented in its row,
    the "2/5" count, the "in: <parent>" note, and the detail view's section. */
 .task-list .subtask-list {

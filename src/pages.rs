@@ -42,6 +42,7 @@ mod task_rows;
 mod template_dialogs;
 mod template_menu;
 mod templates;
+mod timers;
 mod view_dialog;
 
 pub use home::HomePage;

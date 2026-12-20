@@ -1,5 +1,5 @@
-//! The "When checked" section of the task detail view (TK012, `design/actions.md`): the
-//! actions that run when the task is checked, with "Add action" and buttons to move
+//! The "When checked" (TK012, `design/actions.md`) and "When the time is up" (TK013)
+//! sections of the task detail view: the actions that run then, with "Add action" and buttons to move
 //! and remove them. A change is handed to the dialog's save queue as the whole list;
 //! lines without a title are left out. Titles are input values, never markup.
 
@@ -110,6 +110,12 @@ impl ActionLines {
 /// the last save failed.
 #[component]
 pub fn ActionsSection(
+    /// The heading: when the actions run.
+    heading: &'static str,
+    /// The id of the heading.
+    id: &'static str,
+    /// What the days count from, for the note.
+    day: &'static str,
     actions: ActionLines,
     on_change: Callback<()>,
     #[prop(into)] invalid: Signal<bool>,
@@ -125,8 +131,8 @@ pub fn ActionsSection(
     };
     let full = move || lines.with(Vec::len) >= MAX_ACTIONS;
     view! {
-        <div class="detail-actions-section" role="group" aria-labelledby="detail-actions-heading">
-            <h3 id="detail-actions-heading">"When checked"</h3>
+        <div class="detail-actions-section" role="group" aria-labelledby=id>
+            <h3 id=id>{heading}</h3>
             <ol class="template-line-list" hidden=move || lines.with(Vec::is_empty)>
                 // Keyed, so typing in a line and moving it keep its fields.
                 <For each=move || lines.get() key=|line| line.key children=move |line| {
@@ -176,7 +182,7 @@ pub fn ActionsSection(
                 }/>
             </ol>
             <p class="muted" hidden=move || lines.with(Vec::is_empty)>
-                "The days count from the day you check the task. Leave them empty for no due date."
+                "The days count from "{day}". Leave them empty for no due date."
             </p>
             <p class="field-error" role="alert" hidden=move || !invalid.get()>
                 "These actions were not saved."

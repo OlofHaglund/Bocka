@@ -36,6 +36,7 @@ use super::{
     subtasks::{SubtaskConfirm, SubtaskSection},
     tag_chips::TagChips,
     tag_suggest::{CreateEntry, Suggest, Suggestion, TagPicker, TagTitleInput},
+    timers::TimerControls,
 };
 use crate::tasks::{
     action_api::save_task_actions,
@@ -51,6 +52,8 @@ use crate::tasks::{
     recurrence::RecurText,
     tag_api::{add_task_tag, remove_task_tag},
     template_api::save_task_as_template,
+    timer_api::{start_timer, stop_timer},
+    timers::minutes_field,
 };
 
 /// One change waiting to be saved.
@@ -69,8 +72,12 @@ enum SaveKind {
     RemoveTag(String),
     /// Set the task's phase in the event with this handle (EV001 phases).
     Phase(String, String),
-    /// Save the actions that run when the task is checked (TK012), all together.
-    Actions(String),
+    /// Save the actions that run when the trigger fires (TK012, TK013), all together.
+    Actions(Trigger, String),
+    /// Start the timer with this length in minutes (TK013).
+    StartTimer(String),
+    /// Stop the timer (TK013).
+    StopTimer,
     /// Save the task as a new task template (TK008), after the changes before it.
     SaveAsTemplate,
 }
@@ -147,6 +154,16 @@ pub struct DetailState {
     actions: ActionLines,
     /// The last save of the actions failed.
     actions_bad: RwSignal<bool>,
+    /// The actions that run when the time of the timer is up, as edited (TK013).
+    timer_actions: ActionLines,
+    /// The last save of the timer's actions failed.
+    timer_actions_bad: RwSignal<bool>,
+    /// The last start of the timer failed.
+    timer_bad: RwSignal<bool>,
+    /// The hours field of the timer.
+    timer_hours: RwSignal<String>,
+    /// The minutes field of the timer.
+    timer_minutes: RwSignal<String>,
     /// The last title save failed.
     title_bad: RwSignal<bool>,
     /// The last description save failed.
@@ -194,6 +211,11 @@ impl DetailState {
             subtasks: RwSignal::new(Vec::new()),
             actions: ActionLines::default(),
             actions_bad: RwSignal::new(false),
+            timer_actions: ActionLines::default(),
+            timer_actions_bad: RwSignal::new(false),
+            timer_bad: RwSignal::new(false),
+            timer_hours: RwSignal::new(String::new()),
+            timer_minutes: RwSignal::new(String::new()),
             title_bad: RwSignal::new(false),
             description_bad: RwSignal::new(false),
             dates_bad: RwSignal::new(false),
@@ -225,6 +247,8 @@ impl DetailState {
         self.description_bad.set(false);
         self.dates_bad.set(false);
         self.actions_bad.set(false);
+        self.timer_actions_bad.set(false);
+        self.timer_bad.set(false);
         self.template_note.set(None);
         self.template_pending.set(false);
         self.parent.set(None);
@@ -261,6 +285,11 @@ impl DetailState {
         self.parent.set(detail.parent);
         self.subtasks.set(detail.subtasks);
         self.actions.fill(detail.actions);
+        self.timer_actions.fill(detail.timer_actions);
+        let part = |n: i32| if n > 0 { n.to_string() } else { String::new() };
+        let minutes = detail.timer_minutes.unwrap_or(0);
+        self.timer_hours.set(part(minutes / 60));
+        self.timer_minutes.set(part(minutes % 60));
     }
 
     /// Reads the open task's subtasks and completion again after a subtask was
@@ -296,14 +325,12 @@ impl DetailState {
         self.queue.update_value(|queue| {
             let same_field = |a: &SaveKind, b: &SaveKind| match (a, b) {
                 (SaveKind::Phase(x, _), SaveKind::Phase(y, _)) => x == y,
+                (SaveKind::Actions(x, _), SaveKind::Actions(y, _)) => x == y,
                 _ => {
                     std::mem::discriminant(a) == std::mem::discriminant(b)
                         && matches!(
                             a,
-                            SaveKind::Title(_)
-                                | SaveKind::Description(_)
-                                | SaveKind::Dates(..)
-                                | SaveKind::Actions(_)
+                            SaveKind::Title(_) | SaveKind::Description(_) | SaveKind::Dates(..)
                         )
                 }
             };
@@ -367,15 +394,18 @@ impl DetailState {
                 .await,
                 Some(self.dates_bad),
             ),
-            SaveKind::Actions(actions) => (
-                save_task_actions(
-                    task.clone(),
-                    Trigger::Completed.as_str().to_owned(),
-                    actions,
-                )
-                .await,
-                Some(self.actions_bad),
+            SaveKind::Actions(trigger, actions) => (
+                save_task_actions(task.clone(), trigger.as_str().to_owned(), actions).await,
+                Some(match trigger {
+                    Trigger::Completed => self.actions_bad,
+                    Trigger::TimerEnded => self.timer_actions_bad,
+                }),
             ),
+            SaveKind::StartTimer(minutes) => (
+                start_timer(task.clone(), minutes).await,
+                Some(self.timer_bad),
+            ),
+            SaveKind::StopTimer => (stop_timer(task.clone()).await, None),
             SaveKind::AddTag(name) => (
                 add_task_tag(task.clone(), name)
                     .await
@@ -471,6 +501,8 @@ impl DetailState {
             subtasks: self.subtasks.get_untracked(),
             // Never shown from an answer: the lines are the owner's (see `apply`).
             actions: Vec::new(),
+            timer_actions: Vec::new(),
+            timer_minutes: None,
             recurrence: self.repeat.get_untracked().to_spec(),
         }
     }
@@ -808,9 +840,24 @@ pub fn TaskDialog(
                             create=CreateEntry::Always on_pick=add_tag open=picker_open/>
                     </div>
                     <PhaseSelects state=state/>
-                    <ActionsSection actions=state.actions invalid=state.actions_bad
+                    <ActionsSection heading="When checked" id="detail-actions-heading"
+                        day="the day you check the task" actions=state.actions invalid=state.actions_bad
                         on_change=Callback::new(move |()| {
-                            state.save(SaveKind::Actions(state.actions.to_field()));
+                            state.save(SaveKind::Actions(Trigger::Completed, state.actions.to_field()));
+                        })/>
+                    <TimerControls task=state.task hours=state.timer_hours minutes=state.timer_minutes
+                        invalid=state.timer_bad completed=state.completed
+                        on_start=Callback::new(move |()| {
+                            let (hours, minutes) = (state.timer_hours, state.timer_minutes);
+                            state.save(SaveKind::StartTimer(minutes_field(
+                                &hours.get_untracked(), &minutes.get_untracked())));
+                        })
+                        on_stop=Callback::new(move |()| state.save(SaveKind::StopTimer))/>
+                    <ActionsSection heading="When the time is up" id="detail-timer-actions-heading"
+                        day="the day the time is up" actions=state.timer_actions
+                        invalid=state.timer_actions_bad
+                        on_change=Callback::new(move |()| {
+                            state.save(SaveKind::Actions(Trigger::TimerEnded, state.timer_actions.to_field()));
                         })/>
                     <div class="detail-actions">
                         <button type="button" class="secondary"

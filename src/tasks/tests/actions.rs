@@ -215,7 +215,7 @@ async fn wrong_actions_are_refused(pool: PgPool) {
         let r = save(&pool, &task, "completed", &raw).await;
         assert_eq!(code(&r), want, "{raw:.80?}");
     }
-    for trigger in ["", "timer_ended", "COMPLETED", "completed "] {
+    for trigger in ["", "created", "COMPLETED", "completed "] {
         let r = save(&pool, &task, trigger, &one("1", "x")).await;
         assert_eq!(code(&r), "action_invalid", "{trigger:?}");
     }
@@ -224,7 +224,7 @@ async fn wrong_actions_are_refused(pool: PgPool) {
         assert_eq!(code(&r), "task_gone", "{handle:?}");
     }
     for values in [
-        "'timer_ended', 1, 'create_task', 'x', 1",
+        "'created', 1, 'create_task', 'x', 1",
         "'completed', 1, 'notify', 'x', 1",
         "'completed', 10, 'create_task', 'x', 1",
         "'completed', -1, 'create_task', 'x', 1",
