@@ -26,7 +26,7 @@ Bocka, a self-hosted to-do list web application. Leptos 0.8 (Rust, SSR + hydrati
 - `src/health.rs`: `/healthz` endpoint for Kubernetes probes.
 - `src/security_headers.rs`: response headers for every response (CSP with a per-request nonce on pages, `frame-ancestors 'none'`, `nosniff`, `X-Frame-Options`, COOP, `Permissions-Policy`; see `design/conventions.md` "Security headers").
 - `migrations/`: sqlx SQL migrations, applied on server start (instance, sessions, auth_attempts, tasks, tags and task_tags, views and view_tags, task_recurrence with tasks.last_completed_at, events with event_tags and event_pauses, reminders: tasks.remind_at and reminded_for, instance time zone and VAPID keys, push_subscriptions, deleted_tasks for undo, weekday sets, templates: task_templates, task_template_recurrence, event_templates with event_template_tags, event_template_pauses and event_template_tasks, sub tags: tags.parent_id, event phases: event_task_phases and event_template_tasks.phase, subtasks: tasks.parent_id with its constraint and triggers (appended, not rewritten), pins: `pinned_at` on views, events and tags; rewritten for the single-owner schema, so an older dev database must be reset).
-- `scripts/db.sh`: podman wrapper for the dev/test Postgres (`up`, `down`, `status`, `logs`, `psql`, `backup`).
+- `scripts/db.sh`: podman wrapper for the dev Postgres (`up`, `down`, `status`, `logs`, `psql`, `backup`), and `test [ARGS]`: runs `cargo test --features ssr [ARGS]` against a throwaway Postgres in memory.
 - `scripts/image-tags.sh`: image tags for a git ref (PB001; `main` and `main-<sha>`, `vX.Y.Z` and `latest`, or failure).
 - `scripts/check-workflow.sh`: static checks of the release workflow (PB001), including `actionlint`.
 - `.github/workflows/container-image.yml`: build, smoke test and publish the image (PB001, `design/release.md`). `.github/dependabot.yml`: update PRs for the pinned actions.
@@ -102,7 +102,7 @@ Work is split into three roles. One agent may take several roles, except that
 
 Run each once and read the summary (save long output to a file):
 
-- `cargo test --features ssr` (needs the dev Postgres: `scripts/db.sh up`)
+- `scripts/db.sh test` (the whole suite, about a minute plus compiling; arguments go to `cargo test`)
 - `cargo clippy --features ssr --all-targets` and `cargo clippy --lib --features hydrate --target wasm32-unknown-unknown`
 - `cargo fmt --check`
 - `cargo leptos build` (the real build: debug builds erase component types, so code that passes clippy can still fail here)

@@ -159,9 +159,11 @@ Migrations run automatically at start. The first build takes several minutes.
 Run the checks. Build once first (`cargo leptos build`), and again after changes in `public/`: some tests read the built files in `target/site`.
 
 ```bash
-cargo test --features ssr                    # needs the dev database running
+scripts/db.sh test                           # all tests, with a temporary database in memory
 cargo clippy --features ssr --all-targets
 cargo clippy --lib --features hydrate --target wasm32-unknown-unknown
 cargo fmt --check
 cargo leptos build                           # catches errors clippy misses
 ```
+
+`scripts/db.sh test` starts a Postgres of its own and removes it afterwards, so it doesn't need `.env` or touch the development database. Add a name to run some of the tests: `scripts/db.sh test tasks::tests::tags`. `cargo test --features ssr` also works, against the development database, but takes about ten times as long.
