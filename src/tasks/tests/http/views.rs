@@ -547,7 +547,7 @@ async fn hostile_view_names_are_escaped_text_only(pool: PgPool) {
     .await;
     assert!(
         page.body
-            .contains("You already have a view with that name.")
+            .contains("You already have a view or event with that name.")
     );
 }
 

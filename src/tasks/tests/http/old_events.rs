@@ -20,7 +20,7 @@ use crate::tasks::{
 };
 
 /// Creates an event over HTTP, as the dialog does; returns its handle.
-async fn event(
+pub(super) async fn event(
     router: &axum::Router,
     token: &str,
     name: &str,

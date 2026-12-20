@@ -1,5 +1,5 @@
 //! Tests for the theme (APP007), the settings page (APP005 to APP007) and the version
-//! (APP009): the `theme` cookie to `data-theme` mapping on every page, the seven
+//! (APP009): the `theme` cookie to `data-theme` mapping on every page, the eight
 //! sections of `/settings`, where the version is shown and where not, and the
 //! stylesheet's colour tokens.
 
@@ -140,10 +140,10 @@ fn settings_part(html: &str) -> &str {
     html.split("<h1>Settings</h1>").nth(1).unwrap()
 }
 
-/// APP005 to APP007, APP009: `/settings` has seven sections in order, the notifications switch
+/// APP005 to APP007, APP009, EV005: `/settings` has eight sections in order, the notifications switch
 /// and the three theme radios with the current choice selected.
 #[sqlx::test]
-async fn settings_has_seven_sections_the_switch_and_the_theme_radios(pool: PgPool) {
+async fn settings_has_eight_sections_the_switch_and_the_theme_radios(pool: PgPool) {
     let token = login(&pool).await;
     let router = super::app(&pool);
     for (cookie, checked) in [
@@ -160,10 +160,11 @@ async fn settings_has_seven_sections_the_switch_and_the_theme_radios(pool: PgPoo
         assert_eq!(r.status, StatusCode::OK);
         let html = markup(&r.body);
         let part = settings_part(&html);
+        // The headings of the sections have an id, those of the dialogs have none.
         let headings: Vec<&str> = part
-            .split("<h2")
+            .split("<h2 id=")
             .skip(1)
-            .take(7)
+            .take(8)
             .map(|h| h.split_once('>').unwrap().1.split("</h2>").next().unwrap())
             .collect();
         assert_eq!(
@@ -174,11 +175,12 @@ async fn settings_has_seven_sections_the_switch_and_the_theme_radios(pool: PgPoo
                 "Change password",
                 "Notifications on this device",
                 "Appearance",
+                "Old events",
                 "Log out",
                 "About"
             ]
         );
-        assert_eq!(part.matches("<section").count(), 7);
+        assert_eq!(part.matches("<section").count(), 8);
         // The notifications switch.
         let switch = tags(part)
             .into_iter()

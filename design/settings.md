@@ -21,6 +21,7 @@ The settings page (APP001–APP007, APP009). It replaces the inactive settings i
 | Change password (APP003) | The AU007 form (current, new, repeat). |
 | Notifications (APP005, APP006) | "Notifications on this device" with a switch (On/Off) and a status line. |
 | Appearance (APP007) | "Theme" with three choices: System (default), Light, Dark. |
+| Old events (EV005) | The events hidden from the pane, and "Remove hidden events". |
 | Log out (APP004) | Text "Log out on this device." and a "Log out" button (the existing `logout` server function); under it "Log out on all other devices". |
 | About (APP009) | "Bocka version 0.3.0" (the running version). |
 
@@ -112,6 +113,27 @@ their subscriptions. The in-app popup is not affected.
   (4.5:1 for text) like the light one (login-screen.md "Visual style").
 - Choosing a value sets the cookie and switches `data-theme` at once, without
   a reload. No server function: it is a browser preference.
+
+## Old events (EV005)
+
+Owner: a button in the settings that removes all old events that are hidden, to free
+up space. Which events are hidden is described in [events.md](events.md) "Old
+events". The rest was chosen by the team.
+
+- The section lists the hidden events, oldest first, each as a link to its view with
+  its dates, so they can still be reached. Without any: "No old events are hidden."
+  and no button.
+- **"Remove hidden events"** asks first, in a dialog: "Remove 3 old events?", "Their
+  tasks are kept. This cannot be undone." with Remove and Cancel. As for a single event
+  (VL003) there is no Undo.
+- `list_old_events()` (read-only, session) returns the events;
+  `delete_old_events(events)` (Origin guard, session, instance lock, one transaction)
+  takes the handles that the page showed, separated by spaces. It deletes the ones that
+  are still hidden, in the same way as `delete_event`, skips the others and returns how
+  many it deleted. A malformed handle or more than 100 is `view_gone`, nothing written.
+- Completed tasks stay; removing those is TK016.
+- A hidden event keeps its name and counts towards the limit, so the messages for a
+  taken name and a full list point to the settings.
 
 ## About (APP009)
 

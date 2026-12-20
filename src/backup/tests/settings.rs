@@ -35,10 +35,10 @@ async fn page(
     .await
 }
 
-/// Seven sections in order, the gear link is current, the download link, the restore
+/// Eight sections in order, the gear link is current, the download link, the restore
 /// form with its warning, headers `private, no-store`.
 #[sqlx::test]
-async fn the_page_has_seven_sections_in_order(pool: PgPool) {
+async fn the_page_has_eight_sections_in_order(pool: PgPool) {
     let (router, token) = owner(&pool).await;
     let reply = page(&router, &token, "").await;
     assert_eq!(reply.status, 200);
@@ -62,6 +62,7 @@ async fn the_page_has_seven_sections_in_order(pool: PgPool) {
         at(">Change password<"),
         at(">Notifications on this device<"),
         at(">Appearance<"),
+        at(">Old events<"),
         at(">Log out<"),
         at(">About<"),
     ];

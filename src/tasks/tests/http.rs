@@ -32,6 +32,7 @@ mod phases;
 mod pins;
 mod pwa;
 mod recurrence;
+mod remove_old_events;
 mod sub_tags;
 mod subtasks;
 mod tags;

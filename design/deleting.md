@@ -69,6 +69,8 @@ deleted (with a confirmation dialog); the three default views cannot.
   Future occurrences are no longer skipped, and tasks the event had moved go
   back ([events.md](events.md) "Pausing"); other tasks are not changed. Tags that are now unused
   are cleaned up as usual.
+- All events hidden from the pane can be removed at once in the settings (EV005,
+  [settings.md](settings.md) "Old events").
 - This frees room under the limit of 20 views or 100 events.
 - If the deleted view is the one shown, the page goes to Today.
 

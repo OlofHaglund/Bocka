@@ -446,8 +446,8 @@ async fn custom_views(conn: &mut PgConnection) -> Result<Vec<ViewLink>, TaskErro
         .collect())
 }
 
-/// The events for the pane, oldest first.
-async fn events(conn: &mut PgConnection) -> Result<Vec<EventLink>, TaskError> {
+/// All events, oldest first.
+pub(super) async fn events(conn: &mut PgConnection) -> Result<Vec<EventLink>, TaskError> {
     let rows: Vec<EventRow> = sqlx::query_as(EVENTS_SQL)
         .bind(None::<String>)
         .fetch_all(&mut *conn)

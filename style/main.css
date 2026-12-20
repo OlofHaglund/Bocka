@@ -563,6 +563,9 @@ dialog.modal::backdrop { background: var(--backdrop); }
 .settings-page p { margin: 0 0 0.75rem; }
 .settings-page form { max-width: 24rem; }
 .settings-page form + form { margin-top: 1.25rem; }
+/* The hidden events (EV005); long names wrap. */
+.old-events { margin: 0 0 0.75rem; padding-left: 1.25rem; overflow-wrap: anywhere; }
+.old-events .muted { white-space: nowrap; }
 .settings-page .warning { color: var(--error); }
 .button-link {
   display: inline-block;

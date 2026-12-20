@@ -1,8 +1,8 @@
-//! The settings page `/settings` (APP001 to APP007 and APP009, `design/settings.md`): the left
-//! pane and, in the right pane, seven sections in this order: Backup (a download
+//! The settings page `/settings` (APP001 to APP007, APP009 and EV005, `design/settings.md`): the left
+//! pane and, in the right pane, eight sections in this order: Backup (a download
 //! link), Restore (an upload form), Change password (the AU007 form), Notifications
 //! on this device (the switch, [`super::notifications`]), Appearance (the theme),
-//! Log out and About (the version).
+//! Old events ([`super::old_events`]), Log out and About (the version).
 //!
 //! Banners at the top come from `?notice=` and `?error=` codes only; no request
 //! text is echoed and password fields are never refilled. The restore form is a plain
@@ -19,6 +19,7 @@ use super::{
     event_dialog::{EventDialog, EventDialogState},
     left_pane::{LeftPane, MenuButton, PANE_ID},
     notifications::NotificationsSection,
+    old_events::OldEventsSection,
     pinning::{PinError, Pinning},
     tag_dialogs::{TagDialog, TagDialogState},
     template_menu::{TemplateSavedBanner, TemplateSaving},
@@ -241,7 +242,7 @@ fn AboutSection() -> impl IntoView {
     }
 }
 
-/// `/settings`: the left pane next to the seven sections. On mobile the pane is
+/// `/settings`: the left pane next to the eight sections. On mobile the pane is
 /// behind the hamburger, as on the home page (`design/Home-Screen.md` "Mobile").
 #[component]
 pub fn SettingsPage() -> impl IntoView {
@@ -285,6 +286,7 @@ pub fn SettingsPage() -> impl IntoView {
                 <PasswordSection/>
                 <NotificationsSection/>
                 <ThemeSection/>
+                <OldEventsSection refresh=refresh today=today/>
                 <LogoutSection/>
                 <AboutSection/>
             </div>

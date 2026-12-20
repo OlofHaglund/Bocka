@@ -359,6 +359,9 @@ async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
         // EV003 editing an event.
         "get_event",
         "update_event",
+        // EV005 removing old events.
+        "list_old_events",
+        "delete_old_events",
         // TA004 renaming and deleting a tag.
         "get_tag_usage",
         "rename_tag",

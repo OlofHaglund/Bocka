@@ -17,7 +17,7 @@ Tick the tasks to pause when you create the event, or press **Select all**.
 
 When you create the event, a paused task that is due during it moves to its first date after the event.
 
-You can have up to 100 events. If you reach that, delete some old ones.
+You can have up to 100 events. If you reach that, remove [old ones](#old-events).
 
 ## Change or delete an event
 
@@ -32,6 +32,8 @@ Other tasks keep their due dates when you move an event. Those that no longer fi
 When the last day of an event has passed and all its tasks are done, Bocka hides it from the left pane. It comes back if you open one of its tasks again or add a new one. Two kinds of tasks don't keep an old event in the list: repeating tasks, and tasks that also belong to an event that isn't over yet, for example when two trips share a tag.
 
 Pin an event to keep it in the pane anyway.
+
+The hidden events are listed in the settings under **Old events**. Press **Remove hidden events** there to delete them all. Their tasks are kept, but the events can't be brought back.
 
 ## Phases
 

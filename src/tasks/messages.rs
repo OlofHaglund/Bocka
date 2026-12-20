@@ -50,14 +50,18 @@ pub fn task_error_message(code: &str) -> &'static str {
         "view_name_empty" => "Enter a name for the view.",
         "view_name_long" => "The view name must be at most 50 characters.",
         "view_name_chars" => "The view name must not contain control or invisible characters.",
-        "view_name_taken" => "You already have a view with that name.",
+        "view_name_taken" => {
+            "You already have a view or event with that name. Old events that are hidden are listed in the settings."
+        }
         "view_empty" => "Choose at least one condition: a tag, a date or a date window.",
         "view_mode" => "Choose Match all or Match any.",
         "view_window" => "Choose due date or start date and a number of days from 1 to 365.",
         "view_tags" => "A view can have at most 10 tags.",
         "view_limit" => "You have reached the limit of 20 views.",
         "view_rate" => "Too many new views or events. Wait a minute and try again.",
-        "event_limit" => "You have reached the limit of 100 events.",
+        "event_limit" => {
+            "You have reached the limit of 100 events. You can remove old events in the settings."
+        }
         "event_tags" => "Choose at least one tag for the event.",
         "event_gone" => "That event could not be found.",
         "event_not_member" => {

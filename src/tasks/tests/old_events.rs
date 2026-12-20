@@ -25,7 +25,13 @@ use crate::tasks::{
 
 /// Creates an event from `start` to `end` with the given tag handles, with a clock that
 /// keeps the creation rate out of the way; returns its handle.
-async fn event(pool: &PgPool, name: &str, start: &str, end: &str, tags: &[&str]) -> String {
+pub(super) async fn event(
+    pool: &PgPool,
+    name: &str,
+    start: &str,
+    end: &str,
+    tags: &[&str],
+) -> String {
     let existing: i64 = sqlx::query_scalar("SELECT count(*) FROM events")
         .fetch_one(pool)
         .await
@@ -44,12 +50,12 @@ async fn event(pool: &PgPool, name: &str, start: &str, end: &str, tags: &[&str])
 }
 
 /// An event of last week, over since 2026-11-05.
-async fn old(pool: &PgPool, name: &str, tags: &[&str]) -> String {
+pub(super) async fn old(pool: &PgPool, name: &str, tags: &[&str]) -> String {
     event(pool, name, "2026-11-01", "2026-11-05", tags).await
 }
 
 /// An open task with these tags (linked directly); returns (id, handle).
-async fn task(pool: &PgPool, title: &str, tags: &[i64]) -> (i64, String) {
+pub(super) async fn task(pool: &PgPool, title: &str, tags: &[i64]) -> (i64, String) {
     let made = add(pool, title, None, None).await;
     for tag in tags {
         link(pool, made.0, *tag).await;
@@ -68,7 +74,7 @@ fn names(list: &TaskList) -> Vec<&str> {
 }
 
 /// The events the pane lists at [`NOW`] in UTC, joined with spaces.
-async fn pane(pool: &PgPool) -> String {
+pub(super) async fn pane(pool: &PgPool) -> String {
     names(&listed(pool, View::Today, "UTC", NOW).await).join(" ")
 }
 

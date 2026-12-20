@@ -839,11 +839,11 @@ class Run:
         fields |= {"name": name, "tags": tag_handles, "match_mode": "any"} | conditions
         return self.app.call("create_view", session, **fields)["id"]
 
-    def add_event(self, session, name, tag_handles):
-        """Creates an event over HTTP."""
+    def add_event(self, session, name, tag_handles, start="2031-05-01", end="2031-05-04"):
+        """Creates an event over HTTP; returns its handle."""
         self.database.age_records()
-        self.app.call("create_event", session, name=name, tags=tag_handles, pauses="",
-                      start_date="2031-05-01", end_date="2031-05-04")
+        return self.app.call("create_event", session, name=name, tags=tag_handles, pauses="",
+                             start_date=start, end_date=end)["id"]
 
     def replace_text(self, what, field_id, new):
         """Selects all text of a field and types over it."""
@@ -1626,7 +1626,8 @@ def edit_view(t):
         b.wait_equal("the fields", changed, VIEW_FIELDS)
         t.replace_text("the name", "view-name", "taken")
         b.click("Save", "button('Save', dialog())")
-        b.wait_equal("the error", "You already have a view with that name.",
+        b.wait_equal("the error", "You already have a view or event with that name. "
+                     "Old events that are hidden are listed in the settings.",
                      "text(all('.error-banner', dialog()).find(seen))")
         b.wait_equal("the fields", ["Edit View", "taken", *changed[2:]], VIEW_FIELDS)
         t.close_dialog()
@@ -1789,6 +1790,76 @@ def event(t):
         b.click("Delete", "button('Delete', dialog())")
         b.wait("the event is gone", "!dialog() && !paneEvent('Short trip')")
         due_is(old, "the old due date")
+
+
+def old_events(t):
+    """The hidden old events in the settings, and removing them (EV004, EV005)."""
+    b = t.b
+    t.in_new_tag("gone", "Souvenirs")
+    other = t.app.login(t.password)
+    tag = t.tag_handle("gone")
+    # 50 wide characters without a space: the longest name there is.
+    long = "W" * 50
+    trip = t.add_event(other, "Old trip", tag, "2020-05-01", "2020-05-04")
+    t.add_event(other, long, tag, "2020-06-01", "2020-06-04")
+    section = "document.getElementById('old-events-heading').parentElement"
+    listed = f"all('.old-events li', {section}).map(text)"
+    both = ["Old trip 2020-05-01 – 2020-05-04", f"{long} 2020-06-01 – 2020-06-04"]
+    none = f"text({section}).includes('No old events are hidden.')"
+    fits = "document.documentElement.scrollWidth <= innerWidth"
+
+    with t.step("an old event with an open task is in the pane, not in the settings"):
+        b.go("/settings")
+        b.wait("the text", none)
+        b.expect("there is no button", "!button('Remove hidden events')")
+        b.expect("the event is in the pane", "paneEvent('Old trip')")
+    with t.step("with its task done it is in the settings, not in the pane; its link opens it"):
+        b.go(f"/?view=event:{trip}")
+        b.click("the checkbox", "boxOf(active('Souvenirs'))")
+        b.wait("the task is done", "done('Souvenirs')")
+        b.expect("the open event stays in the pane", "paneEvent('Old trip')")
+        b.go("/settings")
+        b.wait_equal("the listed events", both, listed)
+        b.wait("neither is in the pane", "paneLink('All') && !paneEvent('Old trip') && !paneEvent('WWW')")
+        b.click("the link", "button('Old trip')")
+        b.wait_path(f"/[?]view=event:{trip}")
+        b.wait("the event", "all('h2').some((el) => text(el) === 'Old trip') && done('Souvenirs')")
+        b.wait("it is in the pane", "paneEvent('Old trip') && !paneEvent('WWW')")
+    with t.step("a long name does not make the page or the dialog wider than a narrow window"):
+        try:
+            b.resize(500, 800)
+            b.go("/settings")
+            b.wait("the window is narrow", "innerWidth <= 700")
+            b.wait_equal("the listed events", both, listed)
+            b.expect("the page fits", fits)
+            b.click("Remove hidden events", "button('Remove hidden events')")
+            b.wait("the dialog", "seen(dialog())")
+            b.expect("the page still fits", fits)
+            b.expect("the dialog fits", "dialog().getBoundingClientRect().left >= 0"
+                     " && dialog().getBoundingClientRect().right <= innerWidth")
+            t.close_dialog()
+        finally:
+            b.resize(1200, 900)
+    with t.step("Remove hidden events asks first; Cancel keeps them"):
+        b.click("Remove hidden events", "button('Remove hidden events')")
+        b.wait_equal("the question", "Remove 2 old events?", "text(dialog()?.querySelector('h2'))")
+        b.expect("the explanation", "text(dialog()).includes('Their tasks are kept. This cannot be undone.')")
+        b.click("Cancel", "button('Cancel', dialog())")
+        b.wait("the dialog is closed", "!dialog()")
+        b.reload()
+        b.wait_equal("the listed events", both, listed)
+    with t.step("Remove empties the list without loading the page again"):
+        b.js("void (window.__before = true)")
+        b.click("Remove hidden events", "button('Remove hidden events')")
+        b.click("Remove", "button('Remove', dialog())")
+        b.wait("the text", f"!dialog() && {none}")
+        b.expect("the button is gone", "!button('Remove hidden events')")
+        b.expect("it is the same page", "window.__before")
+        b.reload()
+        b.wait("the same after a reload", none)
+    with t.step("the task of the events is still in All"):
+        b.go()
+        b.wait("the task", "done('Souvenirs')")
 
 
 def pauses(t):
@@ -2333,7 +2404,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, repeat, calendar, edit, description, tags, menu, delay, views, edit_view, event, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
+SCENARIOS = [create, check, repeat, calendar, edit, description, tags, menu, delay, views, edit_view, event, old_events, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------

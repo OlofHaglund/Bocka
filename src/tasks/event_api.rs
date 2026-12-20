@@ -79,6 +79,32 @@ pub async fn update_event(
         .map_err(http::reject)
 }
 
+/// The old events that are hidden from the pane (EV004), oldest first, for the settings
+/// page (EV005). Read-only; needs a session.
+#[server]
+pub async fn list_old_events() -> Result<Vec<EventLink>, ServerFnError> {
+    use crate::tasks::{event_store, http};
+    let caller = http::read_caller().await?;
+    let zone = http::request_zone(&caller.state.pool).await;
+    event_store::old_events(&caller.state.pool, &zone, None)
+        .await
+        .map_err(http::reject)
+}
+
+/// Deletes those of the events `events` (handles separated by spaces, the ones the
+/// owner confirmed) that are still hidden from the pane, and returns how many that
+/// were (EV005). The others are skipped. A malformed handle or more than 100 is
+/// `view_gone` with nothing written. Runs the `Origin` guard first.
+#[server]
+pub async fn delete_old_events(events: String) -> Result<u32, ServerFnError> {
+    use crate::tasks::{event_store, http};
+    let caller = http::begin_api().await?;
+    let zone = http::request_zone(&caller.state.pool).await;
+    event_store::delete_old_events(&caller.state.pool, &events, &zone, None)
+        .await
+        .map_err(http::reject)
+}
+
 /// Returns the active recurring tasks (title and rule description), newest first,
 /// for the event dialog's checklist. Read-only, so no `Origin` check; without a
 /// session this is status 401 and nothing is read.

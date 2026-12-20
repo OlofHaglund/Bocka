@@ -15,6 +15,7 @@ use super::{
 use crate::tasks::{
     custom_views::ViewForm,
     delete_api::{DeleteEvent, DeleteTask, DeleteView, UndoDeleteTask},
+    event_api::DeleteOldEvents,
     events::EventForm,
     tests::{NOW, UNKNOWN, add, insert_tag, link},
 };
@@ -185,6 +186,7 @@ async fn malformed_bodies_are_not_a_server_error(pool: PgPool) {
             UndoDeleteTask::PATH,
             DeleteView::PATH,
             DeleteEvent::PATH,
+            DeleteOldEvents::PATH,
         ] {
             let r = send(&router, api(path, body.clone(), &token)).await;
             assert_eq!(r.status, StatusCode::BAD_REQUEST, "{path} {body:.10}");
@@ -194,7 +196,7 @@ async fn malformed_bodies_are_not_a_server_error(pool: PgPool) {
     assert_eq!(full_world(&pool).await, before);
 }
 
-/// TK007-A1, VL003-A1: a foreign, `null` or missing `Origin` on any of the four
+/// TK007-A1, VL003-A1: a foreign, `null` or missing `Origin` on any of the
 /// delete functions is 403 `origin`, and nothing is deleted or restored (an undo
 /// token stays valid).
 #[sqlx::test]
@@ -216,6 +218,7 @@ async fn a_bad_origin_deletes_and_restores_nothing(pool: PgPool) {
         (UndoDeleteTask::PATH, format!("token={undo}")),
         (DeleteView::PATH, format!("view={view}")),
         (DeleteEvent::PATH, format!("event={event}")),
+        (DeleteOldEvents::PATH, format!("events={event}")),
     ];
     for origin in BAD_ORIGINS {
         for (path, body) in &calls {
@@ -239,7 +242,7 @@ async fn a_bad_origin_deletes_and_restores_nothing(pool: PgPool) {
     assert_eq!(ok.status, StatusCode::OK);
 }
 
-/// TK007-A1, VL003-A1: without a valid session all four answer 401 and write nothing.
+/// TK007-A1, VL003-A1: without a valid session they all answer 401 and write nothing.
 #[sqlx::test]
 async fn without_a_session_nothing_is_deleted_or_restored(pool: PgPool) {
     let owner = login(&pool).await;
@@ -261,6 +264,7 @@ async fn without_a_session_nothing_is_deleted_or_restored(pool: PgPool) {
             (UndoDeleteTask::PATH, format!("token={undo}")),
             (DeleteView::PATH, format!("view={view}")),
             (DeleteEvent::PATH, format!("event={event}")),
+            (DeleteOldEvents::PATH, format!("events={event}")),
         ] {
             let mut call = Call::post(path, body).json();
             if let Some(c) = &cookie {

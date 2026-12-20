@@ -31,6 +31,7 @@ mod phases;
 mod phases_unit;
 mod recurrence;
 mod recurrence_unit;
+mod remove_old_events;
 mod sub_tags;
 mod sub_tags_unit;
 mod subtasks;
