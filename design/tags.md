@@ -14,6 +14,7 @@ A tag is named by a word. Tags are **case insensitive**: `#Work` and `#work` are
 1. a `#` at the start of the title or directly after whitespace (`char::is_whitespace`), then
 2. a name of **1 to 30 characters**, each one a Unicode letter or digit (`char::is_alphanumeric`), `_` or `-` (or, since TA003, up to 3 such segments joined by single `/`, see "Sub tags"), then
 3. whitespace or the end of the title.
+4. a `#` only indicates to trigger the tag functionality. It should be displayed without `#`
 
 Everything else is plain text and stays in the title: a lone `#`, `#` followed by punctuation (`#!`, `##x`), `#` inside a word (`C#`, `a#b`), and a token with other characters attached (`#work,`, `#a.b`, `#work!`). A name longer than 30 characters is the error `tag_long` (nothing is written). More than 10 distinct tags in one title is `tag_count`. The same tag twice in a title (ignoring case) counts once.
 
