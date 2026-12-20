@@ -8,7 +8,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use sqlx::PgPool;
 use web_push_native::{
     jwt_simple::algorithms::ES256KeyPair,
-    p256::{SecretKey, elliptic_curve::sec1::ToEncodedPoint},
+    p256::{SecretKey, elliptic_curve::sec1::ToSec1Point},
 };
 
 /// The key pair as stored: both halves base64url without padding.
@@ -36,7 +36,7 @@ impl VapidKeys {
         let pair = ES256KeyPair::generate();
         let raw = pair.to_bytes();
         let secret = SecretKey::from_slice(&raw).expect("a generated key is valid");
-        let point = secret.public_key().to_encoded_point(false);
+        let point = secret.public_key().to_sec1_point(false);
         Self {
             private: URL_SAFE_NO_PAD.encode(raw),
             public: URL_SAFE_NO_PAD.encode(point.as_bytes()),
