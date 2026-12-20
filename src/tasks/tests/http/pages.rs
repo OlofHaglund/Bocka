@@ -13,8 +13,9 @@ use crate::tasks::{
     tests::{add, complete_at, count, seed},
 };
 
-/// The HTML without `<script>...</script>` blocks (the serialized resources are
-/// JSON, not markup).
+/// The page as the browser shows it: what was streamed is put [`in_place`], and the
+/// `<script>...</script>` blocks are left out (the serialized resources are JSON, not
+/// markup).
 pub(super) fn markup(body: &str) -> String {
     let mut out = String::new();
     let mut rest = body;
@@ -28,7 +29,93 @@ pub(super) fn markup(body: &str) -> String {
         }
     }
     out.push_str(rest);
-    out
+    in_place(out)
+}
+
+/// Puts streamed content in its place, as the script after it does in the browser.
+///
+/// When a list is not ready in time, Leptos sends the fallback between the markers
+/// `<!--s-1-o-->` and `<!--s-1-c-->`, and the content later in `<template id="1-f">`.
+/// When it is ready, the content is in place at once, without markers. Which of the two
+/// happens depends on the speed of the computer, so no test may depend on it. The
+/// content itself is not changed; a template without its markers fails the test.
+fn in_place(mut html: String) -> String {
+    const START: &str = "<template id=\"";
+    const END: &str = "</template>";
+    while let Some(start) = html.find(START) {
+        let (id, rest) = html[start + START.len()..]
+            .split_once("f\">")
+            .expect("the id of a streamed part");
+        let (content, _) = rest.split_once(END).expect("the end of a streamed part");
+        let (open, close) = (format!("<!--s-{id}o-->"), format!("<!--s-{id}c-->"));
+        let content = content.to_owned();
+        let end = html.len() - rest.len() + content.len() + END.len();
+        html.replace_range(start..end, "");
+        let from = html.find(&open).unwrap_or_else(|| panic!("no {open}"));
+        let to = html.find(&close).unwrap_or_else(|| panic!("no {close}"));
+        html.replace_range(from..to + close.len(), &content);
+    }
+    html
+}
+
+/// The answer to `call` while the tasks can't be read for a moment, so the parts of the
+/// page that need them are streamed.
+async fn send_streamed(pool: &PgPool, router: &axum::Router, call: Call<'_>) -> Reply {
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE tasks IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let release = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        lock.commit().await.unwrap();
+    };
+    tokio::join!(send(router, call), release).0
+}
+
+/// [`markup`] gives the same for both forms of a page, also when a streamed part has
+/// another one in it; a real difference in the streamed content is still found.
+#[test]
+fn both_forms_of_a_page_are_the_same() {
+    let at_once = "<main><h1>Tasks</h1><ol><li>a</li><li><b>b</b></li></ol></main></html>";
+    let streamed = |row: &str| {
+        format!(
+            "<main><h1>Tasks</h1><!--s-1-o--><p>Loading…</p><!--s-1-c--></main></html>\
+             <template id=\"1-f\"><ol><li>a</li><!--s-1-2-o--><!>…<!--s-1-2-c--></ol></template>\
+             <script nonce=\"x\">let id = \"1-\";</script>\
+             <template id=\"1-2-f\"><li><b>{row}</b></li></template><script>2</script>"
+        )
+    };
+    assert_eq!(markup(at_once), at_once);
+    assert_eq!(markup(&streamed("b")), at_once);
+    assert_eq!(stable_markup(&streamed("b")), at_once);
+    for other in ["c", "", "b ", "b</b><b>"] {
+        assert_ne!(stable_markup(&streamed(other)), at_once, "{other:?}");
+    }
+}
+
+/// The same with the real pages: an unknown view answered slowly (streamed) is the same
+/// as Today answered at once, and another task in it makes a difference.
+#[sqlx::test]
+async fn a_streamed_page_is_compared_like_one_in_place(pool: PgPool) {
+    let token = login(&pool).await;
+    let today = db_date(&pool, "UTC", 0).await;
+    add(&pool, "TODAY-ROW", Some(&today), None).await;
+    let router = super::app(&pool);
+    for (path, same) in [
+        ("/", "/?view=zzz"),
+        ("/settings", "/settings"),
+        ("/templates", "/templates"),
+    ] {
+        let get = |path| Call::get(path).session(&token);
+        let reference = stable_markup(&send(&router, get(path)).await.body);
+        let slow = send_streamed(&pool, &router, get(same)).await.body;
+        assert!(slow.contains("<template id=\""), "{same} was not streamed");
+        assert_eq!(stable_markup(&slow), reference, "{same}");
+        assert!(!reference.contains("<!--s-"), "{path}");
+        let other = slow.replace("TODAY-ROW", "OTHER-ROW");
+        assert_eq!(stable_markup(&other) == reference, path != "/", "{path}");
+    }
 }
 
 /// [`markup`] with the per-request values removed (the `crossorigin` and `nonce`

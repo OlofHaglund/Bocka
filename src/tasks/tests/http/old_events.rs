@@ -41,10 +41,9 @@ pub(super) async fn event(
 async fn pane_events(router: &axum::Router, token: &str, path: &str) -> Vec<String> {
     let r = send(router, Call::get(path).session(token)).await;
     assert_eq!(r.status, StatusCode::OK, "{path}");
-    // `/settings` and `/templates` stream the filled pane after a fallback `<nav>`.
     let html = markup(&r.body);
-    let last = html.rfind("class=\"left-pane\"").expect("pane");
-    links(pane(&html[last..]))
+    let at = html.find("class=\"left-pane\"").expect("pane");
+    links(pane(&html[at..]))
         .into_iter()
         .map(|(href, _)| href)
         .filter(|href| href.starts_with("/?view=event:"))

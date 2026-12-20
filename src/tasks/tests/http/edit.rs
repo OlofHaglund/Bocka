@@ -662,7 +662,8 @@ async fn rows_have_a_title_button_named_by_the_checkbox(pool: PgPool) {
     let page = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
     let html = markup(&page.body);
     let list_start = html.find("<ol class=\"task-list\"").expect("task list");
-    let list = &html[list_start..];
+    // Both lists; the dialogs come after them.
+    let list = html[list_start..].split("<dialog").next().unwrap();
     assert!(!list.contains("<label"), "no label in the rows");
     for h in &handles {
         let id = format!("task-title-{h}");

@@ -20,8 +20,7 @@ use crate::tasks::{
     tests::insert_tag,
 };
 
-/// The content of the "Old events" section. It is streamed: the section has a numbered
-/// marker, and its content comes later in the template with that number.
+/// The content of the "Old events" section.
 async fn section(router: &axum::Router, token: &str) -> String {
     let r = send(router, Call::get("/settings").session(token)).await;
     assert_eq!(r.status, StatusCode::OK);
@@ -29,12 +28,7 @@ async fn section(router: &axum::Router, token: &str) -> String {
     let (_, section) = html
         .split_once("<section aria-labelledby=\"old-events-heading\"")
         .expect("the section");
-    let (_, marker) = section.split_once("<!--s-").expect("the marker");
-    let number = marker.split_once("-o-->").expect("the marker").0;
-    let (_, content) = html
-        .split_once(&format!("<template id=\"{number}-f\">"))
-        .expect("the content");
-    content.split("</template>").next().unwrap().to_owned()
+    section.split("</section>").next().unwrap().to_owned()
 }
 
 /// The names of the stored events.

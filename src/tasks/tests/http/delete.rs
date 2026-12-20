@@ -425,8 +425,7 @@ async fn only_views_events_tags_and_task_rows_have_the_menu_hook(pool: PgPool) {
         assert_eq!(hooked, custom, "{href}");
     }
     let settings = page("/settings").await;
-    // The settings pane streams in after the fallback `<nav>`, so count the page.
-    assert_eq!(menu_items(&settings), 4);
+    assert_eq!(menu_items(nav(&settings)), 4);
 }
 
 /// VL003-A3: a hostile view or event name is escaped in the pane markup, in the
