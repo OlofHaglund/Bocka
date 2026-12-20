@@ -67,7 +67,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 
 | Abuse case | Preventive | Detective |
 |---|---|---|
-| A1 | None in the app (owner decision: no guard, GAP-61). Operational: open the instance right after deploy, or deploy without a public route until setup is done (README). | Setup is logged with time and client IP; the owner sees `/login` instead of `/setup` if someone else was first. |
+| A1 | None in the app (owner decision: no guard, SECURITY.md). Operational: open the instance right after deploy, or deploy without a public route until setup is done (README). | Setup is logged with time and client IP; the owner sees `/login` instead of `/setup` if someone else was first. |
 | A2 | One statement stores the hash only when none exists (`UPDATE instance SET password_hash = $1 WHERE id = 1 AND password_hash IS NULL`); zero rows updated means "already set up": nothing is written and the request redirects to `/login`. The check runs again after hashing, so a race has exactly one winner. | Log refused setup attempts with IP. |
 | A3 | Password 12–128 characters (same rules as change password, AU007); argon2id. | Throttled login failures are logged (AU002). |
 | A4 | Body size limit; length check before hashing; the argon2 semaphore (`password.rs`); setup after setup is refused before hashing; per-IP throttle on setup attempts (shared with login failures). | Log rejected validation counts. |

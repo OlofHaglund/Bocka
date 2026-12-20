@@ -9,7 +9,7 @@ Example:
 `#åka-iväg/hemkomst`
 
 ### Decisions (the developer follows these)
-Design in [tags.md](../design/tags.md) ("Sub tags") and [views.md](../design/views.md) (tag view). Owner decision: the view of a main tag shows its own tasks and the tasks of all its sub tags, with links to the sub tags above the list. Team decisions are AS-67 and GAP-99 in [known-gaps.md](../known-gaps.md).
+Design in [tags.md](../design/tags.md) ("Sub tags") and [views.md](../design/views.md) (tag view). Owner decision: the view of a main tag shows its own tasks and the tasks of all its sub tags, with links to the sub tags above the list. Team decisions are AS-67 in [known-gaps.md](../known-gaps.md).
 
 - **No new server function.** `list_tasks(view = "tag:<uuid>")` returns, in addition, the sub tags (handle, display name) and the parent (if any) of the viewed tag. The pane data lists main tags only.
 - **Tag rules** change in `tasks::tags` (pure): segments, `tag_long`, `tag_depth`. Every writer of tags uses them.

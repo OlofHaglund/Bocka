@@ -23,6 +23,7 @@ compose and with Kubernetes.
 - The same binary provides `bocka reset-password` (AU008), run through `exec`.
 - `DATABASE_URL`: when it is unset, the app builds it itself (`src/config.rs`) from `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` with host `127.0.0.1:5432`, each part percent-encoded. This replaces the former `sh` wrapper. Kubernetes `$(VAR)` expansion is not used, because `podman kube play` does not support it, and `exec` sessions (`reset-password`) get the same variables from the container, so they work too. Setting `DATABASE_URL` directly (for an external database) wins.
 - Labels: OCI `org.opencontainers.image.*` (source, revision, version, created, title), set by the release workflow; `licenses=GPL-3.0-only` comes from the `Containerfile` (`design/release.md`); local builds may leave them unset.
+- The base images (`rust:1-bookworm`, `distroless/cc-debian12`) are not pinned by digest, so building the same tag again can give other base layers. Accepted; pin them and let Dependabot (`docker`) update them if builds must be reproducible.
 - Debugging: there is no shell in the container. Use `podman exec <ctr> bocka …`, the logs, or a debug sidecar (`kubectl debug`).
 - The server stops gracefully on SIGTERM (it runs as PID 1, which has no default handler), so a stop or rollout does not wait for SIGKILL.
 
@@ -31,7 +32,7 @@ compose and with Kubernetes.
 - Image `docker.io/library/postgres:17-alpine`, the same as `scripts/db.sh`.
 - Postgres listens on `localhost` only. In Kubernetes the containers share the pod's network namespace. In compose the app joins the database's network namespace (`network_mode: service:db`), so `127.0.0.1:5432` works the same way and no network port is opened for the database.
 - The data directory is a named volume (compose) or a PVC (Kubernetes, `ReadWriteOnce`, 1 Gi by default).
-- The app waits for the database: compose uses `depends_on` with a `pg_isready` health check. In Kubernetes the app container retries until the database accepts connections (startup probe on `/healthz`; a crash-loop restart is acceptable if the app exits while Postgres starts).
+- The app waits for the database: compose uses `depends_on` with a `pg_isready` health check. In Kubernetes the app container retries until the database accepts connections (startup probe on `/healthz`). The app exits when it can't connect, so a pod start can show a few restarts. Accepted; a native sidecar (`initContainers` with `restartPolicy: Always`) or a retry in `db::connect` would avoid them.
 - `DATABASE_URL` is built from `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB`, which come from `.env` (compose, `${VAR:?}` interpolation) or the Secret (Kubernetes, by the image's wrapper). The password contains letters and digits only, the same rule as `.env.example`.
 
 ## Network and TLS
@@ -64,7 +65,7 @@ compose and with Kubernetes.
 
 - Liveness and readiness: `GET /healthz` on port 3000 (app). The database container uses `pg_isready`.
 - `/healthz` is exempt from the setup redirect and reveals nothing (AS-45).
-- Probes and checks use `GET`: `HEAD /` answers 401 instead of the redirect (GAP-67).
+- Probes and checks use `GET`: `HEAD /` answers 401 instead of the redirect.
 
 ## Operations
 

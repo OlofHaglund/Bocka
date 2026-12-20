@@ -21,6 +21,8 @@ Dates below are days in the time zone of the `tz` cookie. Order inside every vie
 | Tag | `tag:<uuid>` | every active task that has this tag or one of its sub tags (all dates, no start-date rule; TA003, tags.md) |
 | Custom | `custom:<uuid>` | every active task that matches the view's conditions (below) |
 
+There are no pages: up to 500 active and 500 completed tasks (about 800 KB at most) come in one response. Accepted; add "load more" if the limit is ever raised.
+
 A task with no due date is shown only in All, in tag views, and in custom views whose conditions it meets.
 
 ## Tag views (TA002)

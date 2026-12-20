@@ -34,12 +34,18 @@ Rules that apply across user stories and areas.
 - The browser never sees a database id. A record that the browser must name (for example a task to check) has a **handle**: a random UUID column (`public_id`, `gen_random_uuid()`, 122 random bits) next to the internal id.
 - The handle is only a name, not a permission: access comes from the session alone. Queries use `WHERE public_id = $1` with the handle parsed strictly as a UUID, and never accept a database id or any other number in its place.
 - A handle that is malformed or unknown gives the same result (`task_gone` for tasks): no write, and no way to tell the cases apart. Handles still hide database ids and keep guessing and probing pointless; there is no "another owner's handle".
-- A task handle is sent in the POST body only, never in a URL. A **tag or custom-view handle** is also the only name a link to that view can carry, so it may appear in the GET URL `/?view=tag:<uuid>` or `/?view=custom:<uuid>` (read only; a copied link is useless without a session). No handle is logged. Handles are server-generated, so they may appear in a form field, an attribute, a link or an element id (unlike user-written text).
+- A task handle is sent in the POST body only, never in a URL. A **tag or custom-view handle** is also the only name a link to that view can carry, so it may appear in the GET URL `/?view=tag:<uuid>` or `/?view=custom:<uuid>` (read only; a copied link is useless without a session). It can be seen in the browser history, an access log or a screenshot; `Referrer-Policy: same-origin` keeps it from other sites. Accepted; look at it again if views can ever be shared. No handle is logged. Handles are server-generated, so they may appear in a form field, an attribute, a link or an element id (unlike user-written text).
 - The **same text never names two things**: names and titles are never used as handles, and no URL ever carries a title, a tag name, a view name or a description.
 
 ## State changes that can be repeated
 
 A state-changing server function sets a stated target (`completed = true`), never "toggle". Repeating or replaying it gives the same state, and must not move timestamps that already record the first change.
+
+There is no one-time number in requests, so an old request of the owner can be replayed and sets the state it states. Another site is stopped by the Origin check, and anyone else needs the cookie. Accepted.
+
+Checking and editing have no rate limit: each call changes one row and adds none. Only creating is limited. Add a limit at the reverse proxy if load shows it.
+
+The login throttle, also used by setup and change password, checks first and records afterwards, so requests at the same moment can pass a limit by a few attempts. Accepted, since it only slows down guessing; the limits on creating are exact, because they run inside the `instance` lock.
 
 ## Time zone and "today"
 
@@ -47,6 +53,7 @@ A state-changing server function sets a stated target (`completed = true`), neve
 - The browser sets a cookie `tz` with its IANA zone name (`Intl.DateTimeFormat().resolvedOptions().timeZone`; `Path=/; Max-Age=31536000; SameSite=Lax; Secure`). It is not HttpOnly, because script writes it. It is not a credential and never grants access.
 - The server accepts the cookie value only if it is at most 64 characters and is in the set of names loaded from Postgres `pg_timezone_names` at start. Anything else (missing, unknown, malformed) means `UTC`. The zone is passed to SQL only as a bound parameter (`now() AT TIME ZONE $tz`).
 - The server computes today and tomorrow in SQL, in one statement with the query that uses them. The server tells the browser today's date (for prefilling forms) in the same response, so both agree.
+- The cookie is written by script, so the first page, and the first one after the zone changes, uses `UTC` or the old zone until the page has fetched the list again. The owner can also set the cookie to any valid zone and so move "today"; that changes only their own view. Both accepted; the alternative is a stored setting.
 - Tests need a clock: service functions take an optional `now` for tests, or tests backdate stored timestamps.
 
 ## Results and errors

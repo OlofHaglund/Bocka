@@ -1,5 +1,5 @@
-# cargo-audit configuration. Every ignored advisory is explained here and in
-# known-gaps.md (GAP-85). Review this list on every dependency update.
+# cargo-audit configuration. Every ignored advisory is explained here.
+# Not ignored, only a notice: paste is unmaintained (used by Leptos). Review this list on every dependency update.
 [advisories]
 ignore = [
   # rsa 0.9 (Marvin timing attack): pulled in by web-push-native -> jwt-simple,

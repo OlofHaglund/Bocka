@@ -1,4 +1,4 @@
-//! Security headers (`design/conventions.md`, "Security headers"; closes GAP-15):
+//! Security headers (`design/conventions.md`, "Security headers"):
 //! every kind of response carries the fixed headers and a Content-Security-Policy,
 //! pages carry a per-request nonce that every `<script` uses, and no inline style
 //! is rendered.

@@ -72,7 +72,7 @@ All fields can be edited on active and on completed tasks: title (with tags), de
 - **Validation** is the same as at creation (title, tags, dates, description), including the check constraints in the database as the second layer. Invalid input writes nothing.
 - **Concurrent edits:** the last write wins, per field group. There is no version check and no warning: one owner rarely edits the same task on two devices at the same time (owner decision, 2026-12-20). Each function is one atomic statement or one transaction, so a reader never sees half of a change.
 - **Result:** these functions return the saved values (so the form shows the trimmed or normalised value) or an error code. They do not redirect; the page stays where it is (conventions, "Auto-save").
-- **Not limited by a rate limit** (GAP-56): each call changes one row and adds no rows. Tag creation has its own limit ([tags.md](tags.md)).
+- **Not limited by a rate limit** ([conventions.md](conventions.md) "State changes that can be repeated"): each call changes one row and adds no rows. Tag creation has its own limit ([tags.md](tags.md)).
 - Editing does not count against any task limit (it creates no task).
 
 ## Delaying (TK011)

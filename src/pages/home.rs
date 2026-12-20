@@ -141,7 +141,7 @@ pub fn HomePage() -> impl IntoView {
     let view_dialog = ViewDialogState::new(refresh);
     let tag_dialog = TagDialogState::new(refresh);
     let event_dialog = EventDialogState::new(refresh);
-    // Hydrated only: the zone cookie (GAP-42), and an empty form after a create
+    // Hydrated only: the zone cookie, and an empty form after a create
     // that did not end in an error.
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {

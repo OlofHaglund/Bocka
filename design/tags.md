@@ -5,7 +5,7 @@ Task rules are in [task-model.md](task-model.md), views in [views.md](views.md),
 
 ## What a tag is
 
-A tag is named by a word. Tags are **case insensitive**: `#Work` and `#work` are the same tag. The tag keeps the capitalisation in which it was first created (the display name); the lowercase form is only used to find it.
+A tag is named by a word. Tags are **case insensitive**: `#Work` and `#work` are the same tag. The tag keeps the capitalisation in which it was first created (the display name); the lowercase form is only used to find it. Look-alikes are not detected: a Cyrillic `о` in `work`, fullwidth letters, or the same letter composed differently in Unicode make separate tags, and the lowercase form is Rust's `to_lowercase`, not full case folding (`ß` and `SS` differ). Accepted: only the owner sees the tags.
 
 ## Tag syntax in a title
 
@@ -70,7 +70,7 @@ A tag name may contain `/` to make a **sub tag**: `#åka-iväg/hemkomst` is a su
 - **Tag view:** above the list, a "Sub tags" line with a link to each descendant (`#` + full display name, sorted by `name_key`, text nodes, `href` from the handle). A sub tag's view also has a link to its parent ("in #parent"). No line when there are none.
 - **Rows and chips** show the full name (`#åka-iväg/hemkomst`).
 - **Create-form prefill** in a tag view: the viewed tag itself (unchanged rule).
-- **Backup** (format version 1, unchanged shape): tag names may now contain `/`. Restore checks names with the new rules and **creates missing ancestors** of a sub tag (a hand-edited file may lack them), counted against the 100. A file with sub tags cannot be restored into an older version of the app (GAP-99).
+- **Backup** (format version 1, unchanged shape): tag names may now contain `/`. Restore checks names with the new rules and **creates missing ancestors** of a sub tag (a hand-edited file may lack them), counted against the 100. A file with sub tags cannot be restored into an older version of the app.
 
 ## Renaming and deleting
 

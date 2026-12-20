@@ -52,11 +52,44 @@ Out of scope:
 - issues that need a stolen session cookie or the owner's password (the app
   has one owner by design),
 - the reverse proxy, TLS, and the host or cluster configuration,
-- known and accepted gaps listed in [known-gaps.md](known-gaps.md) — for
-  example GAP-61: a fresh instance can be claimed by whoever opens `/setup`
-  first, so complete setup before making it public,
+- the known limits below,
 - denial of service by volume: that limit belongs at the reverse proxy (the app
   itself only limits failed logins).
+
+## Known limits
+
+These are accepted for an app with one owner. Know them before you put an
+instance on the internet.
+
+**Logging in**
+
+- A new instance, or one after `bocka reset-password`, belongs to whoever opens
+  `/setup` first. After a reset that person also sees all existing data. Finish
+  setup before the instance is public.
+- There is one password and no two-factor login.
+- Failed logins are limited per IP address and in total. An attacker with many
+  addresses, or behind the same address as others, is only slowed down.
+- The total limit (100 failed logins per hour) also means that an attacker can
+  keep you from logging in on a new device for a while. Devices that are already
+  logged in keep working.
+- A session is not tied to a device or an address: whoever has the cookie is
+  logged in. Log out all other devices under Settings if one is lost.
+
+**Data**
+
+- Backup files are not encrypted, and Bocka makes none by itself. Anyone with the
+  file can read all tasks.
+- The text of a deleted task stays in the database for up to 60 seconds, so that
+  it can be undone, and in database backups made during that time.
+
+**Images and libraries**
+
+- The container images are pinned to a major version, not to a digest, and compose
+  and Kubernetes don't verify them. You can pin digests (`@sha256:`) yourself, and
+  check the app image with `gh attestation verify`.
+- Some library warnings from `cargo audit` are ignored because the affected code is
+  not used or can't be reached. Each one has its reason in
+  [`.cargo/audit.toml`](.cargo/audit.toml).
 
 ## Security design
 

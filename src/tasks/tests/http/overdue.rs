@@ -2,7 +2,7 @@
 //! `design/views.md` "What a row shows"): an active task due before today in the
 //! owner's zone shows its date with the class `overdue` and a visually hidden
 //! " (overdue)"; nothing else is marked. Dates are computed relative to today in
-//! the zone used (no fixed calendar dates, GAP-94).
+//! the zone used (no fixed calendar dates).
 
 use sqlx::PgPool;
 

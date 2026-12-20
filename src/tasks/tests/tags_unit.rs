@@ -204,7 +204,7 @@ fn raw_title_rules_come_first() {
     );
 }
 
-/// TA001-A9: look-alikes and Unicode case are separate tags (GAP-57), the key is
+/// TA001-A9: look-alikes and Unicode case are separate tags, the key is
 /// `to_lowercase`, and the name limit counts the name, not the key.
 #[test]
 fn keys_are_lowercase_and_not_normalised() {

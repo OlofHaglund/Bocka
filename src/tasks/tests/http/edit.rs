@@ -558,7 +558,7 @@ async fn the_longest_emoji_description_is_saved(pool: PgPool) {
     assert_eq!(r.body, "ServerError|description_long");
 }
 
-/// TK004-A7, GAP-56: the edit functions are not rate limited: 40 saves in a row all
+/// TK004-A7: the edit functions are not rate limited: 40 saves in a row all
 /// succeed.
 #[sqlx::test]
 async fn edits_are_not_rate_limited(pool: PgPool) {

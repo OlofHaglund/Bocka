@@ -391,7 +391,7 @@ async fn ids_and_view_links_survive_a_restore(pool: PgPool) {
     let mut f = rich();
     // Make the tag view and the views distinguishable by their tasks.
     f["tasks"][10]["title"] = "Unique untagged".into();
-    // GAP-94: the tagged task's fixture dates (2026-11) would become overdue and put
+    // The tagged task's fixture dates (2026-11) would become overdue and put
     // it in Today, the fallback of the unknown tag view below. Far-future dates keep
     // it out of Today for good, so that check is about the tag only.
     assert_eq!(f["tasks"][9]["title"], "Plain with everything");

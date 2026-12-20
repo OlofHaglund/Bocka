@@ -16,7 +16,7 @@ Shared rules are in [task-model.md](../design/task-model.md) ("Editing a task": 
 - **Server functions** (plain `#[server]`, in `src/tasks/api.rs`): `update_task_title(task, title)` and `update_task_dates(task, due_date, start_date)`, with the order and rules in task-model.md. The title function applies the tag split of tags.md: `#word` tokens in the saved title become tags **added** to the task (existing ones are kept) and are removed from the saved title; the dialog then shows the cleaned title and the new chip (AS-28). A title that has only tags is `title_empty`.
 - **Result:** `TaskDetail { id, title, description, due_date, start_date, tags, completed }` or an error code (codes: `title_*`, `tag_*`, `date_*`, `task_gone`, `origin`, `unauthenticated`, `server`). `TaskView` (list row) gains `tags`; the description is only in `TaskDetail`.
 - **Row markup:** the checkbox gets its name through `aria-labelledby` pointing to the title button's id (built from the handle).
-- **Not limited by a rate limit** (GAP-56).
+- **Not limited by a rate limit**.
 
 - **Recurrence** is edited in the date picker of the detail view and saved together with the dates by `update_task_dates` ([recurrence.md](../design/recurrence.md)); the same validation and abuse cases as TK001-A11 and TK001-A12 apply.
 
@@ -90,7 +90,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A4 | Title only as a text node (button text; checkbox named by `aria-labelledby` to an id built from the handle); dialog input filled through the element's property, not an attribute string; no title in `aria-label`, `title`, `value` attributes, URL or `inner_html`; the status line shows only texts from the messages module. | Rendering tests with hostile titles in row and dialog (below); code review: no title in an attribute. |
 | A5 | Same validation functions as create (task-model.md); dates validated together from the request values, never against stored ones; database `CHECK`s as second layer (length, range, `start_date <= due_date`); an error writes nothing and returns the code. | Unit and database tests of every hostile value (below); no 500. |
 | A6 | Each function is one atomic statement or transaction; no edit function touches `completed_at` or `created_at`; the browser sends one save per field at a time, in order; last write wins is accepted (owner decision, [task-model.md](../design/task-model.md)). | Concurrency tests (below). |
-| A7 | Body size limit; one own row per call; title tags take the `instance` lock, so tag limits hold; ingress rate limit (optional, [deployment.md](../design/deployment.md)); accepted gap GAP-56. | Slow-query log over 200 ms; count of edit calls in the log (no text). |
+| A7 | Body size limit; one own row per call; title tags take the `instance` lock, so tag limits hold; ingress rate limit (optional, [deployment.md](../design/deployment.md)); accepted without a limit in the app. | Slow-query log over 200 ms; count of edit calls in the log (no text). |
 | A8 | The handle is parsed as a UUID first (`8-4-4-4-12`, case-insensitive); anything else is `task_gone` with no query; the value is bound, never concatenated; same response and log line for every kind of miss; body limit bounds sizes. | Response-equality tests; no `format!` in task SQL (code review). |
 
 ### Validation checks (tests)

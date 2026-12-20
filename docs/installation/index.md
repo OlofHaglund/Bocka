@@ -7,6 +7,8 @@ nav_order: 2
 
 The recommended way is to set it up with Docker or Podman.
 
+The ready-made images are for ordinary PCs and servers (amd64). On ARM, such as a Raspberry Pi, you have to [build](build.md) the image yourself.
+
 The application is small enough to be hosted on free-tier solutions in the cloud. Verified on the following cloud services:
 - [Google Cloud](https://docs.cloud.google.com/free/docs/free-cloud-features#compute)
 
@@ -17,6 +19,12 @@ Other services have not been tested but should work.
 Bocka must be reached over HTTPS, through a reverse proxy that you set up yourself. Finish the first setup before you make it public: the first person to open a new Bocka chooses the password.
 
 Bocka limits failed logins by itself. If your reverse proxy can also limit the number of requests per visitor, turning that on gives extra protection, but it is not required.
+
+## Good to know
+
+- **Short breaks:** Bocka and its database run together as one unit. While you restart or upgrade it, it can't be reached.
+- **Notifications** are sent through the service of your browser: Google, Mozilla, Apple or Microsoft. The content is encrypted, but they can see your server's address and when a notification is sent, and how big it is. Your server must be able to reach them over HTTPS. Browsers that use another service can't get notifications.
+- **No shell:** the container has no shell, so you can't log in to it to look around. Use the container's logs. You can still run Bocka's own commands, such as `bocka reset-password`.
 
 ## Backups
 

@@ -108,7 +108,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A7 | 20 views and 5 per minute, checked under the `instance` lock; `UNIQUE (name_key)` decides name races and a violation is mapped to `view_name_taken`; 10 tags per view. | Log `view_limit`, `view_rate`, `view_name_taken`; metric on view count. |
 | A8 | Window of at most 365 days, used only in `BETWEEN today AND today + N`, never as a series; 10 tags; fixed queries with `LIMIT 500`; at most 2000 tasks; indexes on `task_tags(tag_id)` and `view_tags(view_id)`; ingress rate limit (optional, [deployment.md](../design/deployment.md)). | Slow-query log over 200 ms (TK002). |
 | A9 | One validator (`tasks::custom_views::validate_view`) for all parameters: strict parsing (`window_days` is 1 to 5 ASCII digits, value 1 to 365; `match_mode`/`window_basis` exact lowercase), at least one condition (`view_empty`), basis and days both or neither (`view_window`), date rules of the task model and from not after to in each range (`date_order`), 10 distinct tags (`view_tags`), name rules; database `CHECK`s repeat the ranges. | Unit and database tests of every value (below). |
-| A10 | Zone allow-list and `UTC` fallback (conventions); the zone is a bound parameter; the cookie only shifts the owner's own view (GAP-41). | Zone tests (VL001). |
+| A10 | Zone allow-list and `UTC` fallback (conventions); the zone is a bound parameter; the cookie only shifts the owner's own view. | Zone tests (VL001). |
 
 ### Validation checks (tests)
 Unit tests (`tasks::custom_views`):

@@ -28,7 +28,7 @@ pub async fn reset_password(pool: &PgPool) -> Result<ResetOutcome, AuthError> {
 }
 
 /// The text the command prints: the number of sessions ended and the warning
-/// that `/setup` is open until the owner completes it (GAP-61). Contains no
+/// that `/setup` is open until the owner completes it. Contains no
 /// configuration values.
 pub fn report(outcome: &ResetOutcome) -> String {
     format!(

@@ -1,7 +1,7 @@
 # Deleting Tasks and Views
 
 Delete for tasks (TK007) and for custom views and events (VL003), and the
-right-click menu they share. Assumptions and gaps: AS-58, AS-59, GAP-82 in
+right-click menu they share. Assumptions and gaps: AS-58, AS-59 in
 [known-gaps.md](../known-gaps.md).
 
 Owner decisions: a right-click menu on a view or a task with "Delete"; tasks
@@ -34,7 +34,7 @@ deleted (with a confirmation dialog); the three default views cannot.
 - The task is removed for real, with its tag links, recurrence, event
   pauses and event phases (all cascade), and its subtasks (TK009,
   [subtasks.md](subtasks.md)). Orphan tags are cleaned up as usual (tags.md). This
-  frees room under the task limits (closes GAP-38). A recurring task is
+  frees room under the task limits. A recurring task is
   deleted with its whole series.
 - **Undo:** before deleting, the task is copied into `deleted_tasks(token
   uuid pk, data jsonb, deleted_at)` as one task record of the backup format
@@ -55,6 +55,8 @@ deleted (with a confirmation dialog); the three default views cannot.
 - An undo token works for 60 seconds (the banner shows 10; the margin covers
   slow networks). The scheduler loop purges older rows. The token is a random
   UUID, only in the page's memory (never in a URL or log).
+- Undo does not put the task back in the pause lists of event templates (accepted):
+  add it again in the template's dialog.
 - A deleted task's reminder does not fire (the row is gone).
 
 ## Deleting a view or an event (VL003)

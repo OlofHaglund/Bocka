@@ -1,5 +1,5 @@
 //! Database tests for connecting a task as a subtask (TK010, `design/subtasks.md`
-//! "Connecting by dragging", AS-70, GAP-104), against `subtask_store::set_parent`
+//! "Connecting by dragging", AS-70), against `subtask_store::set_parent`
 //! and `subtask_store::parent_candidates`, and the nested lists afterwards. HTTP
 //! checks (Origin, session, status codes, JSON, server-rendered drag handles) are
 //! in `http/connect.rs`. Expected values are the validation checks and abuse cases
@@ -244,7 +244,7 @@ async fn undo_onto_a_deleted_parent_is_task_gone(pool: PgPool) {
     assert_eq!(dump(&pool).await, before);
 }
 
-/// TK010-A1 (GAP-104): in parallel `(A, B)` and `(B, A)`: one wins, the other is
+/// TK010-A1: in parallel `(A, B)` and `(B, A)`: one wins, the other is
 /// `subtask_depth`, never a server error; one level remains. Repeated rounds.
 #[sqlx::test]
 async fn parallel_cross_moves_leave_one_level(pool: PgPool) {

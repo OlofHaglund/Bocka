@@ -8,8 +8,8 @@
 //! rendering) are in `http/templates.rs`; backups in `backup/tests/templates.rs`.
 //!
 //! Time: the store functions take `now`. Most tests use [`NOW`] (Sunday
-//! 2026-11-08 12:00 UTC) in the zone UTC, so dates are fixed and never go stale
-//! (GAP-94). Templates are created one minute apart ([`clock`]) unless a test is
+//! 2026-11-08 12:00 UTC) in the zone UTC, so dates are fixed and never go
+//! stale. Templates are created one minute apart ([`clock`]) unless a test is
 //! about the rate.
 
 use sqlx::PgPool;

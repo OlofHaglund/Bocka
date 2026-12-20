@@ -1,7 +1,7 @@
 # Reminders
 
 Reminders for due tasks (TK006): a browser push notification and an in-app
-popup. Assumptions and gaps: AS-52, AS-53, GAP-74 to GAP-77 in
+popup. Assumptions and gaps: AS-52, AS-53 in
 [known-gaps.md](../known-gaps.md).
 
 Owner decisions: real Web Push (arrives with no tab open); the time is set per

@@ -28,6 +28,11 @@ Related: [task-model.md](task-model.md), [views.md](views.md),
   rule**, and a recurring task cannot become a subtask (`subtask_recur`; the
   Repeat section is hidden in a subtask's dialog and `update_task_dates` with
   a rule on a subtask is `subtask_recur`).
+- The triggers are only the second layer and not complete on their own:
+  `tasks_subtask_level` sees only committed rows, so two transactions at the same
+  time could make two tasks each other's subtask, and
+  `task_recurrence_not_subtask` runs on INSERT, not when a rule is moved. So
+  **every path that sets `parent_id` or moves a rule takes the `instance` lock.**
 - A subtask is a full task otherwise: title, tags, description, dates,
   reminder. It inherits nothing from its parent. Subtasks count against every
   task limit (`task_total`, `task_limit`, `task_rate`).

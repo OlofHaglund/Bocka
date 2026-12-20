@@ -1,4 +1,4 @@
-//! Tests for what happens while a pass is sending (TK006-A4, GAP-76): the due tasks
+//! Tests for what happens while a pass is sending (TK006-A4): the due tasks
 //! are marked first, then sent without a lock, and every task and the subscriptions
 //! are read again right before their turn.
 

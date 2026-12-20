@@ -15,7 +15,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Malicious website; anonymous client.
 - **Target asset:** Custom views and events (and the pauses an event holds).
 - **Goal:** Delete them through the owner's browser or directly.
-- **Abuse path:** 1) A cross-site POST to `delete_view`/`delete_event` with a handle from a link (view handles are in URLs, GAP-58). 2) Or without a cookie.
+- **Abuse path:** 1) A cross-site POST to `delete_view`/`delete_event` with a handle from a link (view handles are in URLs). 2) Or without a cookie.
 - **Impact:** M. **Likelihood:** M.
 
 ### VL003-A2 Deleting what must not be deleted

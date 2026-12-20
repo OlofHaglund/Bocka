@@ -5,7 +5,7 @@
 As a user I want to be able to create subtasks connected to other tasks.
 
 ### Decisions (the developer follows these)
-Design in [subtasks.md](../design/subtasks.md) (Model, Creating, Showing, Checking, Deleting, Backup). Owner decisions: one level; subtasks shown indented under their parent when the parent is in the view, otherwise as a normal row with "in: <parent>"; added from the parent's detail dialog; a parent with open subtasks cannot be checked: the owner is asked "Are all subtasks done?" and Yes completes the parent and the subtasks. Team decisions: AS-69, GAP-100 in [known-gaps.md](../known-gaps.md).
+Design in [subtasks.md](../design/subtasks.md) (Model, Creating, Showing, Checking, Deleting, Backup). Owner decisions: one level; subtasks shown indented under their parent when the parent is in the view, otherwise as a normal row with "in: <parent>"; added from the parent's detail dialog; a parent with open subtasks cannot be checked: the owner is asked "Are all subtasks done?" and Yes completes the parent and the subtasks. Team decisions: AS-69 in [known-gaps.md](../known-gaps.md).
 
 - **New server function** `create_subtask(parent, title)` (dialog function: Origin guard, session, `instance` lock, every task and tag limit).
 - **Changed:** `set_task_completed` gets `complete_subtasks` (default false) and the error `subtask_open`; `list_tasks` returns subtasks with their parent; `get_task_detail` returns the subtasks or the parent; `update_task_dates` refuses a rule on a subtask (`subtask_recur`); deleting and undo (TK007) include subtasks; backup and restore carry `parent`.

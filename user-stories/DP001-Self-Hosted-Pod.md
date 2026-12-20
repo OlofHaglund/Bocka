@@ -64,7 +64,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 
 ### DP001-A8 Instance claimed while it is being set up
 - **Actor:** Scanner or opportunist.
-- **Target asset:** The fresh instance (AU006-A1, GAP-61).
+- **Target asset:** The fresh instance (AU006-A1).
 - **Goal:** Complete `/setup` before the owner.
 - **Abuse path:** 1) The bundle publishes the app to the internet on first start. 2) The attacker opens `/setup` first.
 - **Impact:** H. **Likelihood:** M.
@@ -80,7 +80,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A5 | The app image runs as a non-root user and contains only the binary and site files. In Kubernetes: `runAsNonRoot`, `readOnlyRootFilesystem` (app), `allowPrivilegeEscalation: false`, all capabilities dropped, `seccompProfile: RuntimeDefault`, `automountServiceAccountToken: false`. Compose gets the matching `read_only`, `cap_drop`, `no-new-privileges` and `user` settings. | The smoke test checks that the app does not run as UID 0. |
 | A6 | A named volume (compose) or PVC (Kubernetes) holds the data. Kubernetes uses `replicas: 1` and the `Recreate` strategy, so two Postgres processes never share the volume. Backups are the owner's own responsibility; the user guide says so and describes backup and restore. | The smoke test checks that data survives restarting the stack. |
 | A7 | Base images are pinned to a major version (`postgres:17-alpine`, the same as development) and Rust to `rust-toolchain.toml`. The README documents how to upgrade Postgres majors (dump and restore). | Image digests are visible in `podman images`. `cargo audit` runs on GitHub for every change and every week, and turns red for a library with a known security problem. |
-| A8 | The README's first-run steps: start, open `/setup` through the local port or a port forward, and only then add the public route (GAP-61). | Setup is logged with time and IP (AU006). |
+| A8 | The README's first-run steps: start, open `/setup` through the local port or a port forward, and only then add the public route. | Setup is logged with time and IP (AU006). |
 
 ### Validation checks (tests)
 - The image builds from a clean checkout and contains no `.env`, sources or toolchain.

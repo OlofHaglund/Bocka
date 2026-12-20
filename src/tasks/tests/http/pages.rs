@@ -695,7 +695,7 @@ async fn home_has_no_header_password_link_or_logout(pool: PgPool) {
     assert!(!html.contains("logout"), "logout form or link");
 }
 
-/// APP001 to APP004 (replaces the AS-47 placeholder, GAP-68): the settings icon is a
+/// APP001 to APP004 (replaces the AS-47 placeholder): the settings icon is a
 /// link to `/settings` with the accessible name "Settings", at the bottom of the
 /// left pane after "Create new View", not in a form or another link, and not
 /// marked as the current page on `/`.

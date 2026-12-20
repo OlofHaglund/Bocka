@@ -1,7 +1,7 @@
 # Settings
 
 The settings page (APP001–APP004). It replaces the inactive settings icon
-(AS-47; closes GAP-68). Assumptions and gaps: AS-55, AS-56, GAP-80 in
+(AS-47). Assumptions and gaps: AS-55, AS-56 in
 [known-gaps.md](../known-gaps.md).
 
 ## Page
