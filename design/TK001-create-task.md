@@ -20,6 +20,9 @@ inside the open calendar never closes the popover.
 Escape closes an open month calendar first and nothing else, wherever the focus
 is, and puts the focus on the date button; the next Escape closes the popover or
 dialog around it. A click on the field's label closes an open calendar too.
+When the list is loaded again, the popover and an open month calendar stay open.
+They close after a task is created and when the view changes.
+Only the calendar of a repeat's "Until" closes; its date is kept.
 
 ## Calendar View
 

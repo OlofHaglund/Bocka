@@ -1144,6 +1144,81 @@ def calendar(t):
         b.click("the words Due date", due_label)
         b.settle()
         b.wait_equal("[the popover, the calendar]", [True, False], f"[{popover}, !!{month}]")
+    both = f"[{popover}, !!{month}]"
+
+    def open_dates_before_the_list():
+        """Closes a task dialog, which fetches the list again, and opens the dates and
+        the calendar while the answer is held back. Then the list is drawn anew."""
+        b.reload()
+        b.js("""void (() => {
+            const real = window.fetch, held = new Promise((done) => { window.__release = done; });
+            window.fetch = (...args) => {
+                const answer = real(...args);
+                if (!(args[0].url ?? String(args[0])).includes('/list_tasks')) return answer;
+                window.__asked = true;
+                return answer.then((found) => held.then(() => found));
+            };
+        })()""")
+        t.open_task("In the list")
+        t.close_dialog()
+        b.wait("the list is fetched", "window.__asked")
+        open_popover()
+        open_calendar("due_date_button")
+        b.js("void (active('In the list').__old = true, window.__release())")
+        b.wait("the list is drawn anew", "active('In the list') && !active('In the list').__old")
+        b.settle()
+        b.wait_equal("[the dates, the calendar]", [True, True], both, timeout=1)
+
+    def open_again():
+        """The dates open again, with no calendar, and the calendar after it."""
+        open_popover()
+        b.expect("the calendar is not open with them", f"!{month}")
+        open_calendar("due_date_button")
+        escape(in_form, True, False, "due_date_button")
+        escape(in_form, False, False, "date-popover-button")
+
+    with t.step("dates and calendar opened before the list answer arrives stay open, and Escape closes them"):
+        b.go()
+        t.add_task("In the list")
+        open_dates_before_the_list()
+        escape(in_form, True, False, "due_date_button")
+        escape(in_form, False, False, "date-popover-button")
+    with t.step("the same with a press outside, which closes the calendar first; a press inside closes nothing"):
+        open_dates_before_the_list()
+        b.click("the name of the month", "document.querySelector('.calendar-header strong')")
+        b.settle()
+        b.wait_equal("[the dates, the calendar] after a press in the calendar", [True, True], both)
+        x, y = b.js("((box) => [Math.round(box.x) + 3, Math.round(box.y) + 3])"
+                    "(document.getElementById('date-popover').getBoundingClientRect())")
+        b.pointer([{"type": "pointerMove", "x": x, "y": y, "duration": 0},
+                   {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}])
+        b.settle()
+        b.wait_equal("[the dates, the calendar] after a press beside the calendar", [True, False], both)
+        b.click("the heading Views", "paneLink('All').closest('ul').previousElementSibling")
+        b.settle()
+        b.wait_equal("[the dates, the calendar] after a press outside", [False, False], both)
+    with t.step("creating a task closes the dates and the calendar, and they open again"):
+        open_popover()
+        open_calendar("due_date_button")
+        # Like Tab: typing focuses the field without a press, which would close them.
+        b.type("the create field", "document.getElementById('title')", "Made with open dates")
+        b.expect("they are open at Enter", f"{popover} && !!{month}")
+        b.press(ENTER)
+        b.wait("the new row", "active('Made with open dates')")
+        b.settle()
+        b.wait_equal("[the dates, the calendar]", [False, False], both)
+        open_again()
+    with t.step("switching to another view closes the dates and the calendar, and they open again"):
+        open_popover()
+        open_calendar("due_date_button")
+        # With the keyboard: a press on the link would close them by itself.
+        b.js("paneLink('Tomorrow').focus()")
+        b.expect("they are open at Enter", f"{popover} && !!{month}")
+        b.press(ENTER)
+        b.wait("the other view", "paneLink('Tomorrow').ariaCurrent === 'page'")
+        b.settle()
+        b.wait_equal("[the dates, the calendar]", [False, False], both)
+        open_again()
     with t.step("Escape in the event dialog closes only the calendar and keeps the name"):
         b.go()
         new_event()
@@ -1166,7 +1241,8 @@ def calendar(t):
         b.go()
         t.add_task("Has date fields")
         t.look_for_errors()
-        # The date fields of this dialog are made anew each time. Counts the key listeners of the window that are there.
+        # The date fields of this dialog are made anew each time. Counts the key
+        # listeners of the window that are there.
         b.js("""void (() => {
             window.__keys = 0;
             for (const [name, step] of [['addEventListener', 1], ['removeEventListener', -1]]) {
@@ -1183,11 +1259,7 @@ def calendar(t):
             open_calendar("detail_due_button")
             escape(f"[!!dialog(), !!{month}, document.activeElement.id]", True, False, "detail_due_button")
             counts.append(b.js("window.__keys"))
-            # Closing fetches the list again, and the answer draws the page anew, which
-            # also closes the dates of the create form.
-            b.js("void (active('Has date fields').__old = true)")
             t.close_dialog()
-            b.wait("the list is drawn anew", "active('Has date fields') && !active('Has date fields').__old")
         # A listener left behind by a closed dialog would fail at this key.
         b.press(ESCAPE)
         open_popover()

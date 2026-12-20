@@ -625,7 +625,8 @@ pub fn Calendar(
 /// changes. With `remind` (also the due date field) a Remind me section follows,
 /// submitted as the field `remind_at`; `on_remind` is called when it changes.
 /// The month calendar closes on a pointer press outside the field and its label
-/// (AS-64), and on Escape, which then closes nothing else.
+/// (AS-64), and on Escape, which then closes nothing else. Whether it is open is kept
+/// in `open`, if given, so that it survives the field being drawn anew.
 #[component]
 pub fn DateField(
     label: &'static str,
@@ -637,8 +638,9 @@ pub fn DateField(
     #[prop(optional)] on_repeat: Option<Callback<()>>,
     #[prop(optional)] remind: Option<RwSignal<String>>,
     #[prop(optional)] on_remind: Option<Callback<()>>,
+    #[prop(optional)] open: Option<RwSignal<bool>>,
 ) -> impl IntoView {
-    let open = RwSignal::new(false);
+    let open = open.unwrap_or_else(|| RwSignal::new(false));
     let field_ref = NodeRef::<html::Div>::new();
     let label_ref = NodeRef::<html::Label>::new();
     // The label counts as inside: a click on it is also a click on the button, which

@@ -76,6 +76,12 @@ struct Draft {
     /// The phase chosen in an event view (EV001 phases); kept after a create so
     /// several tasks can be added to one section, reset when the view changes.
     phase: RwSignal<Phase>,
+    /// Whether the date popover is open.
+    dates_open: RwSignal<bool>,
+    /// Whether the month calendar of the due date is open.
+    due_open: RwSignal<bool>,
+    /// Whether the month calendar of the start date is open.
+    start_open: RwSignal<bool>,
 }
 
 impl Draft {
@@ -89,16 +95,23 @@ impl Draft {
             repeat: RepeatState::new(),
             remind: RwSignal::new(String::new()),
             phase: RwSignal::new(Phase::Before),
+            dates_open: RwSignal::new(false),
+            due_open: RwSignal::new(false),
+            start_open: RwSignal::new(false),
         }
     }
 
-    /// Forgets everything except the title (used when the view changes).
+    /// Forgets everything except the title and the phase, and closes the dates (used
+    /// after a create and when the view changes).
     fn reset_dates_and_tags(&self) {
         self.due.set(None);
         self.start.set(None);
         self.removed_tags.set(Vec::new());
         self.repeat.set(&RecurText::default());
         self.remind.set(String::new());
+        self.dates_open.set(false);
+        self.due_open.set(false);
+        self.start_open.set(false);
     }
 }
 
@@ -537,7 +550,7 @@ fn CreateForm(
     today: String,
     draft: Draft,
 ) -> impl IntoView {
-    let open = RwSignal::new(false);
+    let open = draft.dates_open;
     let popover_ref = NodeRef::<html::Div>::new();
     let button_ref = NodeRef::<html::Button>::new();
     browser::close_on_press_outside(open, move || {
@@ -632,9 +645,10 @@ fn CreateForm(
                 node_ref=popover_ref on:keydown=on_escape>
                 <DateField label="Due date" name="due_date" value=due today=today
                     on_pick=Callback::new(move |date| draft.due.set(Some(date)))
-                    repeat=draft.repeat remind=draft.remind/>
+                    repeat=draft.repeat remind=draft.remind open=draft.due_open/>
                 <DateField label="Start date" name="start_date" value=start today=today
-                    on_pick=Callback::new(move |date| draft.start.set(Some(date)))/>
+                    on_pick=Callback::new(move |date| draft.start.set(Some(date)))
+                    open=draft.start_open/>
             </div>
         </ActionForm>
     }
