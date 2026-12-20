@@ -1,6 +1,6 @@
 //! Shared in-process HTTP harness for the auth and task tests: the real router
-//! (Leptos routes, server functions, session layer, body limit) is called with
-//! `tower::ServiceExt::oneshot`, no socket is opened.
+//! ([`crate::router::build`]) is called with `tower::ServiceExt::oneshot`, no socket
+//! is opened.
 //!
 //! Server functions are reached under their `PATH` (a hashed URL), e.g.
 //! `Login::PATH`.
@@ -8,22 +8,14 @@
 use axum::{
     Router,
     body::Body,
-    extract::{ConnectInfo, DefaultBodyLimit},
+    extract::ConnectInfo,
     http::{HeaderMap, Request, StatusCode, header},
-    middleware::from_fn_with_state,
 };
 use leptos::prelude::*;
-use leptos_axum::{LeptosRoutes, generate_route_list};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-use crate::{
-    app::{App, shell},
-    auth::{
-        middleware::{BODY_LIMIT_BYTES, session_layer},
-        service::AuthState,
-    },
-};
+use crate::auth::{middleware::BODY_LIMIT_BYTES, service::AuthState};
 
 /// The host the requests claim to be sent to; a matching `Origin` passes the check.
 pub(crate) const HOST: &str = "app.test";
@@ -60,7 +52,7 @@ pub(crate) async fn serialize_page_renders() {
 /// Upper bound for one request including its streamed body.
 pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// The largest body the router accepts: the limit `main.rs` sets.
+/// The largest body the router accepts: the server's own limit.
 pub(crate) const BODY_LIMIT: usize = BODY_LIMIT_BYTES;
 
 /// The fixed body of the 400 that answers a server function request the framework
@@ -87,30 +79,13 @@ impl Reply {
     }
 }
 
-/// Builds the same router as `main.rs`, on the given pool.
+/// The server's own router ([`crate::router::build`]) on the given pool.
 pub(crate) fn app(pool: &PgPool) -> Router {
-    let state = AuthState::new(pool.clone(), false).unwrap();
     let options = LeptosOptions::builder()
         .output_name("bocka")
         .site_root("target/site")
         .build();
-    let routes = generate_route_list(App);
-    let context_state = state.clone();
-    Router::new()
-        .leptos_routes_with_context(
-            &options,
-            routes,
-            move || provide_context(context_state.clone()),
-            {
-                let options = options.clone();
-                move || shell(options.clone())
-            },
-        )
-        .fallback(leptos_axum::file_and_error_handler(shell))
-        .with_state(options)
-        .layer(DefaultBodyLimit::max(BODY_LIMIT))
-        .merge(crate::backup::router(state.clone()))
-        .layer(from_fn_with_state(state, session_layer))
+    crate::router::build(AuthState::new(pool.clone(), false).unwrap(), options)
 }
 
 /// How a test request is built.

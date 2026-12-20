@@ -6,10 +6,7 @@
 //! here), without comments and white space. The HTTP tests read the files from
 //! `target/site`: build the site before running them (README.md).
 
-use axum::{
-    http::{Method, StatusCode, header},
-    middleware::from_fn,
-};
+use axum::http::{Method, StatusCode, header};
 use serde_json::Value;
 use sqlx::PgPool;
 
@@ -517,7 +514,7 @@ async fn the_excluded_path_is_the_backup_download(pool: PgPool) {
 /// upgrade reaches the installed app.
 #[sqlx::test]
 async fn the_worker_is_served_with_no_cache(pool: PgPool) {
-    let router = super::app(&pool).layer(from_fn(crate::security_headers::layer));
+    let router = super::app(&pool);
     for path in ["/sw.js", "/offline.html", "/offline.css"] {
         let r = send(&router, Call::get(path)).await;
         assert_eq!(r.status, StatusCode::OK, "{path} (target/site built?)");

@@ -1,0 +1,53 @@
+//! The complete HTTP router. The server (`main.rs`) and the HTTP tests both build it
+//! here, so the tests see the same routes, layers and headers as a browser does.
+
+use axum::{
+    Router,
+    extract::DefaultBodyLimit,
+    middleware::{from_fn, from_fn_with_state},
+};
+use leptos::prelude::*;
+use leptos_axum::{LeptosRoutes, generate_route_list};
+
+use crate::{
+    app::{App, shell},
+    auth::{
+        middleware::{BODY_LIMIT_BYTES, session_layer},
+        service::AuthState,
+    },
+    backup, health, security_headers,
+};
+
+/// Builds the router: pages, server functions, static files, backup and restore, and
+/// `/healthz`, with the session layer, the body limit and the security headers.
+pub fn build(auth_state: AuthState, leptos_options: LeptosOptions) -> Router {
+    let pool = auth_state.pool.clone();
+    // Server functions get the pool, hashing service and proxy setting as context.
+    let context_state = auth_state.clone();
+    Router::new()
+        .leptos_routes_with_context(
+            &leptos_options,
+            generate_route_list(App),
+            move || provide_context(context_state.clone()),
+            {
+                let leptos_options = leptos_options.clone();
+                move || shell(leptos_options.clone())
+            },
+        )
+        // The scripts and WebAssembly: unlike the fallback, this service answers 304
+        // when the browser's copy is current (`security_headers::layer`).
+        .route_service(
+            &leptos_axum::site_pkg_dir_service_route_path(&leptos_options),
+            leptos_axum::site_pkg_dir_service(&leptos_options),
+        )
+        .fallback(leptos_axum::file_and_error_handler(shell))
+        .with_state(leptos_options)
+        .layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES))
+        // Backup download and restore upload (APP001, APP002): merged after the
+        // 128 KB limit so only the restore route has its own, larger one.
+        .merge(backup::router(auth_state.clone()))
+        .layer(from_fn_with_state(auth_state, session_layer))
+        .merge(health::router(pool))
+        // Outermost: every response, including static files and `/healthz`.
+        .layer(from_fn(security_headers::layer))
+}
