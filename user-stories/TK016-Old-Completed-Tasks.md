@@ -6,12 +6,12 @@ Status: not built yet (planned after the review of the assumptions).
 As a user I would like to reach the tasks I completed during the last month from the settings, and delete them if I want. Old completed tasks should be removed automatically, so that they don't fill up Bocka without me seeing them.
 
 ### Decisions
-Owner decision (2026-12-20): both a page for completed tasks and automatic removal; the page is reached from the settings and shows the last month.
+Owner decision (2026-12-20): both a page for completed tasks and automatic removal; the page is reached from the settings and shows the last month. Completed tasks are removed after one year by default; the time is a choice in the settings, with "Never" as one of the choices.
 
 Proposals, to be confirmed by the owner before building:
 - "Last month" is the last 30 days, newest first, grouped by day. The page is `/completed`, linked from the settings.
 - From the page a task can be opened, unchecked and deleted (with Undo), as in the other lists.
-- A task is removed automatically some time after it was completed. How long, and whether it can be turned off, is open.
+- The choices are 3 months, 6 months, 1 year, 2 years and Never.
 - The first removal after an upgrade would take every older task at once. The release notes and the settings say so, and the owner can download a backup first.
 - A completed subtask stays as long as its parent does. A parent is removed with its subtasks only when all of them are completed long enough ago.
 - A repeating task is never removed while its rule is active, because it is never completed for good.
@@ -62,6 +62,6 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - Open, uncheck, delete and Undo work from the page; unchecking respects the limit of 500 open tasks.
 - Removal: a task just inside the limit stays and one just past it goes, with its tags cleaned up; open tasks, active repeating tasks and the subtask cases above stay.
 - A removed task frees room under the limit of 2000.
-- Turned off (if that becomes a choice), nothing is removed.
+- With "Never", nothing is removed; a new or upgraded instance has one year.
 - A restored backup with old completed tasks follows the same rule.
 - Without a session, and with a wrong `Origin`, nothing is shown or written.
