@@ -144,6 +144,24 @@ EV003. "Edit" in the context menu of an event opens the create dialog with the h
 - Due dates of tasks that are not paused do not change when the event moves; the marker shows the ones that no longer fit. Tasks made from a template are not made again.
 - Tags that nothing uses any more are deleted. Anything that is not an event is `view_gone`.
 
+## Old events
+
+EV004 (owner): an old event where all tasks are done is hidden from the pane by
+itself. It is worked out with every list, nothing is stored or changed, so an event
+comes back when one of its tasks is open again. The rules below were chosen by the
+team.
+
+- **Old:** the last day is before today, in the owner's zone.
+- **All tasks done:** no active task is part of the event (its tags and their sub
+  tags). An event without tasks counts as done. Two kinds of active tasks don't count:
+  - repeating tasks with an active rule, which are never done for good;
+  - tasks that are also part of an event that isn't over, so the trip of last year
+    stays hidden when a new trip uses the same tag.
+- **A pinned event stays** under "Pinned Views" until it is unpinned.
+- The event that is being shown stays in the pane, so checking its last task doesn't
+  make it disappear at once. Its link keeps working when it is hidden.
+- Hidden events keep their name, count towards the limit and are in the backup.
+
 ## Storage
 
 - `events(id bigint identity pk, public_id uuid unique default

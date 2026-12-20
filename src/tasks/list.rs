@@ -13,7 +13,7 @@ use sqlx::{PgConnection, PgPool};
 use super::{
     api::{EventLink, PhaseDates, Prefill, TagView, TaskList, TaskView, ViewLink},
     error::TaskError,
-    phase_store, pin_store, recur_store,
+    old_events, phase_store, pin_store, recur_store,
     subtask_store::{self, Children},
     tag_store,
     views::View,
@@ -503,7 +503,8 @@ async fn with_subtasks(
 /// descending), the ones completed today most recently completed first, and
 /// today's date, all at most 500 rows each; also the canonical view that was
 /// shown (an unknown handle is Today), the custom
-/// views and main tags for the pane, each task's tags, the prefill for the create
+/// views, events (not the old ones with nothing left to do, EV004) and main tags
+/// for the pane, each task's tags, the prefill for the create
 /// form, and in a tag view the tag's sub tags and parent (TA003). In an event view
 /// each active task carries its phase in the event (EV001 phases); the 500-row cap
 /// applies to the whole view, not to each phase. A parent's subtasks are listed
@@ -575,12 +576,16 @@ pub async fn list(
         }
     }
     let views = custom_views(&mut tx).await?;
-    let events = events(&mut tx).await?;
+    let mut events = events(&mut tx).await?;
     let event = match &view {
         View::Event(handle) => events.iter().find(|e| e.id == *handle).cloned(),
         _ => None,
     };
     let pinned = pin_store::pinned(&mut tx, &events).await?;
+    // Old events with nothing left to do are left out of the pane (EV004), except
+    // the one being shown.
+    let hidden = old_events::hidden(&mut tx, &today).await?;
+    events.retain(|e| handle.as_ref() == Some(&e.id) || !hidden.contains(&e.id));
     let pane_tags = tag_store::main_tags(&mut tx).await?;
     let (sub_tags, parent_tag) = match &view {
         View::Tag(handle) => tag_family(&mut tx, handle).await?,

@@ -43,13 +43,14 @@ pub(super) async fn direct_view(pool: &PgPool, name: &str, k: i64) -> String {
         .id
 }
 
-/// An event made directly (with a fresh tag named after it); returns its handle.
+/// An event made directly (with a fresh tag named after it); returns its handle. It lies
+/// far ahead, so the pane never hides it as an old one (EV004).
 pub(super) async fn direct_event(pool: &PgPool, name: &str, k: i64) -> String {
     let (_, tag) = insert_tag(pool, &format!("tag{k}")).await;
     let form = EventForm {
         name,
-        start: "2026-12-01",
-        end: "2026-12-05",
+        start: "2090-12-01",
+        end: "2090-12-05",
         tags: &tag,
         pauses: "",
     };

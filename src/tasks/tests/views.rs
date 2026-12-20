@@ -112,11 +112,12 @@ pub(super) async fn seed_views(pool: &PgPool, n: i64) {
     .unwrap();
 }
 
-/// Inserts `n` events directly, created an hour ago, named `event{i}`.
+/// Inserts `n` events directly, created an hour ago, named `event{i}`. They lie far ahead,
+/// so the pane never hides them as old ones (EV004).
 pub(super) async fn seed_events(pool: &PgPool, n: i64) {
     sqlx::query(
         "INSERT INTO events (name, name_key, start_date, end_date, created_at)
-         SELECT 'event' || g, 'event' || g, DATE '2026-12-01', DATE '2026-12-02',
+         SELECT 'event' || g, 'event' || g, DATE '2090-12-01', DATE '2090-12-02',
                 now() - interval '1 hour'
            FROM generate_series(1, $1::bigint) AS g",
     )

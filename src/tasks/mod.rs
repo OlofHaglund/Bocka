@@ -19,6 +19,8 @@ pub mod delay_api;
 pub mod delete_api;
 pub mod event_api;
 pub mod messages;
+#[cfg(feature = "ssr")]
+pub mod old_events;
 pub mod phases;
 pub mod pin_api;
 #[cfg(feature = "ssr")]

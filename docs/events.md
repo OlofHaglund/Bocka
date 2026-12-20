@@ -27,6 +27,12 @@ If a paused task no longer needs to wait, because you shortened the event, stopp
 
 Other tasks keep their due dates when you move an event. Those that no longer fit their phase are marked.
 
+## Old events
+
+When the last day of an event has passed and all its tasks are done, Bocka hides it from the left pane. It comes back if you open one of its tasks again or add a new one. Two kinds of tasks don't keep an old event in the list: repeating tasks, and tasks that also belong to an event that isn't over yet, for example when two trips share a tag.
+
+Pin an event to keep it in the pane anyway.
+
 ## Phases
 
 The tasks of an event are shown in four sections: **Before**, **On the start day**, **During** and **After**. A new task in an event is in Before. Use **Add task** in a section to create a task in that phase; the due date is filled in to match (the day before the start, the start day, or the day after the end). To move a task to another phase, open it and choose its phase for the event. A task whose due date does not fit its phase is marked, but nothing is moved.

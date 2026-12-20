@@ -25,6 +25,7 @@ mod list;
 mod malformed;
 mod many_pauses;
 mod mobile;
+mod old_events;
 mod overdue;
 mod pages;
 mod phases;

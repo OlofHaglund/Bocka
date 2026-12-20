@@ -88,12 +88,13 @@ async fn ev_world(pool: &PgPool) -> String {
     format!("{} {c:?}", world(pool).await)
 }
 
-/// Creates an event directly and returns its handle.
+/// Creates an event directly and returns its handle. It lies far ahead, so the pane never
+/// hides it as an old one (EV004).
 async fn direct_event(pool: &PgPool, name: &str, tag: &str, k: i64) -> String {
     let form = crate::tasks::events::EventForm {
         name,
-        start: "2026-12-01",
-        end: "2026-12-05",
+        start: "2090-12-01",
+        end: "2090-12-05",
         tags: tag,
         pauses: "",
     };
