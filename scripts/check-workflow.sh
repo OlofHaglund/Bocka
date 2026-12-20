@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
-# Static checks of the GitHub workflows: the release workflow and the checks
+# Static checks of the GitHub workflows: the release workflow, the checks
 # workflow it calls (PB001 "Validation checks (tests)", "Workflow (static
-# check)"; design/release.md).
+# check)") and the library audit (DP001-A7). See design/release.md.
 #
 # Usage:
 #   scripts/check-workflow.sh [--no-actionlint] [--no-tag-tests]
-#                             [--checks FILE] [WORKFLOW]
+#                             [--checks FILE] [--audit FILE] [WORKFLOW]
 #
 #   WORKFLOW          the release workflow,
 #                     default .github/workflows/container-image.yml
 #   --checks FILE     the checks workflow,
 #                     default .github/workflows/checks.yml
+#   --audit FILE      the library audit workflow,
+#                     default .github/workflows/audit.yml
 #   --no-actionlint   skip actionlint (it is SKIPped anyway when neither the
 #                     binary nor podman/docker with its image is available)
 #   --no-tag-tests    do not run scripts/test-image-tags.sh at the end
 #
-# Every check prints PASS, FAIL or SKIP with the PB001 abuse-case ID (A1-A8).
+# Every check prints PASS, FAIL or SKIP with the abuse-case ID (PB001-A1 to
+# A8, or DP001-A7 for the library audit).
 # The exit status is 1 if any check FAILed (SKIPs do not fail).
 #
 # YAML is parsed, not grepped: with PyYAML when `python3 -c 'import yaml'`
@@ -38,6 +41,7 @@ cd "$ROOT" || exit 2
 
 WORKFLOW=".github/workflows/container-image.yml"
 CHECKS=".github/workflows/checks.yml"
+AUDIT=".github/workflows/audit.yml"
 DEPENDABOT=".github/dependabot.yml"
 RUN_ACTIONLINT=1
 RUN_TAG_TESTS=1
@@ -46,6 +50,7 @@ while [ $# -gt 0 ]; do
     --no-actionlint) RUN_ACTIONLINT=0 ;;
     --no-tag-tests) RUN_TAG_TESTS=0 ;;
     --checks) [ $# -ge 2 ] || { echo "--checks needs a file" >&2; exit 2; }; CHECKS="$2"; shift ;;
+    --audit) [ $# -ge 2 ] || { echo "--audit needs a file" >&2; exit 2; }; AUDIT="$2"; shift ;;
     -h|--help) sed -n '2,/^set /{/^#/p}' "$ROOT/scripts/check-workflow.sh"; exit 0 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) WORKFLOW="$1" ;;
@@ -59,7 +64,7 @@ fail() { printf 'FAIL  %-9s %s\n' "$1" "$2"; FAILS=$((FAILS + 1)); }
 skip() { printf 'SKIP  %-9s %s\n' "$1" "$2"; }
 
 command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 2; }
-for file in "$WORKFLOW" "$CHECKS"; do
+for file in "$WORKFLOW" "$CHECKS" "$AUDIT"; do
   [ -f "$file" ] || { echo "no workflow file $file" >&2; exit 2; }
 done
 
@@ -92,6 +97,7 @@ if [ "${CHECK_WORKFLOW_YQ:-0}" != 1 ] && python3 -I -c 'import yaml' >/dev/null 
 else
   if m1="$(to_json "$WORKFLOW" "$WORK/workflow.json")" \
     && to_json "$CHECKS" "$WORK/checks.json" >/dev/null \
+    && to_json "$AUDIT" "$WORK/audit.json" >/dev/null \
     && to_json "$DEPENDABOT" "$WORK/dependabot.json" >/dev/null; then
     LOADER=json
     echo "YAML parser: $m1"
@@ -103,14 +109,15 @@ fi
 
 if [ -n "$LOADER" ]; then
   # The checks print PASS/FAIL/SKIP lines; FAIL lines are counted below.
-  python3 -I - "$LOADER" "$WORKFLOW" "$CHECKS" "$DEPENDABOT" \
-    "$WORK/workflow.json" "$WORK/checks.json" "$WORK/dependabot.json" \
+  python3 -I - "$LOADER" "$WORKFLOW" "$CHECKS" "$AUDIT" "$DEPENDABOT" \
+    "$WORK/workflow.json" "$WORK/checks.json" "$WORK/audit.json" "$WORK/dependabot.json" \
     >"$WORK/py.out" 2>&1 <<'PY'
 import json
 import re
 import sys
 
-loader, wf_path, checks_path, db_path, wf_json, checks_json, db_json = sys.argv[1:8]
+(loader, wf_path, checks_path, audit_path, db_path,
+ wf_json, checks_json, audit_json, db_json) = sys.argv[1:10]
 
 
 def out(status, ident, msg):
@@ -156,7 +163,7 @@ def load(path, json_path):
 
 
 class Workflow:
-    """A parsed workflow. `tag` starts the messages about the checks workflow."""
+    """A parsed workflow. `tag` starts the messages, except for the release."""
 
     def __init__(self, path, json_path, tag):
         self.tag = tag
@@ -188,7 +195,8 @@ def open_workflow(path, json_path, tag):
 
 release = open_workflow(wf_path, wf_json, "")
 checks = open_workflow(checks_path, checks_json, "checks.yml: ")
-if release is None or checks is None:
+audit = open_workflow(audit_path, audit_json, "audit.yml: ")
+if release is None or checks is None or audit is None:
     sys.exit(0)
 wf, raw, jobs = release.data, release.raw, release.jobs
 
@@ -580,21 +588,7 @@ if publish:
     check("--expect-labels" in sr or "SMOKE_EXPECT_LABELS" in sev, "PB001-A7",
           "smoke test checks the OCI labels (--expect-labels or SMOKE_EXPECT_LABELS)")
 
-# ------------------------------------------------------ the checks workflow
-check_triggers(checks, {"pull_request", "workflow_call"})
-check(not checks.events.get("workflow_call"), "PB001-A2",
-      f"{checks.tag}`workflow_call` takes no inputs and no secrets",
-      f"got {checks.events.get('workflow_call')!r}")
-check(not checks.events.get("pull_request"), "PB001-A2",
-      f"{checks.tag}`pull_request` has no filter (every pull request is checked)",
-      f"got {checks.events.get('pull_request')!r}")
-check_uses(checks)
-check_top_permissions(checks)
-check_expressions(checks)
-check_runners(checks)
-check_checkouts(checks)
-
-
+# ---------------------------- workflows that run code from pull requests
 def texts(node):
     """Every key and value as text. YAML comments are gone; shell comments are
     dropped too, unless they hold an expression, which GitHub still fills in."""
@@ -616,25 +610,99 @@ def texts(node):
 # Expressions ignore case. toJSON(github) holds the token as well.
 TOKEN_REF = re.compile(r"\bsecrets\b|\bgithub\s*\.\s*token\b|\bgithub\s*\[|\bgithub_token\b"
                        r"|tojson\(\s*github\s*\)", re.I)
-found = [t for t in texts(checks.data) if TOKEN_REF.search(t)]
-check(not found, "PB001-A3", f"{checks.tag}no reference to secrets or the GitHub token", f"{found}")
 PUBLISH_RE = re.compile(r"\bgit[ \t]+(\S+[ \t]+)*?push\b|\bgh[ \t]+release\b|\bcargo[ \t]+(publish|login)\b")
-for jname, job in checks.jobs.items():
-    check_no_write(checks, jname)
-    check("environment" not in job, "PB001-A2", f"{checks.tag}job {jname} has no `environment:`")
-    # A skipped job counts as passed for the workflow that calls this one.
-    check("if" not in job, "PB001-A4", f"{checks.tag}job {jname} has no `if:`")
-    soft = [label(s, i) for i, s in enumerate(steps_of(job)) if "continue-on-error" in s]
-    check("continue-on-error" not in job and not soft, "PB001-A4",
-          f"{checks.tag}job {jname} and its steps have no continue-on-error", f"steps: {soft}")
-    sends = [label(s, i) for i, s in enumerate(steps_of(job))
-             if is_login(s) or is_push(s) or any_line(PUBLISH_RE, run_of(s))]
-    check(not sends, "PB001-A2", f"{checks.tag}job {jname} logs in nowhere and pushes nothing", f"steps: {sends}")
 
-# The steps that must run. The first pattern finds the step. The second is the
-# whole script, so `|| true`, a pipe, `set +e` or a skipped test cannot hide.
+
+def check_unreviewed(w):
+    """The rules for a workflow that runs code nobody has reviewed yet."""
+    check(not w.events.get("pull_request"), "PB001-A2",
+          f"{w.tag}`pull_request` has no filter (every pull request is checked)",
+          f"got {w.events.get('pull_request')!r}")
+    check_uses(w)
+    check_top_permissions(w)
+    check_expressions(w)
+    check_runners(w)
+    check_checkouts(w)
+    found = [t for t in texts(w.data) if TOKEN_REF.search(t)]
+    check(not found, "PB001-A3", f"{w.tag}no reference to secrets or the GitHub token", f"{found}")
+    for jname, job in w.jobs.items():
+        check_no_write(w, jname)
+        check("environment" not in job, "PB001-A2", f"{w.tag}job {jname} has no `environment:`")
+        sends = [label(s, i) for i, s in enumerate(steps_of(job))
+                 if is_login(s) or is_push(s) or any_line(PUBLISH_RE, run_of(s))]
+        check(not sends, "PB001-A2", f"{w.tag}job {jname} logs in nowhere and pushes nothing", f"steps: {sends}")
+
+
+def check_required(w, ident, required):
+    """The steps that must run, and whose failure must count. `required` gives
+    two patterns per step. The first finds the step. The second is the whole
+    script, so `|| true`, a pipe, `set +e` or a skipped test cannot hide.
+    Returns the job and step number of each step found."""
+    for jname, job in w.jobs.items():
+        # A skipped job counts as passed.
+        check("if" not in job, ident, f"{w.tag}job {jname} has no `if:`")
+        soft = [label(s, i) for i, s in enumerate(steps_of(job)) if "continue-on-error" in s]
+        check("continue-on-error" not in job and not soft, ident,
+              f"{w.tag}job {jname} and its steps have no continue-on-error", f"steps: {soft}")
+    where = {}
+    for what, (find, exact) in required.items():
+        hits = [(j, i, s) for j, job in w.jobs.items() for i, s in enumerate(steps_of(job))
+                if any_line(re.compile(find), run_of(s))]
+        check(len(hits) == 1, ident, f"{w.tag}exactly one step runs the {what}",
+              f"steps: {[label(s, i) for _, i, s in hits]}")
+        for j, i, s in hits:
+            where[what] = (j, i)
+            script = "\n".join(code_lines(run_of(s))).strip()
+            check(bool(re.fullmatch(exact, script)), ident,
+                  f"{w.tag}{what}: the script is only the expected command, its failure is not hidden",
+                  f"got {script!r}")
+            odd = sorted({"if", "shell", "working-directory"} & set(s))
+            check(not odd, ident, f"{w.tag}{what}: the step has no if:, shell: or working-directory:",
+                  f"has {odd}")
+    check("defaults" not in w.data and not any("defaults" in job for job in w.jobs.values()),
+          ident, f"{w.tag}no `defaults:` (a custom shell could hide a failure)")
+    return where
+
+
+def install_re(tool):
+    """Finds `cargo install` of the tool; the group is the version."""
+    return re.compile(r"cargo install\b.*\b" + re.escape(tool) + r"(?:@|\b.*--version[ =])\s*\"?([^\s\"]+)")
+
+
+def check_tool(w, ident, tool):
+    """The cache of a cargo tool follows its version. Returns the installed
+    versions, also when the workflow keeps the version in a variable."""
+    versions = []
+    for job in w.jobs.values():
+        for i, step in enumerate(steps_of(job)):
+            for l in code_lines(run_of(step)):
+                m = install_re(tool).search(l)
+                if not m:
+                    continue
+                env = {**(w.data.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
+                var = re.fullmatch(r"\$\{?(\w+)\}?", m.group(1))
+                versions.append(str(env.get(var.group(1))) if var else m.group(1))
+                # A cache hit skips the install, so the key must hold the version.
+                for s in steps_of(job)[:i]:
+                    given = s.get("with") or {}
+                    if tool not in str(given.get("path", "")):
+                        continue
+                    key = str(given.get("key"))
+                    check(bool(re.search(r"\benv\." + var.group(1) + r"\b", key)) if var else m.group(1) in key,
+                          ident, f"{w.tag}the {tool} cache key holds the version", f"key {key!r}")
+                    check("restore-keys" not in given, ident,
+                          f"{w.tag}the {tool} cache has no restore-keys (could be another version)")
+    return versions
+
+
+# ------------------------------------------------------ the checks workflow
+check_triggers(checks, {"pull_request", "workflow_call"})
+check(not checks.events.get("workflow_call"), "PB001-A2",
+      f"{checks.tag}`workflow_call` takes no inputs and no secrets",
+      f"got {checks.events.get('workflow_call')!r}")
+check_unreviewed(checks)
 LOCKED = r"( --locked)?"
-REQUIRED = {
+where = check_required(checks, "PB001-A4", {
     "formatting": (r"\bcargo fmt\b", r"cargo fmt( --all)? --check"),
     "clippy (server)": (r"\bcargo clippy\b.*--features ssr\b",
                         rf"cargo clippy{LOCKED} --features ssr --all-targets -- -D warnings"),
@@ -643,57 +711,41 @@ REQUIRED = {
                          r" --target wasm32-unknown-unknown -- -D warnings"),
     "build": (r"\bcargo leptos build\b", r"cargo leptos build"),
     "tests": (r"\bscripts/db\.sh test\b", rf"scripts/db\.sh test{LOCKED}"),
-}
-where = {}
-for what, (find, exact) in REQUIRED.items():
-    hits = [(j, i, s) for j, job in checks.jobs.items() for i, s in enumerate(steps_of(job))
-            if any_line(re.compile(find), run_of(s))]
-    check(len(hits) == 1, "PB001-A4", f"{checks.tag}exactly one step runs the {what}",
-          f"steps: {[label(s, i) for _, i, s in hits]}")
-    for j, i, s in hits:
-        where[what] = (j, i)
-        script = "\n".join(code_lines(run_of(s))).strip()
-        check(bool(re.fullmatch(exact, script)), "PB001-A4",
-              f"{checks.tag}{what}: the script is only the expected command, its failure is not hidden",
-              f"got {script!r}")
-        odd = sorted({"if", "shell", "working-directory"} & set(s))
-        check(not odd, "PB001-A4", f"{checks.tag}{what}: the step has no if:, shell: or working-directory:",
-              f"has {odd}")
-check("defaults" not in checks.data and not any("defaults" in job for job in checks.jobs.values()),
-      "PB001-A4", f"{checks.tag}no `defaults:` (a custom shell could hide a failure)")
+})
 if "build" in where and "tests" in where:
     check(where["build"][0] == where["tests"][0] and where["build"][1] < where["tests"][1], "PB001-A4",
           f"{checks.tag}the build runs before the tests, in the same job", f"{where}")
-
-# The cargo-leptos version, also when the workflow keeps it in a variable.
-LEPTOS_RE = re.compile(r"cargo install\b.*\bcargo-leptos(?:@|\b.*--version[ =])\s*\"?([^\s\"]+)")
 with open("Containerfile", encoding="utf-8") as f:
-    image_versions = set(LEPTOS_RE.findall(f.read()))
+    image_versions = set(install_re("cargo-leptos").findall(f.read()))
 check(len(image_versions) == 1, "PB001-A4", "the Containerfile installs one cargo-leptos version",
       f"{sorted(image_versions)}")
-versions = []
-for jname, job in checks.jobs.items():
-    for i, step in enumerate(steps_of(job)):
-        for l in code_lines(run_of(step)):
-            m = LEPTOS_RE.search(l)
-            if not m:
-                continue
-            env = {**(checks.data.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
-            var = re.fullmatch(r"\$\{?(\w+)\}?", m.group(1))
-            versions.append(str(env.get(var.group(1))) if var else m.group(1))
-            # A cache hit skips the install, so the key must hold the version.
-            for s in steps_of(job)[:i]:
-                w = s.get("with") or {}
-                if "cargo-leptos" in str(w.get("path", "")):
-                    check(m.group(1) in str(w.get("key")) if not var else
-                          bool(re.search(r"\benv\." + var.group(1) + r"\b", str(w.get("key")))),
-                          "PB001-A4", f"{checks.tag}the cargo-leptos cache key holds the version",
-                          f"key {w.get('key')!r}")
-                    check("restore-keys" not in w, "PB001-A4",
-                          f"{checks.tag}the cargo-leptos cache has no restore-keys (could be another version)")
+versions = check_tool(checks, "PB001-A4", "cargo-leptos")
 check(bool(versions) and set(versions) == image_versions, "PB001-A4",
       f"{checks.tag}cargo-leptos has the same version as in the Containerfile",
       f"{versions} vs {sorted(image_versions)}")
+
+# ------------------------------------------------------- the audit workflow
+check_triggers(audit, {"push", "pull_request", "schedule"})
+check(audit.events.get("push") == {"branches": ["main"]}, "DP001-A7",
+      f"{audit.tag}push is exactly branches [main], without tags or other filters",
+      f"got {audit.events.get('push')!r}")
+schedule = audit.events.get("schedule")
+check(isinstance(schedule, list) and bool(schedule)
+      and all(isinstance(e, dict) and e.get("cron") for e in schedule), "DP001-A7",
+      f"{audit.tag}the schedule has at least one cron time", f"got {schedule!r}")
+check_unreviewed(audit)
+check_required(audit, "DP001-A7", {"audit": (r"\bcargo audit\b", r"cargo audit")})
+versions = check_tool(audit, "DP001-A7", "cargo-audit")
+check(len(versions) == 1 and bool(re.fullmatch(r"\d+\.\d+\.\d+", versions[0])), "DP001-A7",
+      f"{audit.tag}cargo-audit is installed once, in a fixed version", f"{versions}")
+# A new warning must not stop a release: it may be the one that fixes it.
+check("workflow_call" not in audit.events, "DP001-A7", f"{audit.tag}no other workflow can call it")
+for w, name in ((release, "the release workflow"), (checks, "checks.yml")):
+    calls = [str(x.get("uses")) for job in w.jobs.values() for x in [job, *steps_of(job)]
+             if "audit.yml" in str(x.get("uses"))]
+    runs = [label(s, i) for job in w.jobs.values() for i, s in enumerate(steps_of(job))
+            if any_line(re.compile(r"\bcargo[ -]audit\b"), run_of(s))]
+    check(not calls and not runs, "DP001-A7", f"{name} does not depend on the audit", f"{calls + runs}")
 
 # ------------------------------------------------------- A1 dependabot
 try:
@@ -747,6 +799,7 @@ run_actionlint() {
 if [ "$RUN_ACTIONLINT" = 1 ]; then
   run_actionlint "$WORKFLOW"
   run_actionlint "$CHECKS"
+  run_actionlint "$AUDIT"
 else
   skip PB001 "actionlint (--no-actionlint)"
 fi

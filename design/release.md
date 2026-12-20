@@ -9,10 +9,11 @@ is described in [deployment.md](deployment.md) "Image".
 |---|---|
 | `.github/workflows/container-image.yml` | Run the checks, then build, smoke test and publish. |
 | `.github/workflows/checks.yml` | Formatting, clippy and the test suite; for pull requests, and called by the release workflow. |
+| `.github/workflows/audit.yml` | `cargo audit`: known security problems in the libraries. |
 | `.github/dependabot.yml` | Weekly update pull requests for the pinned actions (`github-actions` ecosystem). |
 | `scripts/image-tags.sh` | Prints the image tags for a git ref, one per line, or fails. The workflow's only place for tag logic. |
 | `scripts/browser-test.py` | Browser regression test, run by hand before tagging (not in the workflow). |
-| `scripts/check-workflow.sh` | Static checks of both workflows (PB001 validation checks), including `actionlint`. |
+| `scripts/check-workflow.sh` | Static checks of the workflows (PB001 validation checks), including `actionlint`. |
 
 ## Triggers and tags
 
@@ -44,6 +45,12 @@ is described in [deployment.md](deployment.md) "Image".
 The release workflow calls it as the job `checks`, and `image` needs that job, so nothing is published when a check fails. Pull requests run it directly. It is a file of its own so that the release workflow never has a pull-request trigger: the checks run code nobody has reviewed yet, so they get no secrets, no environment and only `contents: read`. Nothing they build or cache is used in the image.
 
 The toolchain is `stable`, so a new Rust version can bring new warnings that stop a release until they are fixed.
+
+## Library warnings
+
+`audit.yml` runs `cargo audit` for pull requests, on every push to `main` and every Monday, because a new warning can appear without a change here. The run turns red when a library has a known security problem, and GitHub mails the owner. It is a workflow of its own and blocks nothing: the release may be the one that fixes the problem. So don't make it a required check. It follows the rules of `checks.yml`: no secrets and only `contents: read`.
+
+When it is red: update the library (`cargo update -p <name>`), or add the warning to `.cargo/audit.toml` with the reason why it doesn't matter here.
 
 ## Job layout
 
