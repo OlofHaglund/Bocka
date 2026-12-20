@@ -8,12 +8,13 @@ use std::path::Path;
 
 /// The server functions that change nothing the caller controls, so they need no
 /// `Origin` check; they must start with [`READ_START`].
-const READ_ONLY: [&str; 14] = [
+const READ_ONLY: [&str; 15] = [
     "due_reminders",
     "get_event",
     "get_tag_usage",
     "get_task_detail",
     "get_view",
+    "list_completed",
     "list_old_events",
     "list_parent_candidates",
     "list_recurring_tasks",

@@ -18,6 +18,12 @@ Bocka does not make backups by itself, so download one regularly and keep it on 
 
 Notifications show the title of the task, also on a locked screen. If others can see your screen, turn off notifications on that device, or hide their content in the settings of the phone or computer.
 
+## Completed tasks
+
+Under **Completed tasks** you see the tasks you checked during the last month. Open **Completed in the last month** to see the list. **Uncheck** makes a task open again and **Delete** deletes it, with **Undo** right after.
+
+Completed tasks are removed for good one month after you check them. A task with subtasks stays until all its subtasks are done and a month has passed. If you want to keep everything, choose **Never remove** under **Keep completed tasks**; the list then shows all completed tasks. When you switch back to **One month**, the first removal waits 24 hours, so you have time to download a backup.
+
 ## Logging out
 
 A device stays logged in until it has not been used for 90 days, and at most for a year.

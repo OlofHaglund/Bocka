@@ -584,6 +584,13 @@ dialog.modal::backdrop { background: var(--backdrop); }
 .old-events { margin: 0 0 0.75rem; padding-left: 1.25rem; overflow-wrap: anywhere; }
 .old-events .muted { white-space: nowrap; }
 .settings-page .warning { color: var(--error); }
+/* Completed tasks in the settings (TK016). */
+.settings-page #keep-completed { display: block; min-height: 2.75rem; margin: 0.25rem 0 0.5rem; padding: 0.5rem; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; }
+.completed-list summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; }
+.completed-tasks { margin: 0.5rem 0 0; padding: 0; list-style: none; }
+.completed-task { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
+.completed-task .completed-title { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; }
+.completed-task button { margin: 0; }
 .button-link {
   display: inline-block;
   padding: 0.5rem 1rem;

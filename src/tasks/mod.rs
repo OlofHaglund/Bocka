@@ -45,6 +45,9 @@ pub mod views;
 #[cfg(feature = "ssr")]
 pub mod action_store;
 #[cfg(feature = "ssr")]
+pub mod completed;
+pub mod completed_api;
+#[cfg(feature = "ssr")]
 pub mod custom_views;
 #[cfg(feature = "ssr")]
 pub mod delay;

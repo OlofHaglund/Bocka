@@ -14,6 +14,7 @@ use leptos_router::hooks::use_query_map;
 
 use super::{
     UsernameField, browser, clear_on_answer,
+    completed::CompletedSection,
     context_menu::{ContextMenu, MenuState, MenuTarget},
     deleting::{ConfirmDeleteView, Deleting},
     event_dialog::{EventDialog, EventDialogState},
@@ -242,7 +243,7 @@ fn AboutSection() -> impl IntoView {
     }
 }
 
-/// `/settings`: the left pane next to the eight sections. On mobile the pane is
+/// `/settings`: the left pane next to the nine sections. On mobile the pane is
 /// behind the hamburger, as on the home page (`design/Home-Screen.md` "Mobile").
 #[component]
 pub fn SettingsPage() -> impl IntoView {
@@ -287,6 +288,7 @@ pub fn SettingsPage() -> impl IntoView {
                 <NotificationsSection/>
                 <ThemeSection/>
                 <OldEventsSection refresh=refresh today=today/>
+                <CompletedSection refresh=refresh/>
                 <LogoutSection/>
                 <AboutSection/>
             </div>

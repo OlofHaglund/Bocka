@@ -131,7 +131,8 @@ events". The rest was chosen by the team.
   takes the handles that the page showed, separated by spaces. It deletes the ones that
   are still hidden, in the same way as `delete_event`, skips the others and returns how
   many it deleted. A malformed handle or more than 100 is `view_gone`, nothing written.
-- Completed tasks stay; removing those is TK016.
+- Completed tasks are removed after a month unless the setting says never (TK016,
+  [task-model.md](task-model.md) "Old completed tasks").
 - A hidden event keeps its name and counts towards the limit, so the messages for a
   taken name and a full list point to the settings.
 

@@ -372,6 +372,10 @@ async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
         "get_tag_usage",
         "rename_tag",
         "delete_tag",
+        // TK016 old completed tasks.
+        "list_completed",
+        "set_keep_completed",
+        "reopen_task",
     ];
     for p in &paths {
         let name = p

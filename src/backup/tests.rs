@@ -9,6 +9,7 @@
 //! page, change password, logout).
 
 mod actions;
+mod completed;
 mod edit_event;
 mod edit_tags;
 mod export;

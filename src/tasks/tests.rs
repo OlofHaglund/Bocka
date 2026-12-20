@@ -15,6 +15,7 @@
 
 mod actions;
 mod check;
+mod completed;
 mod connect;
 mod create;
 mod delay;

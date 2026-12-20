@@ -93,7 +93,7 @@ The context menu of an active task ([deleting.md](deleting.md)) has **"Delay to 
 ## Limits (per instance)
 
 - At most **500 active tasks** (`completed_at is null`). Creating the 501st active task, or unchecking a task when 500 are active, fails with `task_limit`. Nothing is written and no task is removed.
-- At most **2000 tasks in total**, active and completed. Creating beyond it fails with `task_total`. This bounds storage because completed tasks stay in the database after they leave the completed area. Deleting tasks (TK007) frees room.
+- At most **2000 tasks in total**, active and completed. Creating beyond it fails with `task_total`. This bounds storage because completed tasks stay in the database after they leave the completed area, until they are removed after a month (TK016). Deleting tasks (TK007) frees room.
 - Checks run in this order inside the `instance` lock (conventions): `task_total`, then `task_limit`, then `task_rate`.
 
 ## Identifying a task from the browser
@@ -109,3 +109,32 @@ Table `tasks(id bigint identity pk, title text not null check (char_length(title
 - Index `(created_at desc, id desc)` serves every list query (at most 2000 rows).
 - `parent_id bigint null references tasks(id) on delete cascade` (TK009): the parent of a subtask, with an index; the rules (one level, not its own parent, 50 per parent, no repeat rule on a subtask) are in [subtasks.md](subtasks.md), with a check constraint and triggers as the second layer.
 - There is no owner column and no owner filter; the tag and view tables are in [tags.md](tags.md) and [views.md](views.md).
+
+## Old completed tasks (TK016)
+
+Owner decisions (2026-12-20): completed tasks are kept **one month** and then removed,
+that is everything the list of completed tasks doesn't show; the setting is **One
+month** (default) or **Never remove**; the list is reached from the settings. Chosen by
+the team:
+
+- "A month" is the calendar month before now (`interval '1 month'`), on the server's
+  clock. The list in the settings ("Completed tasks" section) shows exactly the tasks
+  that are not removed yet, newest first, at most 500, with the day of checking; with
+  Never it shows all. Each row has **Uncheck** (the checkbox rules, `reopen_task`) and
+  **Delete** (TK007 with Undo). Opening the detail dialog from there is not offered.
+- Removal has no undo. A task goes with its subtasks. It stays while any subtask is
+  open or checked within the month, and while its repeat rule is active; a subtask
+  stays with its parent. Tags left unused are removed (tags.md).
+- It runs on server start and then hourly, in batches of 200 under the instance lock.
+- After the upgrade to 0.4.0 the first removal waits 24 hours (`instance.cleanup_after`),
+  and so does switching from Never back to One month, so the owner can download a
+  backup or change the setting. A new instance has nothing old.
+- The setting is in `instance.keep_completed` and not in the backup: a restore keeps
+  the setting of the instance it is restored into, and old completed tasks in the file
+  are removed at the next run.
+- The list follows the rule, not what is stored: during the 24-hour wait, tasks older
+  than a month are still stored but not listed, and old completed subtasks kept by
+  their parent are not listed either. The month is counted in the database session's
+  time zone (UTC in the images); the day shown is the owner's.
+- Server functions: `list_completed` (read-only), `set_keep_completed` (`keep_invalid`),
+  `reopen_task`; Origin guard and session as usual.

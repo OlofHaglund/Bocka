@@ -140,10 +140,10 @@ fn settings_part(html: &str) -> &str {
     html.split("<h1>Settings</h1>").nth(1).unwrap()
 }
 
-/// APP005 to APP007, APP009, EV005: `/settings` has eight sections in order, the notifications switch
+/// APP005 to APP007, APP009, EV005, TK016: `/settings` has nine sections in order, the notifications switch
 /// and the three theme radios with the current choice selected.
 #[sqlx::test]
-async fn settings_has_eight_sections_the_switch_and_the_theme_radios(pool: PgPool) {
+async fn settings_has_nine_sections_the_switch_and_the_theme_radios(pool: PgPool) {
     let token = login(&pool).await;
     let router = super::app(&pool);
     for (cookie, checked) in [
@@ -164,7 +164,7 @@ async fn settings_has_eight_sections_the_switch_and_the_theme_radios(pool: PgPoo
         let headings: Vec<&str> = part
             .split("<h2 id=")
             .skip(1)
-            .take(8)
+            .take(9)
             .map(|h| h.split_once('>').unwrap().1.split("</h2>").next().unwrap())
             .collect();
         assert_eq!(
@@ -176,11 +176,12 @@ async fn settings_has_eight_sections_the_switch_and_the_theme_radios(pool: PgPoo
                 "Notifications on this device",
                 "Appearance",
                 "Old events",
+                "Completed tasks",
                 "Log out",
                 "About"
             ]
         );
-        assert_eq!(part.matches("<section").count(), 8);
+        assert_eq!(part.matches("<section").count(), 9);
         // The notifications switch.
         let switch = tags(part)
             .into_iter()

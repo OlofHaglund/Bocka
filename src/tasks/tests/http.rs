@@ -13,6 +13,7 @@
 mod actions;
 mod appearance;
 mod check;
+mod completed;
 mod connect;
 mod create;
 mod delay;

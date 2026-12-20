@@ -16,6 +16,7 @@ use crate::auth::{
 
 mod actions;
 pub mod browser;
+mod completed;
 mod connecting;
 mod context_menu;
 pub mod date_picker;

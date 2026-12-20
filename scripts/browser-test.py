@@ -2630,6 +2630,101 @@ def old_events(t):
         b.wait("the task", "done('Souvenirs')")
 
 
+def completed(t):
+    """The completed tasks in the settings: the setting, Uncheck, Delete and Undo (TK016)."""
+    b = t.b
+    hostile = "<img src=x onerror=alert(1)> done"
+    long = "L" * 120
+    t.in_new_tag("finished", "Finished chore", hostile, long)
+    for title in ("Finished chore", hostile, long):
+        b.click(f"the checkbox of {title[:20]!r}", "boxOf(active(a))", title)
+        b.wait(f"{title[:20]!r} is done", "done(a)", title)
+    section = "document.getElementById('completed-heading')?.parentElement"
+    select = "document.getElementById('keep-completed')"
+    rows = f"all('.completed-task', {section})"
+    row = f"{rows}.find((li) => text(li.querySelector('.completed-title')).startsWith(a))"
+    summary = f"text({section}?.querySelector('summary'))"
+    fits = "document.documentElement.scrollWidth <= innerWidth"
+
+    def choose(value):
+        b.click("the select", select)
+        b.click(f"the option {value}", f"{select}.querySelector(`option[value=${{a}}]`)", value)
+        b.press(ESCAPE)
+
+    def open_list():
+        b.wait("the list", f"{section}?.querySelector('details')")
+        if not b.js(f"{section}.querySelector('details').open"):
+            b.click("the summary", f"{section}.querySelector('summary')")
+        b.wait("the list is open", f"{section}.querySelector('details').open")
+
+    def shoot(name):
+        b.js(f"{section}.scrollIntoView({{block: 'start'}})")
+        b.settle()
+        print(f"          screenshot: {b.screenshot(f'completed {name}')}")
+
+    with t.step("the section has the setting, One month at first, and the list closed"):
+        b.go("/settings")
+        b.wait_equal("the heading", "Completed tasks", f"text({section}?.querySelector('h2'))")
+        b.wait_equal("the setting", "month", f"{select}?.value")
+        b.wait_equal("the summary", "Completed in the last month", summary)
+        b.expect("the list is closed", f"!{section}.querySelector('details').open")
+        b.expect("the tasks are not shown yet", f"!seen({rows}[0])")
+    with t.step("the list has the checked tasks with the day; the hostile title is text"):
+        open_list()
+        b.wait("the three tasks", f"{row} && {row.replace('(a)', '(b)')}", "Finished chore", long)
+        b.expect("the hostile title is text", f"{row}", hostile)
+        b.expect("no image", f"!{section}.querySelector('img')")
+        b.expect("the tag and the day",
+                 f"text({row}).includes('#finished') && /Today|\\d/.test(text({row}))", "Finished chore")
+    with t.step("screenshots at 1200 and 500 pixels; the page fits the narrow window"):
+        shoot("1200")
+        try:
+            b.resize(500, 800)
+            b.wait("the window is narrow", "innerWidth <= 700")
+            b.settle()
+            b.expect("the page fits", fits)
+            b.expect("each row fits",
+                     f"{rows}.every((li) => li.getBoundingClientRect().right <= innerWidth)")
+            shoot("500")
+        finally:
+            b.resize(1200, 900)
+    with t.step("Never remove is saved, says so and survives a reload"):
+        choose("never")
+        b.wait("the note", f"text({section}).includes('Completed tasks are kept until you delete them.')")
+        b.wait_equal("the summary", "All completed tasks", summary)
+        b.reload()
+        b.wait_equal("the setting after a reload", "never", f"{select}?.value")
+        b.wait_equal("the summary after a reload", "All completed tasks", summary)
+    with t.step("One month again is saved with the note about 24 hours"):
+        choose("month")
+        b.wait("the note", f"text({section}).includes('removed in 24 hours')")
+        b.reload()
+        b.wait_equal("the setting after a reload", "month", f"{select}?.value")
+    with t.step("Uncheck takes the task out of the list; it is open again"):
+        open_list()
+        b.click("Uncheck", f"button('Uncheck', {row})", "Finished chore")
+        b.wait("the row is gone", f"!{row}", "Finished chore")
+        b.expect("the other rows are still there", row, long)
+    with t.step("the list stays open after Uncheck"):
+        b.expect("the list is open", f"{section}.querySelector('details').open")
+    with t.step("Delete shows Undo; Undo brings the task back"):
+        open_list()
+        b.click("Delete", f"button('Delete', {row})", hostile)
+        b.wait("the row is gone", f"!{row}", hostile)
+        b.wait("the Undo banner", f"button('Undo', {section})")
+        b.click("Undo", f"button('Undo', {section})")
+        b.wait("the banner is gone", f"!button('Undo', {section})")
+        open_list()
+        b.wait("the row is back", row, hostile)
+        b.expect("still no image", f"!{section}.querySelector('img')")
+        b.reload()
+        open_list()
+        b.wait("the same after a reload", f"{row} && !{row.replace('(a)', '(b)')}", hostile, "Finished chore")
+    with t.step("the unchecked task is open in its tag view"):
+        b.go()
+        b.wait("the open task", "active('Finished chore')")
+
+
 def pauses(t):
     """Select all in the list of repeating tasks to pause, in events and templates (EV001, EV002)."""
     b = t.b
@@ -3172,7 +3267,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
+SCENARIOS = [create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, completed, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------

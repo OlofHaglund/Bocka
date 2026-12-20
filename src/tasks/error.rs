@@ -70,6 +70,8 @@ pub enum TaskError {
     Unauthenticated,
     /// The `Origin` header did not match this site (CSRF defence).
     OriginRejected,
+    /// How long completed tasks are kept is not `month` or `never` (TK016).
+    KeepInvalid,
     /// Database failure; details stay in the log.
     Internal(String),
 }
@@ -110,6 +112,7 @@ impl TaskError {
             Self::EventPhase => "event_phase",
             Self::RateLimited => "task_rate",
             Self::OriginRejected => "origin",
+            Self::KeepInvalid => "keep_invalid",
             Self::Internal(_) => "server",
         }
     }

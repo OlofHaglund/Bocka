@@ -246,6 +246,8 @@ pub fn spawn<S: PushSender + 'static>(pool: PgPool, sender: Arc<S>) -> tokio::ta
             // Expired sessions and old login attempts, also when nobody logs in.
             if last_cleanup.is_none_or(|at| at.elapsed() >= CLEANUP_INTERVAL) {
                 crate::auth::service::cleanup(&pool).await;
+                // Tasks checked more than a month ago (TK016).
+                crate::tasks::completed::remove_old_logged(&pool).await;
                 last_cleanup = Some(tokio::time::Instant::now());
             }
             if let Err(e) = run_once(&pool, sender.as_ref(), None).await {
