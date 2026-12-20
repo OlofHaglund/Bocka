@@ -70,5 +70,5 @@ deleted (with a confirmation dialog); the three default views cannot.
   Future occurrences are no longer skipped, and tasks the event had moved go
   back ([events.md](events.md) "Pausing"); other tasks are not changed. Tags that are now unused
   are cleaned up as usual.
-- This frees room under the 20 views-and-events limit.
+- This frees room under the limit of 20 views or 100 events.
 - If the deleted view is the one shown, the page goes to Today.

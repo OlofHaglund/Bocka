@@ -27,9 +27,9 @@ recurrence in [recurrence.md](recurrence.md).
 | Paused tasks | A checklist of the active recurring tasks (title, rule description), none selected by default. At most 50 (`event_pauses`). |
 
 Errors use the existing view and date codes plus `event_tags` (no tag) and
-`event_pauses`. Created with a Create button, in the instance lock, counted
-against the custom view limits (20 views and events together, 5 per minute;
-`view_limit`, `view_rate`).
+`event_pauses`. Created with a Create button, in the instance lock. At most
+**100 events** (`event_limit`; owner decision, 2026-12-20: not counted with the
+custom views), and 5 views and events together per minute (`view_rate`).
 
 ## The event view
 

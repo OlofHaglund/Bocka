@@ -15,6 +15,8 @@ For those events where you are going away it also lets you decide to pause so re
 
 When you create the event, a paused task that is due during it moves to its first date after the event.
 
+You can have up to 100 events. If you reach that, delete some old ones.
+
 ## Change or delete an event
 
 Right-click the event in the left pane and choose **Edit**. On a phone, press and hold it instead. Change the name, dates, tags or paused tasks and press **Save**. The event stays pinned if it was, and its tasks keep their phases.

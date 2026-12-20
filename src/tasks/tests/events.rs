@@ -6,12 +6,17 @@
 
 use sqlx::PgPool;
 
-use super::{NOW, UNKNOWN, add, at, bounded, complete_at, insert_tag, link, tag_handle, tag_names};
+use super::{
+    NOW, UNKNOWN, add, at, bounded, complete_at,
+    edit_event::stored,
+    insert_tag, link, tag_handle, tag_names,
+    views::{seed_events, seed_views},
+};
 use crate::tasks::{
     api::EventLink,
     custom_views::ViewForm,
     error::TaskError,
-    event_store::{create_event, recurring_tasks},
+    event_store::{create_event, delete_event, recurring_tasks},
     events::EventForm,
     list::list,
     recurrence::RecurFields,
@@ -670,10 +675,10 @@ async fn names_are_shared_with_custom_views_in_both_directions(pool: PgPool) {
     assert_eq!(dump(&pool).await, before);
 }
 
-/// EV001-A5: views and events count together: the 21st is `view_limit`, the 6th
-/// within a minute is `view_rate`, in both directions.
+/// EV001-A5: views and events share the creation rate: the 6th of either kind within a
+/// minute is `view_rate`.
 #[sqlx::test]
-async fn shared_limits_count_views_and_events(pool: PgPool) {
+async fn views_and_events_share_the_creation_rate(pool: PgPool) {
     let (_, tag) = insert_tag(&pool, "T").await;
     // Rate: 3 views and 2 events, then the 6th event and the 6th view.
     for i in 0..3 {
@@ -735,39 +740,105 @@ async fn shared_limits_count_views_and_events(pool: PgPool) {
     )
     .await;
     assert!(r.is_ok());
-    // Limit: 6 now; seed 14 old events (total 20): the 21st of either kind fails.
-    sqlx::query(
-        "INSERT INTO events (name, name_key, start_date, end_date, created_at)
-         SELECT 'old' || g, 'old' || g, DATE '2026-12-01', DATE '2026-12-02',
-                now() - interval '1 hour' FROM generate_series(1, 14) g",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let r = create_event(
-        &pool,
-        &form("21st", "2026-12-01", "2026-12-02", &tag, ""),
-        None,
-    )
-    .await;
+}
+
+/// EV001-A5: at most 100 events and 20 views, each counted alone: neither number
+/// changes the other limit, a refused creation writes nothing, and deleting an event
+/// makes room for one.
+#[sqlx::test]
+async fn views_and_events_have_limits_of_their_own(pool: PgPool) {
+    let (_, tag) = insert_tag(&pool, "T").await;
+    let new_event = |name| form(name, "2026-12-01", "2026-12-02", &tag, "");
+    let new_view = |name| ViewForm {
+        name,
+        match_mode: "all",
+        tags: "",
+        start_from: "",
+        start_to: "",
+        due_from: "2026-01-01",
+        due_to: "",
+        window_basis: "",
+        window_days: "",
+    };
+    // 20 views and no event: no more views.
+    seed_views(&pool, 20).await;
+    let before = stored(&pool).await;
+    let r = create_view(&pool, &new_view("21st"), None).await;
     assert_eq!(code(&r), "view_limit");
-    let r = create_view(
-        &pool,
-        &ViewForm {
-            name: "21stview",
-            match_mode: "all",
-            tags: "",
-            start_from: "",
-            start_to: "",
-            due_from: "2026-01-01",
-            due_to: "",
-            window_basis: "",
-            window_days: "",
-        },
-        None,
-    )
+    assert_eq!(stored(&pool).await, before);
+
+    // The 100th event works beside 20 views, the 101st does not.
+    seed_events(&pool, 99).await;
+    let last = create_event(&pool, &new_event("100th"), None)
+        .await
+        .unwrap();
+    let before = stored(&pool).await;
+    let r = create_event(&pool, &new_event("101st"), None).await;
+    assert_eq!(code(&r), "event_limit");
+    let r = create_view(&pool, &new_view("21st"), None).await;
+    assert_eq!(code(&r), "view_limit");
+    assert_eq!(stored(&pool).await, before);
+
+    // 100 events leave room for the 20th view, and only for that one.
+    sqlx::query("DELETE FROM views WHERE name = 'old1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let r = create_view(&pool, &new_view("20th"), None).await;
+    assert_eq!(code(&r), "ok");
+    let r = create_view(&pool, &new_view("21st"), None).await;
+    assert_eq!(code(&r), "view_limit");
+
+    // Deleting an event makes room for one, and only for one.
+    let r = create_event(&pool, &new_event("101st"), None).await;
+    assert_eq!(code(&r), "event_limit");
+    delete_event(&pool, &last.id).await.unwrap();
+    let (_, tag) = insert_tag(&pool, "U").await;
+    let again = form("again", "2026-12-01", "2026-12-02", &tag, "");
+    assert_eq!(code(&create_event(&pool, &again, None).await), "ok");
+    let more = EventForm {
+        name: "more",
+        ..again
+    };
+    let r = create_event(&pool, &more, None).await;
+    assert_eq!(code(&r), "event_limit");
+}
+
+/// EV001-A5: 30 concurrent creates at 99 events end with exactly 100.
+#[sqlx::test]
+async fn concurrent_creates_at_99_events_end_with_exactly_100(pool: PgPool) {
+    let (_, tag) = insert_tag(&pool, "T").await;
+    seed_events(&pool, 99).await;
+    let results = bounded(async {
+        let mut joins = Vec::new();
+        for i in 0..30 {
+            let pool = pool.clone();
+            let tag = tag.clone();
+            joins.push(tokio::spawn(async move {
+                let name = format!("new {i}");
+                create_event(
+                    &pool,
+                    &form(&name, "2026-12-01", "2026-12-02", &tag, ""),
+                    None,
+                )
+                .await
+                .map(|_| ())
+            }));
+        }
+        let mut out = Vec::new();
+        for j in joins {
+            out.push(j.await.unwrap());
+        }
+        out
+    })
     .await;
-    assert_eq!(r.unwrap_err().code(), "view_limit");
+    let count = |want: &str| results.iter().filter(|r| code(r) == want).count();
+    assert_eq!((count("ok"), count("event_limit")), (1, 29), "{results:?}");
+    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM events")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(total, 100);
 }
 
 /// EV001-A2: concurrent `create_event` with the same name (and cases) make exactly

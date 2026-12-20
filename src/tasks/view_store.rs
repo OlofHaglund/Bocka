@@ -16,8 +16,10 @@ use super::{
     tags::TagError,
 };
 
-/// Most custom views and events together the instance can have.
+/// Most custom views the instance can have.
 pub const MAX_VIEWS: i64 = 20;
+/// Most events the instance can have (EV001).
+pub const MAX_EVENTS: i64 = 100;
 /// Most views and events that can be created within [`VIEW_RATE_WINDOW_SECS`].
 pub const MAX_VIEWS_PER_WINDOW: i64 = 5;
 /// Length of the rolling creation window, in seconds.
@@ -50,7 +52,7 @@ pub async fn create_view(
     let mut tx = pool.begin().await?;
     lock_instance(&mut tx).await?;
     let tag_ids = resolve_tags(&mut tx, &new.tags).await?;
-    check_limits(&mut tx, now).await?;
+    check_limits(&mut tx, Creating::View, now).await?;
     if name_in_use(&mut tx, &new.name_key).await? {
         leptos::logging::warn!("view name taken");
         return Err(ViewError::NameTaken.into());
@@ -76,16 +78,28 @@ pub async fn create_view(
     })
 }
 
-/// Checks the limits that views and events share (EV001: one name space and one
-/// count): at most [`MAX_VIEWS`] together and [`MAX_VIEWS_PER_WINDOW`] created
-/// within [`VIEW_RATE_WINDOW_SECS`] (`view_limit`, `view_rate`). The caller holds
-/// the instance lock. `now` as in [`create_view`].
+/// What [`check_limits`] is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Creating {
+    /// A custom view.
+    View,
+    /// An event (EV001).
+    Event,
+}
+
+/// Checks the limits on creating: at most [`MAX_VIEWS`] views (`view_limit`) or
+/// [`MAX_EVENTS`] events (`event_limit`), each counted on its own, and
+/// [`MAX_VIEWS_PER_WINDOW`] of both together created within
+/// [`VIEW_RATE_WINDOW_SECS`] (`view_rate`). The caller holds the instance lock.
+/// `now` as in [`create_view`].
 pub(super) async fn check_limits(
     conn: &mut PgConnection,
+    creating: Creating,
     now: Option<i64>,
 ) -> Result<(), TaskError> {
-    let (total, recent): (i64, i64) = sqlx::query_as(
-        "SELECT count(*), count(*) FILTER (WHERE created_at >
+    let (views, events, recent): (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM views), (SELECT count(*) FROM events),
+                count(*) FILTER (WHERE created_at >
                     COALESCE(to_timestamp($2::bigint::float8), clock_timestamp())
                     - make_interval(secs => $1::float8))
            FROM (SELECT created_at FROM views UNION ALL SELECT created_at FROM events) v",
@@ -94,9 +108,13 @@ pub(super) async fn check_limits(
     .bind(now)
     .fetch_one(&mut *conn)
     .await?;
-    if total >= MAX_VIEWS {
-        leptos::logging::warn!("view limit reached");
-        return Err(ViewError::Limit.into());
+    let (total, most, error) = match creating {
+        Creating::View => (views, MAX_VIEWS, ViewError::Limit),
+        Creating::Event => (events, MAX_EVENTS, ViewError::EventLimit),
+    };
+    if total >= most {
+        leptos::logging::warn!("{} reached", error.code());
+        return Err(error.into());
     }
     if recent >= MAX_VIEWS_PER_WINDOW {
         leptos::logging::warn!("view rate limit hit");

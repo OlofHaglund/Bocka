@@ -81,7 +81,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A2 | View-name rules (trim, 1–50, no Cc/Cf), unique with custom views ignoring case; names only as text nodes; strict date parser, range and `start <= end` with DB `CHECK`s. | Tests with hostile names and dates. |
 | A3 | Origin guard and `session::authenticate` first; nothing written without both. | Origin rejections and unauthenticated calls are logged. |
 | A4 | The pause list is opt-in (nothing selected by default) and shown in the event view with the number of paused tasks; the period is bounded by the date range. Paused tasks are still in All. | The event view shows how many tasks it pauses. |
-| A5 | Events count against the 20 views and 5 per minute limits in the instance lock; at most 10 tags and 50 pauses per event. | `view_limit`/`view_rate` logged. |
+| A5 | At most 100 events, and 5 views and events together per minute, in the instance lock; at most 10 tags and 50 pauses per event. | `event_limit`/`view_rate` logged. |
 | A7 | Handles parsed as UUIDs and looked up; membership checked in the same statement (the task has one of the event's tags, sub tags included) or `event_not_member`; the phase from a closed enum (`event_phase` otherwise); at most one row per task and event (primary key), cascades on delete; Origin guard and session first; `create_task` ignores `event`/`phase` unless the new task is part of that event; restore checks `backup_refs`. | Tests for each path; no 500; `*_gone` logged without the handle. |
 | A6 | Fixed SQL with bound parameters, `LIMIT 500`, index on `task_tags(tag_id)` and `event_tags(event_id)`. | Slow-query log over 200 ms. |
 
@@ -92,7 +92,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - A paused weekly task due inside the period is moved to the first occurrence after the end at creation; checking a paused task before the event skips occurrences inside the period; an `after_done` task whose next date falls inside the period gets the day after the end; tasks not selected are unchanged.
 - Name taken by a custom view (other case), empty or 51-character name, end before start, dates out of range, no tag, 11 tags, 51 pauses, an unknown, malformed or non-recurring task handle, an unknown tag handle: an error and nothing written.
 - Foreign, `null` or missing `Origin`, or no session: nothing written.
-- The 21st view-or-event is `view_limit`; the 6th within a minute is `view_rate`.
+- The 101st event is `event_limit`, whatever the number of views, and the 21st view is `view_limit`, whatever the number of events; the 6th view or event within a minute is `view_rate`.
 - `/?view=event:<unknown>` and `event:zzz` show Today, identical to each other.
 
 Phase checks (A7):

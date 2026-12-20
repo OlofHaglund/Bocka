@@ -59,7 +59,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 
 | Abuse case | Preventive | Detective |
 |---|---|---|
-| A1 | At most 50 lines per template; the task and tag limits apply to every created task; event, tasks and tags in one transaction under the instance lock (all or nothing); the event limits (`view_limit`, `view_rate`) apply. | Tests at the limits; nothing written on failure. |
+| A1 | At most 50 lines per template; the task and tag limits apply to every created task; event, tasks and tags in one transaction under the instance lock (all or nothing); the event limits (`event_limit`, `view_rate`) apply. | Tests at the limits; nothing written on failure. |
 | A2 | `guard()` and session on every function before any read or write. | Tests: cross-origin and no-session calls write nothing. |
 | A3 | The event, view, tag, task and offset rule functions at save, at use and in the restore checker; database `CHECK`s; text nodes only. | Tests for each hostile value at save, use and restore. |
 | A4 | UUID handles looked up by `public_id`; malformed and unknown give the same code; tags and pauses sent with the dialog are checked as in EV001 (`tag_gone`, `task_gone`). | Tests with malformed, unknown and cross-type handles. |
@@ -69,7 +69,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 ### Validation checks (tests)
 - Save: valid template round-trips through `list_templates`; each rule gives its code and writes nothing (name empty, 51 characters, Cc/Cf, duplicate name in another case, length 0 and 367, no tag and 11 tags, unknown tag, 51 pauses, non-recurring task, 51 task lines, a line with a bad text, days −1 and 366).
 - Use: `create_event` with the template and start S creates the event and one task per line, due S − N (none when N is none), with the line's tags plus the event's tags, no start date, rule or reminder; the tasks are in the event view; a line whose tags and the event's tags are more than 10 gives `tag_count`; a due date before 2000-01-01 gives `date_range`.
-- All or nothing: with `task_limit`, `task_total`, `tag_limit`, `view_limit` or `view_rate` reached, nothing is written (no event, no task, no tag).
+- All or nothing: with `task_limit`, `task_total`, `tag_limit`, `event_limit` or `view_rate` reached, nothing is written (no event, no task, no tag).
 - The tags and pauses sent with the form are used, not the template's; the dialog prefill lists only active recurring tasks.
 - Save as template: name, length, tags, pauses and one line per active task of the event (tags without the event's tags, days = start − due, none for no due date or due on or after the start); more than 50 tasks is `template_tasks`; a taken name is `template_name_taken`.
 - Deleting a task removes it from the template's pauses; deleting a tag used by a template is prevented from the orphan cleanup.

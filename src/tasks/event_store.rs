@@ -17,7 +17,7 @@ use super::{
     tag_store::delete_if_unused,
     template_store,
     validation::parse_handle,
-    view_store::{check_limits, name_in_use, resolve_tags, view_gone},
+    view_store::{Creating, check_limits, name_in_use, resolve_tags, view_gone},
 };
 
 /// The name of the unique index on `events.name_key` (a name race that the
@@ -41,7 +41,7 @@ pub async fn create_event(
 /// `template` is read when one is given (EV002; empty is none, malformed or unknown
 /// is `template_gone`), the tag handles are resolved
 /// (`tag_gone`), the task handles must be active recurring tasks (`task_gone`),
-/// the shared limits are checked ([`check_limits`]), the name must be free among
+/// the limits are checked ([`check_limits`]), the name must be free among
 /// views and events (`view_name_taken`), then the event, its tags and its pauses
 /// are inserted, and every selected task whose due date is inside the period
 /// moves to its first occurrence after the end ([`event_pause::settle`]). Last, one
@@ -71,7 +71,7 @@ pub async fn create_event_from(
     };
     let tag_ids = resolve_tags(&mut tx, &new.tags).await?;
     let task_ids = resolve_recurring(&mut tx, &new.pauses).await?;
-    check_limits(&mut tx, now).await?;
+    check_limits(&mut tx, Creating::Event, now).await?;
     if name_in_use(&mut tx, &new.name_key).await? {
         leptos::logging::warn!("event name taken");
         return Err(ViewError::NameTaken.into());

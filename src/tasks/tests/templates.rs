@@ -14,7 +14,9 @@
 
 use sqlx::PgPool;
 
-use super::{NOW, UNKNOWN, at, bounded, complete_at, link, names_on, snapshot, tag_names};
+use super::{
+    NOW, UNKNOWN, at, bounded, complete_at, link, names_on, snapshot, tag_names, views::seed_events,
+};
 use crate::tasks::{
     api::TaskView,
     custom_views::ViewForm,
@@ -1686,7 +1688,7 @@ async fn line_rules_are_checked_at_use(pool: PgPool) {
 }
 
 /// EV002-A1 Validation "All or nothing": with `task_limit`, `task_total`,
-/// `tag_limit`, `tag_rate`, `view_limit` or `view_rate` reached, nothing is
+/// `tag_limit`, `tag_rate`, `event_limit` or `view_rate` reached, nothing is
 /// written: no event, no task, no tag.
 #[sqlx::test]
 async fn using_an_event_template_is_all_or_nothing(pool: PgPool) {
@@ -1780,7 +1782,7 @@ async fn using_an_event_template_is_all_or_nothing(pool: PgPool) {
     let r = attempt(later).await;
     assert_eq!(code(&r), "view_rate");
     assert_eq!(world(&pool).await, before);
-    // view_limit: 20 views and events.
+    // event_limit: 100 events; the 20 views beside them do not count.
     sqlx::query(
         "INSERT INTO views (name, name_key, match_mode, due_from, created_at)
          SELECT 'w' || g, 'w' || g, 'all', DATE '2026-01-01', '2020-01-01'
@@ -1789,12 +1791,13 @@ async fn using_an_event_template_is_all_or_nothing(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    seed_events(&pool, 100).await;
     let before = world(&pool).await;
     let r = attempt(later + 3600).await;
-    assert_eq!(code(&r), "view_limit");
+    assert_eq!(code(&r), "event_limit");
     assert_eq!(world(&pool).await, before);
-    // With room again, it works and creates everything at once.
-    sqlx::query("DELETE FROM views")
+    // With room again (and still 20 views), it works and creates everything at once.
+    sqlx::query("DELETE FROM events")
         .execute(&pool)
         .await
         .unwrap();

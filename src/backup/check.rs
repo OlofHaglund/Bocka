@@ -27,7 +27,7 @@ use crate::tasks::{
         CalDate, RemindAt, parse_date, parse_handle, validate_dates, validate_description,
         validate_remind, validate_title,
     },
-    view_store::MAX_VIEWS,
+    view_store::{MAX_EVENTS, MAX_VIEWS},
 };
 
 /// How far in the future `created_at`, `completed_at` and `last_completed_at` may
@@ -272,8 +272,13 @@ fn check_sizes(backup: &v1::Backup) -> Result<(), BackupError> {
     if backup.tags.len() as i64 > MAX_TAGS {
         return Err(BackupError::file(TaskError::from(TagError::Limit).code()));
     }
-    if (backup.views.len() + backup.events.len()) as i64 > MAX_VIEWS {
+    if backup.views.len() as i64 > MAX_VIEWS {
         return Err(BackupError::file(TaskError::from(ViewError::Limit).code()));
+    }
+    if backup.events.len() as i64 > MAX_EVENTS {
+        return Err(BackupError::file(
+            TaskError::from(ViewError::EventLimit).code(),
+        ));
     }
     if backup.task_templates.len() as i64 > MAX_TASK_TEMPLATES
         || backup.event_templates.len() as i64 > MAX_EVENT_TEMPLATES

@@ -654,6 +654,45 @@ fn bare(n: u32) -> Value {
     t
 }
 
+/// A file with one tag and the given numbers of views and events.
+fn views_and_events(views: u32, events: u32) -> Value {
+    let views = (1..=views).map(|i| wview(i, &format!("v{i}"))).collect();
+    let events = (1..=events)
+        .map(|i| {
+            json!({
+                "id": id(400 + i), "name": format!("e{i}"), "start_date": "2026-12-01",
+                "end_date": "2026-12-02", "tags": [id(1)], "pauses": [],
+                "created_at": "2026-02-01T09:00:00Z"
+            })
+        })
+        .collect();
+    file(vec![tag(1, "T")], vec![], views, events)
+}
+
+/// APP002, EV001-A5: 20 views and 100 events fit in one file, and the export of them
+/// restores to the same again.
+#[sqlx::test]
+async fn full_views_and_events_round_trip(pool: PgPool) {
+    let (router, token, _) = loaded(&pool).await;
+    let sent = views_and_events(20, 100);
+    let reply = restore(&router, Restore::new(&token, bytes(&sent))).await;
+    let counts = "/settings?notice=restored&tasks=0&tags=1&views=20&events=100";
+    assert_eq!(reply.location(), counts);
+    let first = exported(&router, &token).await;
+    for list in ["views", "events"] {
+        let names = |v: &Value| -> Vec<String> {
+            let items = v[list].as_array().unwrap().iter();
+            items
+                .map(|i| format!("{} {}", i["id"], i["name"]))
+                .collect()
+        };
+        assert_eq!(names(&first), names(&sent), "{list}");
+    }
+    let reply = restore(&router, Restore::new(&token, bytes(&first))).await;
+    assert_eq!(reply.location(), counts);
+    assert_eq!(exported(&router, &token).await, first);
+}
+
 /// APP002-A3: counts above the limits stop the file.
 #[sqlx::test]
 async fn limits_are_enforced(pool: PgPool) {
@@ -697,41 +736,22 @@ async fn limits_are_enforced(pool: PgPool) {
         "101 tags",
     )
     .await;
-    let views: Vec<Value> = (1..=21)
-        .map(|i| {
-            let mut v = view(i, &format!("v{i}"));
-            v["window_basis"] = "due".into();
-            v["window_days"] = 3.into();
-            v
-        })
-        .collect();
-    refused(
-        &router,
-        &token,
-        &before,
-        bytes(&file(vec![], vec![], views, vec![])),
-        TaskError::from(ViewError::Limit).code(),
-        "21 views",
-    )
-    .await;
-    let views: Vec<Value> = (1..=20)
-        .map(|i| {
-            let mut v = view(i, &format!("v{i}"));
-            v["window_basis"] = "due".into();
-            v["window_days"] = 3.into();
-            v
-        })
-        .collect();
-    let event = json!({"id": id(401), "name": "ev", "start_date": "2026-12-01", "end_date": "2026-12-02", "tags": [id(1)], "pauses": []});
-    refused(
-        &router,
-        &token,
-        &before,
-        bytes(&file(vec![tag(1, "T")], vec![], views, vec![event])),
-        TaskError::from(ViewError::Limit).code(),
-        "20 views + 1 event",
-    )
-    .await;
+    for (views, events, want) in [
+        (21, 0, ViewError::Limit),
+        (21, 100, ViewError::Limit),
+        (0, 101, ViewError::EventLimit),
+        (20, 101, ViewError::EventLimit),
+    ] {
+        refused(
+            &router,
+            &token,
+            &before,
+            bytes(&views_and_events(views, events)),
+            TaskError::from(want).code(),
+            &format!("{views} views, {events} events"),
+        )
+        .await;
+    }
     // 500 active plus completed ones up to 2000 is fine.
     let mut tasks = many(500, false);
     tasks.extend((500..2000).map(|i| {

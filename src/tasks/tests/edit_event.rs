@@ -12,7 +12,7 @@ use sqlx::PgPool;
 use super::{
     NOW, UNKNOWN, add, bounded, completed_of, handle_of, insert_tag, link, names_on, tag_handle,
     tag_names,
-    views::{code, seed_views},
+    views::{code, seed_events},
 };
 use crate::tasks::{
     api::EventDetail,
@@ -548,8 +548,8 @@ async fn every_rule_of_creating_holds_for_an_edit(pool: PgPool) {
     }
 }
 
-/// EV003: the limits on creating do not apply: an event can be edited when there are 20
-/// views and events, many times within a minute, and after the creation rate was used
+/// EV003: the limits on creating do not apply: an event can be edited when there are 100
+/// events, many times within a minute, and after the creation rate was used
 /// up. Editing does not use up the creation rate either.
 #[sqlx::test]
 async fn editing_is_not_limited_like_creating(pool: PgPool) {
@@ -574,15 +574,15 @@ async fn editing_is_not_limited_like_creating(pool: PgPool) {
     update_event(&pool, &old, &dated(&tag, "rate used up"), None)
         .await
         .unwrap();
-    seed_views(&pool, 14).await;
+    seed_events(&pool, 94).await;
     let later = Some(
         sqlx::query_scalar("SELECT extract(epoch FROM now())::bigint + 1000")
             .fetch_one(&pool)
             .await
             .unwrap(),
     );
-    let r = create_event(&pool, &dated(&tag, "21st"), later).await;
-    assert_eq!(code(&r), "view_limit");
+    let r = create_event(&pool, &dated(&tag, "101st"), later).await;
+    assert_eq!(code(&r), "event_limit");
     update_event(&pool, &old, &dated(&tag, "at the limit"), None)
         .await
         .unwrap();

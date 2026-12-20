@@ -112,6 +112,20 @@ pub(super) async fn seed_views(pool: &PgPool, n: i64) {
     .unwrap();
 }
 
+/// Inserts `n` events directly, created an hour ago, named `event{i}`.
+pub(super) async fn seed_events(pool: &PgPool, n: i64) {
+    sqlx::query(
+        "INSERT INTO events (name, name_key, start_date, end_date, created_at)
+         SELECT 'event' || g, 'event' || g, DATE '2026-12-01', DATE '2026-12-02',
+                now() - interval '1 hour'
+           FROM generate_series(1, $1::bigint) AS g",
+    )
+    .bind(n)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 const D_2: &str = "2026-11-06";
 const D_1: &str = "2026-11-07";
 const D: &str = "2026-11-08";

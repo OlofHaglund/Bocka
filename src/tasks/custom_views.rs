@@ -37,7 +37,9 @@ pub enum ViewError {
     Tags,
     /// The instance already has the maximum number of views.
     Limit,
-    /// Too many views created in the last minute.
+    /// The instance already has the maximum number of events (EV001).
+    EventLimit,
+    /// Too many views or events created in the last minute.
     Rate,
     /// An event has no tag (EV001).
     EventTags,
@@ -58,6 +60,7 @@ impl ViewError {
             Self::Window => "view_window",
             Self::Tags => "view_tags",
             Self::Limit => "view_limit",
+            Self::EventLimit => "event_limit",
             Self::Rate => "view_rate",
             Self::EventTags => "event_tags",
             Self::EventPauses => "event_pauses",
