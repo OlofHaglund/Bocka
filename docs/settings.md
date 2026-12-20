@@ -26,3 +26,7 @@ A device stays logged in until it has not been used for 90 days, and at most for
 - **Log out on all other devices** is for a lost or sold device. Every device except the one you are using has to log in again, and they stop getting notifications.
 
 If someone else may know your password, change it instead under **Change password**. That also logs out all other devices.
+
+## Which version you have
+
+The version of Bocka that is running is at the bottom of the settings, under **About**. Compare it with the [newest release](https://github.com/OlofHaglund/Bocka/releases) to see if there is an update, and mention it when you report a problem.

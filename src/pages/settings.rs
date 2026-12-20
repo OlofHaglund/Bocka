@@ -1,8 +1,8 @@
-//! The settings page `/settings` (APP001 to APP007, `design/settings.md`): the left
-//! pane and, in the right pane, six sections in this order: Backup (a download
+//! The settings page `/settings` (APP001 to APP007 and APP009, `design/settings.md`): the left
+//! pane and, in the right pane, seven sections in this order: Backup (a download
 //! link), Restore (an upload form), Change password (the AU007 form), Notifications
-//! on this device (the switch, [`super::notifications`]), Appearance (the theme)
-//! and Log out.
+//! on this device (the switch, [`super::notifications`]), Appearance (the theme),
+//! Log out and About (the version).
 //!
 //! Banners at the top come from `?notice=` and `?error=` codes only; no request
 //! text is echoed and password fields are never refilled. The restore form is a plain
@@ -230,7 +230,18 @@ fn LogoutSection() -> impl IntoView {
     }
 }
 
-/// `/settings`: the left pane next to the six sections. On mobile the pane is
+/// About (APP009): the running version, taken from `Cargo.toml` at build time.
+#[component]
+fn AboutSection() -> impl IntoView {
+    view! {
+        <section aria-labelledby="about-heading">
+            <h2 id="about-heading">"About"</h2>
+            <p>{concat!("Bocka version ", env!("CARGO_PKG_VERSION"))}</p>
+        </section>
+    }
+}
+
+/// `/settings`: the left pane next to the seven sections. On mobile the pane is
 /// behind the hamburger, as on the home page (`design/Home-Screen.md` "Mobile").
 #[component]
 pub fn SettingsPage() -> impl IntoView {
@@ -275,6 +286,7 @@ pub fn SettingsPage() -> impl IntoView {
                 <NotificationsSection/>
                 <ThemeSection/>
                 <LogoutSection/>
+                <AboutSection/>
             </div>
         </div>
         <ViewDialog state=view_dialog today=today/>

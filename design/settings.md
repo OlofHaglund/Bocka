@@ -1,12 +1,12 @@
 # Settings
 
-The settings page (APP001–APP004). It replaces the inactive settings icon.
+The settings page (APP001–APP007, APP009). It replaces the inactive settings icon.
 
 ## Page
 
 - The gear icon at the bottom of the left pane becomes a link to
   `/settings` (accessible name "Settings"), marked `aria-current="page"` there.
-- `/settings` shows the left pane and, in the right pane, four sections in
+- `/settings` shows the left pane and, in the right pane, these sections in
   this order. It needs a session like `/` (`page_redirect`: logged out →
   `/login`, not set up → `/setup`); it is `private, no-store`.
 - `/password` (AU007) redirects to `/settings`. The change-password form
@@ -22,6 +22,7 @@ The settings page (APP001–APP004). It replaces the inactive settings icon.
 | Notifications (APP005, APP006) | "Notifications on this device" with a switch (On/Off) and a status line. |
 | Appearance (APP007) | "Theme" with three choices: System (default), Light, Dark. |
 | Log out (APP004) | Text "Log out on this device." and a "Log out" button (the existing `logout` server function); under it "Log out on all other devices". |
+| About (APP009) | "Bocka version 0.3.0" (the running version). |
 
 Banners at the top of the right pane, as on `/`: `?notice=` (password
 changed, backup restored with counts) and `?error=` codes.
@@ -111,6 +112,17 @@ their subscriptions. The in-app popup is not affected.
   (4.5:1 for text) like the light one (login-screen.md "Visual style").
 - Choosing a value sets the cookie and switches `data-theme` at once, without
   a reload. No server function: it is a browser preference.
+
+## About (APP009)
+
+- The last section, text only: "Bocka version " and the version in `Cargo.toml`,
+  put in at build time, the same number as `app_version` in a backup.
+- An image built from `main` between two releases shows the number of the last
+  release (chosen by the team; the number changes in the release commit).
+- Only here, behind the login: not in headers, on the login or setup page or in
+  `/healthz`. Accepted: the program files under `/pkg/` are public and contain the
+  number. They differ between versions anyway and the source is open, so hiding the
+  number there would not hide the version.
 
 ## Details
 

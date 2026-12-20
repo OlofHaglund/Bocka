@@ -1,6 +1,7 @@
-//! Tests for the theme (APP007) and the settings page (APP005 to APP007): the
-//! `theme` cookie to `data-theme` mapping on every page, the six sections of
-//! `/settings`, and the stylesheet's colour tokens.
+//! Tests for the theme (APP007), the settings page (APP005 to APP007) and the version
+//! (APP009): the `theme` cookie to `data-theme` mapping on every page, the seven
+//! sections of `/settings`, where the version is shown and where not, and the
+//! stylesheet's colour tokens.
 
 use axum::http::StatusCode;
 use sqlx::PgPool;
@@ -139,10 +140,10 @@ fn settings_part(html: &str) -> &str {
     html.split("<h1>Settings</h1>").nth(1).unwrap()
 }
 
-/// APP005 to APP007: `/settings` has six sections in order, the notifications switch
+/// APP005 to APP007, APP009: `/settings` has seven sections in order, the notifications switch
 /// and the three theme radios with the current choice selected.
 #[sqlx::test]
-async fn settings_has_six_sections_the_switch_and_the_theme_radios(pool: PgPool) {
+async fn settings_has_seven_sections_the_switch_and_the_theme_radios(pool: PgPool) {
     let token = login(&pool).await;
     let router = super::app(&pool);
     for (cookie, checked) in [
@@ -162,7 +163,7 @@ async fn settings_has_six_sections_the_switch_and_the_theme_radios(pool: PgPool)
         let headings: Vec<&str> = part
             .split("<h2")
             .skip(1)
-            .take(6)
+            .take(7)
             .map(|h| h.split_once('>').unwrap().1.split("</h2>").next().unwrap())
             .collect();
         assert_eq!(
@@ -173,10 +174,11 @@ async fn settings_has_six_sections_the_switch_and_the_theme_radios(pool: PgPool)
                 "Change password",
                 "Notifications on this device",
                 "Appearance",
-                "Log out"
+                "Log out",
+                "About"
             ]
         );
-        assert_eq!(part.matches("<section").count(), 6);
+        assert_eq!(part.matches("<section").count(), 7);
         // The notifications switch.
         let switch = tags(part)
             .into_iter()
@@ -210,6 +212,89 @@ async fn settings_has_six_sections_the_switch_and_the_theme_radios(pool: PgPool)
     // Without a session the page is not shown.
     let r = send(&router, Call::get("/settings")).await;
     assert!(r.status.is_redirection(), "{}", r.status);
+}
+
+/// The version of the package, as a release sets it.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// True when `text` names the running version: the words "Bocka version" or the
+/// version as a number of its own. `10.3.0` or `0.3.0.1` do not count as `0.3.0`, and
+/// a hash or nonce has no dots, so there are no chance hits.
+fn names_version(text: &str) -> bool {
+    text.contains("Bocka version")
+        || text.match_indices(VERSION).any(|(at, _)| {
+            let before = text[..at].trim_end_matches('.');
+            let after = text[at + VERSION.len()..].trim_start_matches('.');
+            !before.ends_with(|c: char| c.is_ascii_digit())
+                && !after.starts_with(|c: char| c.is_ascii_digit())
+        })
+}
+
+/// APP009-A2: the last section of `/settings`, "About", shows the version of the
+/// package, and nothing else on the page does.
+#[sqlx::test]
+async fn the_about_section_shows_the_version_of_the_package(pool: PgPool) {
+    let token = login(&pool).await;
+    let r = send(&super::app(&pool), Call::get("/settings").session(&token)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    let html = markup(&r.body);
+    let (before, about) = html.rsplit_once("<section").unwrap();
+    assert!(about.contains(">About</h2>"), "{about}");
+    assert!(
+        about.contains(&format!(">Bocka version {VERSION}</p>")),
+        "{about}"
+    );
+    assert!(!names_version(before));
+}
+
+/// APP009-A1: without a login nothing tells the version: not the login and setup
+/// pages, `/healthz`, an unknown address or the redirect from `/settings`. No response
+/// header has it either, also not for the owner.
+#[sqlx::test]
+async fn the_version_is_only_shown_behind_the_login(pool: PgPool) {
+    // The check itself works.
+    for hit in [
+        VERSION.to_owned(),
+        format!("bocka/{VERSION}."),
+        "Bocka version".into(),
+    ] {
+        assert!(names_version(&hit), "{hit}");
+    }
+    for miss in [format!("1{VERSION}"), format!("{VERSION}.1"), String::new()] {
+        assert!(!names_version(&miss), "{miss}");
+    }
+
+    let router = super::app(&pool);
+    let mut replies = Vec::new();
+    for (path, status) in [("/setup", 200), ("/healthz", 200)] {
+        replies.push((path, status, send(&router, Call::get(path)).await));
+    }
+    let token = login(&pool).await;
+    for (path, status) in [
+        ("/login", 200),
+        ("/login?error=x", 200),
+        ("/healthz", 200),
+        ("/settings", 307),
+        ("/no-such-page", 404),
+        ("/pkg/no-such-file", 404),
+    ] {
+        replies.push((path, status, send(&router, Call::get(path)).await));
+    }
+    for (path, status, r) in &replies {
+        assert_eq!(r.status.as_u16(), *status, "{path}");
+        assert!(!names_version(&r.body), "{path}: {}", r.body);
+    }
+    for path in ["/", "/settings", "/settings/backup.json"] {
+        let r = send(&router, Call::get(path).session(&token)).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}");
+        replies.push((path, 200, r));
+    }
+    for (path, _, r) in &replies {
+        for (name, value) in &r.headers {
+            let line = format!("{name}: {}", String::from_utf8_lossy(value.as_bytes()));
+            assert!(!names_version(&line), "{path}: {line}");
+        }
+    }
 }
 
 /// The stylesheet.
