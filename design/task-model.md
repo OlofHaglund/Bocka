@@ -14,9 +14,13 @@ Applied in this order (`tasks::validation`):
 1. Trim leading and trailing Unicode whitespace (`char::is_whitespace`). Inner whitespace is kept as typed.
 2. Empty after trimming: error `title_empty`.
 3. More than **200 characters** (Unicode scalar values, `chars().count()`, not bytes or graphemes): error `title_long`.
-4. Contains any control character (Unicode category Cc: includes NUL, newline, tab, DEL) or any format character (category Cf: includes zero-width and bidi override characters such as U+200B, U+202E, U+2066): error `title_chars`. The title is a single line.
+4. Contains any control character (Unicode category Cc: includes NUL, newline, tab, DEL) or any format character (category Cf: includes zero-width and bidi override characters such as U+200B, U+202E, U+2066): error `title_chars`. The title is a single line. One exception, see "Joining characters" below.
 
 A title typed with `#word` tokens is split into title and tags before these rules apply to the rest (order of checks in [tags.md](tags.md)). The 200-character limit applies to the text as typed.
+
+### Joining characters
+
+The zero-width joiner (U+200D) and non-joiner (U+200C) hold together emoji such as 👩‍💻 and belong to the spelling of Persian and other languages. They are allowed between two visible characters that are both outside ASCII (`has_hidden_chars`). Anywhere else they are refused like the other format characters, so a word in plain Latin letters can't hide one and look the same as another. The rule is the same for titles, descriptions and the names of views, events and templates. Tags can't hold them, because a tag has only letters, digits, `_` and `-`: a `#word` with one stays plain text in the title. The flags of England, Scotland and Wales are still refused: they are spelled with invisible tag characters, which can hide text.
 
 ## Description
 
@@ -25,13 +29,13 @@ Optional text for details (TK005). Plain text, may have several lines. Applied i
 1. Normalise line breaks: `\r\n` and `\r` become `\n`.
 2. Trim leading and trailing Unicode whitespace. Empty after trimming: no description (stored as `NULL`); this is not an error.
 3. More than **2000 characters** (Unicode scalar values, after step 1): error `description_long`.
-4. Contains a control character (Cc) other than newline (`\n`) and tab, or any format character (Cf): error `description_chars` (NUL is a Cc character, which Postgres cannot store).
+4. Contains a control character (Cc) other than newline (`\n`) and tab, or any format character (Cf) except joining characters (above): error `description_chars` (NUL is a Cc character, which Postgres cannot store).
 
 It is stored as typed (the Markdown source) and edited as plain text in a `<textarea>` (set as the element's content or property, never as an attribute). When it is **not being edited** it is shown rendered as Markdown (TK005, below). It is **not** part of the task list payload (rows do not show it); only the detail view loads it. It is never logged (length only).
 
 ### Markdown (TK005)
 
-The owner writes the description in Markdown and sees it rendered when it is not being edited (owner decision). Everything else in this section was chosen by the team (AS-66 in [known-gaps.md](../known-gaps.md)).
+The owner writes the description in Markdown and sees it rendered when it is not being edited (owner decision). Everything else in this section was chosen by the team.
 
 - **Parser:** `pulldown-cmark` (CommonMark, pure Rust, compiled for both targets), in a module `src/pages/markdown.rs` (or `src/tasks/markdown.rs` if the server needs it). Extensions on: strikethrough, task-list markers (shown as disabled checkboxes, not clickable), tables. Off: footnotes, math, heading attributes, smart punctuation, metadata blocks.
 - **Testable in two steps:** a pure function (no Leptos, both targets) turns the source into a small typed tree (`enum MdNode { Element { tag: MdTag, children }, Text(String), Link { href, children }, ... }` with `MdTag` a closed enum of the allowed elements), and a component turns that tree into Leptos elements. The rules below are applied in the first step, so they are unit-tested without a browser.
@@ -66,14 +70,14 @@ All fields can be edited on active and on completed tasks: title (with tags), de
 - **Order inside:** `guard()` (Origin), session via `session::authenticate` (none: write nothing and return the unauthenticated result), validation, then one statement `UPDATE tasks SET ... , updated_at = clock_timestamp() WHERE public_id = $1` (tags: the link statements inside the `instance`-locked transaction, with the task looked up the same way). No row: `task_gone`, the same for malformed and unknown handles.
 - **Dates are saved together** in `update_task_dates(task, due_date, start_date)`: both texts are sent and validated by the rules above (so a start date after the due date is `date_order` whatever the stored values are), and both are written. Empty text clears a date.
 - **Validation** is the same as at creation (title, tags, dates, description), including the check constraints in the database as the second layer. Invalid input writes nothing.
-- **Concurrent edits:** the last write wins, per field group. There is no version check (GAP-55). Each function is one atomic statement or one transaction, so a reader never sees half of a change.
+- **Concurrent edits:** the last write wins, per field group. There is no version check and no warning: one owner rarely edits the same task on two devices at the same time (owner decision, 2026-12-20). Each function is one atomic statement or one transaction, so a reader never sees half of a change.
 - **Result:** these functions return the saved values (so the form shows the trimmed or normalised value) or an error code. They do not redirect; the page stays where it is (conventions, "Auto-save").
-- **Not limited by a rate limit** (GAP-56): each call changes one row and adds no rows. Tag creation has its own limit ([tags.md](tags.md)).
+- **Not limited by a rate limit** ([conventions.md](conventions.md) "State changes that can be repeated"): each call changes one row and adds no rows. Tag creation has its own limit ([tags.md](tags.md)).
 - Editing does not count against any task limit (it creates no task).
 
 ## Delaying (TK011)
 
-The context menu of an active task ([deleting.md](deleting.md)) has **"Delay to tomorrow"** and **"Delay to…"**. The second opens a dialog with the month calendar; choosing a day delays the task at once. The rest was chosen by the team (AS-73 in [known-gaps.md](../known-gaps.md)).
+The context menu of an active task ([deleting.md](deleting.md)) has **"Delay to tomorrow"** and **"Delay to…"**. The second opens a dialog with the month calendar; choosing a day delays the task at once. The rest was chosen by the team.
 
 - Server function `delay_task(task, to)` (dialog function; Origin guard, session, instance lock). `to` is a date, or the word `tomorrow`, which the server counts in the owner's zone. It returns the new due date.
 - The new day must be after today **and** after the current due date, otherwise `delay_date`. "Delay to tomorrow" is left out of the menu for a task due tomorrow or later, and the calendar disables the days that are not allowed.

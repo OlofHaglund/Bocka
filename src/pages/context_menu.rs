@@ -2,7 +2,8 @@
 //! `design/deleting.md`, "Context menu").
 //!
 //! One menu per page, drawn at the pointer (or at the element, for the keyboard)
-//! with the item "Delete" (and "Save as template" on an event, EV002; "Make
+//! with the item "Delete" ("Pin" or "Unpin" on a custom view, event or
+//! tag, VL004; "Edit" on a custom view, VL005, and an event, EV003; "Rename" and "Delete" on a tag, TA004; "Save as template" on an event, EV002; "Make
 //! subtask of…" on a task and "Make independent" on a subtask, TK010; "Delay to
 //! tomorrow" and "Delay to…" on an active task, TK011). It opens on `contextmenu` (right-click, and long-press
 //! on touch through a small browser helper) and on the `ContextMenu` key or
@@ -62,6 +63,8 @@ pub enum MenuTarget {
         id: String,
         /// The view's name.
         name: String,
+        /// It is pinned (VL004).
+        pinned: bool,
     },
     /// An event in the pane.
     Event {
@@ -69,7 +72,29 @@ pub enum MenuTarget {
         id: String,
         /// The event's name.
         name: String,
+        /// It is pinned (VL004).
+        pinned: bool,
     },
+    /// A tag in the pane, or a sub tag above the list of a tag view (VL004).
+    Tag {
+        /// The tag's handle.
+        id: String,
+        /// It is pinned.
+        pinned: bool,
+    },
+}
+
+impl MenuTarget {
+    /// The view value (`custom:<id>`, `event:<id>`, `tag:<id>`) and whether it is
+    /// pinned; `None` for a task, which cannot be pinned.
+    pub fn pin_state(&self) -> Option<(String, bool)> {
+        match self {
+            Self::Task { .. } => None,
+            Self::View { id, pinned, .. } => Some((format!("custom:{id}"), *pinned)),
+            Self::Event { id, pinned, .. } => Some((format!("event:{id}"), *pinned)),
+            Self::Tag { id, pinned } => Some((format!("tag:{id}"), *pinned)),
+        }
+    }
 }
 
 /// A request to open the menu: where (window pixels) and on what.
@@ -195,11 +220,21 @@ pub fn MenuPopup(
 /// `on_make_independent` a subtask also gets "Make independent" (TK010, the
 /// keyboard path of dragging); both close the menu and call their callback with
 /// the task's handle. With `on_tomorrow` and `on_delay`, an active task first gets
-/// "Delay to tomorrow" (when it is due before that) and "Delay to…" (TK011).
+/// "Delay to tomorrow" (when it is due before that) and "Delay to…" (TK011). With
+/// `on_pin`, a custom view, event or tag first gets "Pin" or "Unpin" (VL004), and with
+/// `on_edit_view` a custom view then "Edit" (VL005, called with its handle), as an event
+/// does with `on_edit_event` (EV003). A tag
+/// gets "Rename" with `on_rename_tag` and "Delete" with `on_delete_tag` (TA004, called
+/// with its handle), never `on_delete`.
 #[component]
 pub fn ContextMenu(
     state: MenuState,
     on_delete: Callback<MenuTarget>,
+    #[prop(optional)] on_pin: Option<Callback<MenuTarget>>,
+    #[prop(optional)] on_edit_view: Option<Callback<String>>,
+    #[prop(optional)] on_edit_event: Option<Callback<String>>,
+    #[prop(optional)] on_rename_tag: Option<Callback<String>>,
+    #[prop(optional)] on_delete_tag: Option<Callback<String>>,
     #[prop(optional)] on_template: Option<Callback<MenuTarget>>,
     #[prop(optional)] on_make_subtask: Option<Callback<String>>,
     #[prop(optional)] on_make_independent: Option<Callback<String>>,
@@ -215,6 +250,17 @@ pub fn ContextMenu(
     move || {
         state.0.get().map(|request| {
             let MenuRequest { target, .. } = request;
+            let pin = on_pin.zip(target.pin_state()).map(|(on_pin, (_, pinned))| {
+                let target = target.clone();
+                view! {
+                    <li role="none">
+                        <button type="button" role="menuitem" on:click=move |_| {
+                            state.close(false);
+                            on_pin.run(target.clone());
+                        }>{if pinned { "Unpin" } else { "Pin" }}</button>
+                    </li>
+                }
+            });
             let save = on_template
                 .filter(|_| matches!(target, MenuTarget::Event { .. }))
                 .map(|on_template| {
@@ -260,6 +306,22 @@ pub fn ContextMenu(
                     </li>
                 }
             };
+            let edit = match &target {
+                MenuTarget::View { id, .. } => on_edit_view.map(|callback| (callback, id)),
+                MenuTarget::Event { id, .. } => on_edit_event.map(|callback| (callback, id)),
+                _ => None,
+            }
+            .map(|(callback, id)| item("Edit", callback, id.clone()));
+            let tag = match &target {
+                MenuTarget::Tag { id, .. } => Some(id.clone()),
+                _ => None,
+            };
+            let rename_tag = on_rename_tag
+                .zip(tag.clone())
+                .map(|(callback, id)| item("Rename", callback, id));
+            let delete_tag = on_delete_tag
+                .zip(tag)
+                .map(|(callback, id)| item("Delete", callback, id));
             let make_subtask = on_make_subtask
                 .zip(task.clone())
                 .map(|(callback, id)| item("Make subtask of…", callback, id));
@@ -267,19 +329,26 @@ pub fn ContextMenu(
                 .filter(|_| subtask)
                 .zip(task)
                 .map(|(callback, id)| item("Make independent", callback, id));
+            let delete = (!matches!(target, MenuTarget::Tag { .. })).then(|| view! {
+                <li role="none">
+                    <button type="button" role="menuitem" on:click=move |_| {
+                        state.close(false);
+                        on_delete.run(target.clone());
+                    }>"Delete"</button>
+                </li>
+            });
             view! {
                 <MenuPopup label="Actions" on_close=Callback::new(move |restore| state.close(restore))>
+                    {pin}
+                    {edit}
+                    {rename_tag}
                     {save}
                     {tomorrow}
                     {delay}
                     {make_subtask}
                     {make_independent}
-                    <li role="none">
-                        <button type="button" role="menuitem" on:click=move |_| {
-                            state.close(false);
-                            on_delete.run(target.clone());
-                        }>"Delete"</button>
-                    </li>
+                    {delete_tag}
+                    {delete}
                 </MenuPopup>
             }
         })

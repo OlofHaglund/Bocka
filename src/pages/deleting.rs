@@ -61,6 +61,8 @@ impl Deleting {
     pub fn request(self, target: MenuTarget) {
         match target {
             MenuTarget::Task { id, .. } => self.delete_task(id),
+            // A tag has its own dialog (TA004, `tag_dialogs`).
+            MenuTarget::Tag { .. } => {}
             other => {
                 self.confirm.set(Some(other));
                 self.confirm_open.set(true);
@@ -147,7 +149,7 @@ pub fn ConfirmDeleteView(
             let (value, result) = match target {
                 MenuTarget::View { id, .. } => (format!("custom:{id}"), delete_view(id).await),
                 MenuTarget::Event { id, .. } => (format!("event:{id}"), delete_event(id).await),
-                MenuTarget::Task { .. } => return,
+                MenuTarget::Task { .. } | MenuTarget::Tag { .. } => return,
             };
             match result {
                 Ok(()) => {
@@ -166,7 +168,7 @@ pub fn ConfirmDeleteView(
             {move || deleting.confirm.get().map(|target| {
                 let name = match &target {
                     MenuTarget::View { name, .. } | MenuTarget::Event { name, .. } => name.clone(),
-                    MenuTarget::Task { .. } => String::new(),
+                    MenuTarget::Task { .. } | MenuTarget::Tag { .. } => String::new(),
                 };
                 view! {
                     <h2 class="confirm-text">{format!("Delete view {name}?")}</h2>

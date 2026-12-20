@@ -11,12 +11,12 @@ As the owner I want to be able to edit my tasks. When I click on a task it shoul
 ### Decisions (the developer follows these)
 Shared rules are in [task-model.md](../design/task-model.md) ("Editing a task": which functions, order, dates together, last write wins), [conventions.md](../design/conventions.md) ("Dialogs and auto-save", text rendering, handles, Origin check), [views.md](../design/views.md) (the row: the title button and the checkbox) and [tags.md](../design/tags.md) (tags in the title and the detail view). Only what is specific to this story is listed here.
 
-- **Opening:** the title of a row is a `<button type="button">`, outside the checkbox's label. Clicking it opens the dialog for that task (active and completed rows alike). Only the checkbox ticks a task (AS-24). The dialog loads the task with `get_task_detail(task: String)` (read-only, checks the request's `Option<Authenticated>` like `list_tasks`: none is status 401 and no rows; a malformed or unknown handle is `task_gone`, the same in both cases).
-- **Fields (AS-25):** title, description (TK005), due date, start date (both with the app's calendar, `src/pages/date_picker.rs`, shown as in task-model.md), tags (TA001), and a completion checkbox that calls the existing `set_task_completed`. Nothing else is editable.
-- **Server functions** (plain `#[server]`, in `src/tasks/api.rs`): `update_task_title(task, title)` and `update_task_dates(task, due_date, start_date)`, with the order and rules in task-model.md. The title function applies the tag split of tags.md: `#word` tokens in the saved title become tags **added** to the task (existing ones are kept) and are removed from the saved title; the dialog then shows the cleaned title and the new chip (AS-28). A title that has only tags is `title_empty`.
+- **Opening:** the title of a row is a `<button type="button">`, outside the checkbox's label. Clicking it opens the dialog for that task (active and completed rows alike). Only the checkbox ticks a task. The dialog loads the task with `get_task_detail(task: String)` (read-only, checks the request's `Option<Authenticated>` like `list_tasks`: none is status 401 and no rows; a malformed or unknown handle is `task_gone`, the same in both cases).
+- **Fields:** title, description (TK005), due date, start date (both with the app's calendar, `src/pages/date_picker.rs`, shown as in task-model.md), tags (TA001), and a completion checkbox that calls the existing `set_task_completed`. Nothing else is editable.
+- **Server functions** (plain `#[server]`, in `src/tasks/api.rs`): `update_task_title(task, title)` and `update_task_dates(task, due_date, start_date)`, with the order and rules in task-model.md. The title function applies the tag split of tags.md: `#word` tokens in the saved title become tags **added** to the task (existing ones are kept) and are removed from the saved title; the dialog then shows the cleaned title and the new chip. A title that has only tags is `title_empty`.
 - **Result:** `TaskDetail { id, title, description, due_date, start_date, tags, completed }` or an error code (codes: `title_*`, `tag_*`, `date_*`, `task_gone`, `origin`, `unauthenticated`, `server`). `TaskView` (list row) gains `tags`; the description is only in `TaskDetail`.
 - **Row markup:** the checkbox gets its name through `aria-labelledby` pointing to the title button's id (built from the handle).
-- **Not limited by a rate limit** (GAP-56).
+- **Not limited by a rate limit**.
 
 - **Recurrence** is edited in the date picker of the detail view and saved together with the dates by `update_task_dates` ([recurrence.md](../design/recurrence.md)); the same validation and abuse cases as TK001-A11 and TK001-A12 apply.
 
@@ -35,7 +35,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Malicious website.
 - **Target asset:** The owner's task titles and dates.
 - **Goal:** Rename, redate or empty tasks.
-- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site POST to `update_task_title` or `update_task_dates`. 3) The browser attaches the cookie (SameSite=Lax blocks most such POSTs, but not same-site attackers, AS-3). The attacker also needs a valid handle.
+- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site POST to `update_task_title` or `update_task_dates`. 3) The browser attaches the cookie (SameSite=Lax blocks most such POSTs, but not same-site attackers). The attacker also needs a valid handle.
 - **Impact:** M. **Likelihood:** L.
 
 ### TK004-A3 Calling without a valid session
@@ -85,12 +85,12 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | Abuse case | Preventive | Detective |
 |---|---|---|
 | A1 | Handle is a random UUID and only a name: every read and write filters on `public_id = $1`, parsed strictly as a UUID; a number or database id is never accepted; no function takes another identity argument, extra fields are ignored; no database id reaches the browser; `get_task_detail` answers `private, no-store`. Malformed and unknown give the same `task_gone`. | Tests below; warning on `task_gone`; alert on many. |
-| A2 | `guard()` first in every `update_*` function (`check_origin`, GAP-17); POST only; SameSite=Lax; the attacker also needs a valid handle. | Origin rejections logged; alert on spikes. |
+| A2 | `guard()` first in every `update_*` function (`check_origin`); POST only; SameSite=Lax; the attacker also needs a valid handle. | Origin rejections logged; alert on spikes. |
 | A3 | Writes: `session::authenticate`, no valid session writes nothing and returns `unauthenticated` (`/login` for the page). `get_task_detail` checks `Option<Authenticated>`: `None` is 401 and no data. Lookup errors count as logged out. | Log unauthenticated calls per IP; no 500 for malformed cookies. |
 | A4 | Title only as a text node (button text; checkbox named by `aria-labelledby` to an id built from the handle); dialog input filled through the element's property, not an attribute string; no title in `aria-label`, `title`, `value` attributes, URL or `inner_html`; the status line shows only texts from the messages module. | Rendering tests with hostile titles in row and dialog (below); code review: no title in an attribute. |
 | A5 | Same validation functions as create (task-model.md); dates validated together from the request values, never against stored ones; database `CHECK`s as second layer (length, range, `start_date <= due_date`); an error writes nothing and returns the code. | Unit and database tests of every hostile value (below); no 500. |
-| A6 | Each function is one atomic statement or transaction; no edit function touches `completed_at` or `created_at`; the browser sends one save per field at a time, in order; last write wins is accepted (GAP-55). | Concurrency tests (below). |
-| A7 | Body size limit; one own row per call; title tags take the `instance` lock, so tag limits hold; ingress rate limit (GAP-6); accepted gap GAP-56. | Slow-query log over 200 ms; count of edit calls in the log (no text). |
+| A6 | Each function is one atomic statement or transaction; no edit function touches `completed_at` or `created_at`; the browser sends one save per field at a time, in order; last write wins is accepted (owner decision, [task-model.md](../design/task-model.md)). | Concurrency tests (below). |
+| A7 | Body size limit; one own row per call; title tags take the `instance` lock, so tag limits hold; ingress rate limit (optional, [deployment.md](../design/deployment.md)); accepted without a limit in the app. | Slow-query log over 200 ms; count of edit calls in the log (no text). |
 | A8 | The handle is parsed as a UUID first (`8-4-4-4-12`, case-insensitive); anything else is `task_gone` with no query; the value is bound, never concatenated; same response and log line for every kind of miss; body limit bounds sizes. | Response-equality tests; no `format!` in task SQL (code review). |
 
 ### Validation checks (tests)
@@ -107,9 +107,5 @@ Database tests (in `src/tasks/tests/edit.rs`):
 
 Rendering tests (SSR HTML and component tests):
 - Each row has the title as a button text node, a checkbox with `aria-labelledby` equal to that button's id and no title in any attribute; hostile titles (`" onfocus=alert(1) x="`, `<script>`, `<img onerror=...>`) are escaped in the row and in the dialog (field content and status line), and appear in no attribute.
-- The title button is not inside the checkbox's `<label>`; clicking the checkbox ticks and does not open the dialog; clicking the title opens the dialog and does not tick (browser test, GAP-52).
+- The title button is not inside the checkbox's `<label>`; clicking the checkbox ticks and does not open the dialog; clicking the title opens the dialog and does not tick (browser test, `scripts/browser-test.py`).
 - The dialog has no Save or Cancel button; no task handle appears in the URL while it is open.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

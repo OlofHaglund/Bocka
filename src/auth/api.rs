@@ -68,12 +68,20 @@ pub async fn change_password(
     Ok(())
 }
 
-/// Ends the current session, clears the cookie and returns to the login page.
+/// Ends the current session, clears the cookie and returns to the login page. The
+/// push subscription with the address `endpoint` (this browser's, filled in by the
+/// page) goes with it.
 #[server]
-pub async fn logout() -> Result<(), ServerFnError> {
+pub async fn logout(endpoint: Option<String>) -> Result<(), ServerFnError> {
     use crate::auth::{http, service, session};
     match http::guard().await {
-        Ok(g) => match service::logout(&g.state.pool, g.token.as_deref()).await {
+        Ok(g) => match service::logout(
+            &g.state.pool,
+            g.token.as_deref(),
+            &endpoint.unwrap_or_default(),
+        )
+        .await
+        {
             Ok(()) => {
                 http::set_cookie(&session::clear_cookie());
                 leptos_axum::redirect("/login");
@@ -81,6 +89,27 @@ pub async fn logout() -> Result<(), ServerFnError> {
             Err(e) => http::fail(&e, "/"),
         },
         Err(e) => http::fail(&e, "/"),
+    }
+    Ok(())
+}
+
+/// Logs out every other device and removes their push subscriptions; this session
+/// stays. `endpoint` is this browser's push address, filled in by the page (missing
+/// or unknown: no subscription is kept). Goes back to the settings page with a
+/// notice; without a session it goes to `/login` and changes nothing.
+#[server]
+pub async fn logout_others(endpoint: Option<String>) -> Result<(), ServerFnError> {
+    use crate::auth::{error::AuthError, http, service};
+    match http::guard().await {
+        Ok(g) => {
+            let keep = endpoint.unwrap_or_default();
+            match service::logout_others(&g.state, g.token.as_deref(), &keep, &g.ip).await {
+                Ok(()) => leptos_axum::redirect("/settings?notice=others_logged_out"),
+                Err(AuthError::Unauthenticated) => leptos_axum::redirect("/login"),
+                Err(e) => http::fail(&e, "/settings"),
+            }
+        }
+        Err(e) => http::fail(&e, "/settings"),
     }
     Ok(())
 }

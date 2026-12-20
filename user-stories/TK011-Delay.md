@@ -56,7 +56,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - The reminder is due again; title, description, tags, parent, subtasks, event phase and completion do not change.
 - CSRF and session for `delay_task`.
 - The home page has the delay dialog.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

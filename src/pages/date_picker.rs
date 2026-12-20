@@ -10,7 +10,7 @@ use leptos::{html, prelude::*};
 use super::{browser, reminders::enable_push};
 
 use crate::tasks::{
-    recurrence::{RecurText, Weekdays, next_due, parse_fields, weekday_name},
+    recurrence::{RecurText, Weekdays, next_due_until, parse_fields, parse_until, weekday_name},
     validation::parse_date,
 };
 
@@ -115,7 +115,7 @@ const FIRST_DAY: &str = "1";
 /// The day of a monthly rule on the last day: shorter months use their last day.
 const LAST_DAY: &str = "31";
 
-/// The state of a Repeat section: the six request fields of a rule (see
+/// The state of a Repeat section: the request fields of a rule (see
 /// `design/recurrence.md`), one signal each. Only the fields the chosen kind uses
 /// are filled, so the values can be submitted as they are. `Copy`, so it can live
 /// in the page next to the other draft state.
@@ -133,6 +133,8 @@ pub struct RepeatState {
     month: RwSignal<String>,
     /// Day of the month.
     day: RwSignal<String>,
+    /// The last day (`YYYY-MM-DD`), empty for "Forever".
+    until: RwSignal<String>,
 }
 
 impl Default for RepeatState {
@@ -145,6 +147,7 @@ impl Default for RepeatState {
             weekday: RwSignal::new(String::new()),
             month: RwSignal::new(String::new()),
             day: RwSignal::new(String::new()),
+            until: RwSignal::new(String::new()),
         }
     }
 }
@@ -164,6 +167,7 @@ impl RepeatState {
             weekday: self.weekday.get(),
             month: self.month.get(),
             day: self.day.get(),
+            until: self.until.get(),
         }
     }
 
@@ -176,6 +180,7 @@ impl RepeatState {
             weekday: self.weekday.get_untracked(),
             month: self.month.get_untracked(),
             day: self.day.get_untracked(),
+            until: self.until.get_untracked(),
         }
     }
 
@@ -193,6 +198,7 @@ impl RepeatState {
         self.weekday.set(text.weekday.clone());
         self.month.set(text.month.clone());
         self.day.set(day.to_owned());
+        self.until.set(text.until.clone());
     }
 }
 
@@ -277,11 +283,65 @@ fn MonthDayButtons(day: RwSignal<String>, on_change: Callback<()>) -> impl IntoV
     }
 }
 
+/// How long a rule applies (`design/recurrence.md`, "Forever or until"): "Forever", or
+/// "Until" with its last day `until` on a button that opens a calendar. Choosing
+/// "Until" starts with the due date `due` (or `today`) and opens the calendar, so what is
+/// shown is always what is sent.
+#[component]
+fn RepeatEnd(
+    until: RwSignal<String>,
+    #[prop(into)] due: Signal<String>,
+    #[prop(into)] today: Signal<String>,
+    on_change: Callback<()>,
+) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let field_ref = NodeRef::<html::Div>::new();
+    browser::close_on_press_outside(open, move || {
+        vec![field_ref.get_untracked().map(Into::into)]
+    });
+    browser::close_on_escape(open, move || field_ref.get_untracked().map(Into::into));
+    let on_choice = move |ev| {
+        let last = event_target_value(&ev) == "until";
+        until.set(match due.get_untracked() {
+            _ if !last => String::new(),
+            due if due.is_empty() => today.get_untracked(),
+            due => due,
+        });
+        open.set(last);
+        on_change.run(());
+    };
+    view! {
+        <div class="repeat-end" node_ref=field_ref>
+            <select aria-label="How long it repeats" autocomplete="off" on:change=on_choice>
+                <option value="" prop:selected=move || until.get().is_empty()>"Forever"</option>
+                <option value="until" prop:selected=move || !until.get().is_empty()>"Until"</option>
+            </select>
+            {move || (!until.get().is_empty()).then(|| view! {
+                <button type="button" class="date-value secondary" aria-label=move || {
+                        format!("Last day: {}", until.get())
+                    }
+                    aria-expanded=move || open.get().to_string()
+                    on:click=move |_| open.update(|o| *o = !*o)>
+                    {move || short_date(&until.get(), &today.get())}
+                </button>
+            })}
+            {move || open.get().then(|| view! {
+                <Calendar value=until today=today on_pick=Callback::new(move |date| {
+                    until.set(date);
+                    open.set(false);
+                    on_change.run(());
+                })/>
+            })}
+        </div>
+    }
+}
+
 /// The Repeat section under a due date field (always visible): the kind list and
 /// the parameters of the chosen kind, with the next due date as a hint. Choosing a
 /// kind fills its parameters from the due date `due`; every change calls
 /// `on_change`. Also used on its own by the task template dialog (TK008), with
-/// the due date that the due offset gives today.
+/// the due date that the due offset gives today. With `with_end` there is also the
+/// choice between "Forever" and "Until" ([`RepeatEnd`]; not for templates).
 #[component]
 pub(super) fn RepeatSection(
     state: RepeatState,
@@ -289,11 +349,15 @@ pub(super) fn RepeatSection(
     #[prop(into)] today: Signal<String>,
     on_change: Callback<()>,
     id: String,
+    #[prop(optional)] with_end: bool,
 ) -> impl IntoView {
     let kind_id = format!("{id}_kind");
     let on_kind = move |ev| {
         let kind = event_target_value(&ev);
-        let defaults = RecurText::defaults(&kind, &due.get_untracked());
+        let mut defaults = RecurText::defaults(&kind, &due.get_untracked());
+        if !kind.is_empty() {
+            defaults.until = state.until.get_untracked();
+        }
         state.set(&defaults);
         on_change.run(());
     };
@@ -350,19 +414,26 @@ pub(super) fn RepeatSection(
         }
     };
     let hint = move || {
-        let rule = parse_fields(&state.get().as_fields()).ok().flatten()?;
+        let text = state.get();
+        let rule = parse_fields(&text.as_fields()).ok().flatten()?;
+        let until = parse_until(&text.as_fields()).ok().flatten();
         let Some(due_date) = parse_date(&due.get()).ok().flatten() else {
             return Some("Set a due date for a repeating task.".to_owned());
         };
         let today_date = parse_date(&today.get()).ok().flatten().unwrap_or(due_date);
-        Some(match next_due(rule, due_date, due_date, today_date, &[]) {
-            Some(next) => format!(
-                "Next after checking: {}",
-                short_date(&next.to_string(), &today.get())
-            ),
-            None => "Checking it will complete the task.".to_owned(),
-        })
+        Some(
+            match next_due_until(rule, until, due_date, due_date, today_date, &[]) {
+                Some(next) => format!(
+                    "Next after checking: {}",
+                    short_date(&next.to_string(), &today.get())
+                ),
+                None => "Checking it will complete the task.".to_owned(),
+            },
+        )
     };
+    // A memo: an answered auto-save sets the same kind again, which must not build
+    // `RepeatEnd` anew and close its calendar.
+    let show_end = Memo::new(move |_| with_end && !state.kind.get().is_empty());
     view! {
         // A label and one control cell, like a date field, so the section lines up
         // in the two-column grids of the create form and the detail dialog.
@@ -373,6 +444,9 @@ pub(super) fn RepeatSection(
                 {options(kind_choices, state.kind)}
             </select>
             <span class="repeat-params">{params}</span>
+            {move || show_end.get().then(|| view! {
+                <RepeatEnd until=state.until due=due today=today on_change=on_change/>
+            })}
             <p class="muted repeat-hint">{hint}</p>
         </div>
     }
@@ -547,10 +621,12 @@ pub fn Calendar(
 /// `today` may change while the field is shown (it arrives with the list).
 /// With `repeat` (the due date field) a Repeat section is shown under the field for
 /// that state, submitted as the fields `recur`, `recur_n`, `recur_unit`,
-/// `recur_weekday`, `recur_month` and `recur_day`; `on_repeat` is called when it
+/// `recur_weekday`, `recur_month`, `recur_day` and `recur_until`; `on_repeat` is called when it
 /// changes. With `remind` (also the due date field) a Remind me section follows,
 /// submitted as the field `remind_at`; `on_remind` is called when it changes.
-/// The month calendar closes on a pointer press outside the field (AS-64).
+/// The month calendar closes on a pointer press outside the field and its label,
+/// and on Escape, which then closes nothing else. Whether it is open is kept
+/// in `open`, if given, so that it survives the field being drawn anew.
 #[component]
 pub fn DateField(
     label: &'static str,
@@ -562,12 +638,20 @@ pub fn DateField(
     #[prop(optional)] on_repeat: Option<Callback<()>>,
     #[prop(optional)] remind: Option<RwSignal<String>>,
     #[prop(optional)] on_remind: Option<Callback<()>>,
+    #[prop(optional)] open: Option<RwSignal<bool>>,
 ) -> impl IntoView {
-    let open = RwSignal::new(false);
+    let open = open.unwrap_or_else(|| RwSignal::new(false));
     let field_ref = NodeRef::<html::Div>::new();
+    let label_ref = NodeRef::<html::Label>::new();
+    // The label counts as inside: a click on it is also a click on the button, which
+    // closes the calendar. Closed by the press already, that click would open it again.
     browser::close_on_press_outside(open, move || {
-        vec![field_ref.get_untracked().map(Into::into)]
+        vec![
+            field_ref.get_untracked().map(Into::into),
+            label_ref.get_untracked().map(Into::into),
+        ]
     });
+    browser::close_on_escape(open, move || field_ref.get_untracked().map(Into::into));
     let button_id = format!("{name}_button");
     let repeat_id = format!("{name}_repeat");
     let remind_id = format!("{name}_remind");
@@ -582,10 +666,11 @@ pub fn DateField(
             <input name="recur_weekday" type="hidden" prop:value=move || state.weekday.get()/>
             <input name="recur_month" type="hidden" prop:value=move || state.month.get()/>
             <input name="recur_day" type="hidden" prop:value=move || state.day.get()/>
+            <input name="recur_until" type="hidden" prop:value=move || state.until.get()/>
         }
     });
     view! {
-        <label for=button_id.clone()>{label}</label>
+        <label for=button_id.clone() node_ref=label_ref>{label}</label>
         <div class="date-field" node_ref=field_ref>
             <input name=name type="hidden" value=move || value.get()/>
             {repeat_fields}
@@ -624,7 +709,7 @@ pub fn DateField(
         // Always visible under the due date, not inside the calendar: picking a
         // day closes the calendar, which used to hide the Repeat options.
         {repeat.map(|state| view! {
-            <RepeatSection state=state due=value today=today id=repeat_id.clone()
+            <RepeatSection state=state due=value today=today id=repeat_id.clone() with_end=true
                 on_change=on_repeat.unwrap_or(Callback::new(|()| {}))/>
         })}
         {remind.map(|state| view! {

@@ -45,7 +45,7 @@ use crate::tasks::{
     event_api::set_task_event_phase,
     messages::task_error_message,
     phases::Phase,
-    recurrence::{RecurText, Rule, parse_fields},
+    recurrence::RecurText,
     tag_api::{add_task_tag, remove_task_tag},
     template_api::save_task_as_template,
 };
@@ -240,7 +240,8 @@ impl DetailState {
         self.description.set(detail.description.unwrap_or_default());
         self.due.set(detail.due_date.unwrap_or_default());
         self.start.set(detail.start_date.unwrap_or_default());
-        self.repeat.set(&repeat_text(detail.recurrence.as_ref()));
+        self.repeat
+            .set(&RecurText::of_spec(detail.recurrence.as_ref()));
         self.remind.set(detail.remind_at.unwrap_or_default());
         self.tags.set(detail.tags);
         self.events.set(detail.events);
@@ -344,6 +345,7 @@ impl DetailState {
                     Some(repeat.weekday),
                     Some(repeat.month),
                     Some(repeat.day),
+                    Some(repeat.until),
                     Some(remind),
                 )
                 .await,
@@ -442,10 +444,7 @@ impl DetailState {
             completed: self.completed.get_untracked(),
             parent: self.parent.get_untracked(),
             subtasks: self.subtasks.get_untracked(),
-            recurrence: parse_fields(&self.repeat.get_untracked().as_fields())
-                .ok()
-                .flatten()
-                .map(Rule::to_spec),
+            recurrence: self.repeat.get_untracked().to_spec(),
         }
     }
 
@@ -471,7 +470,8 @@ impl DetailState {
         if !self.dates_bad.get_untracked() && !waiting(|k| matches!(k, SaveKind::Dates(..))) {
             self.due.set(detail.due_date.unwrap_or_default());
             self.start.set(detail.start_date.unwrap_or_default());
-            self.repeat.set(&repeat_text(detail.recurrence.as_ref()));
+            self.repeat
+                .set(&RecurText::of_spec(detail.recurrence.as_ref()));
             self.remind.set(detail.remind_at.unwrap_or_default());
         }
         if !waiting(|k| matches!(k, SaveKind::AddTag(_) | SaveKind::RemoveTag(_))) {
@@ -513,11 +513,6 @@ impl DetailState {
         self.task.set(None);
         self.refresh.update(|n| *n += 1);
     }
-}
-
-/// The picker fields of a stored rule (empty for none).
-fn repeat_text(spec: Option<&crate::tasks::recurrence::RecurSpec>) -> RecurText {
-    RecurText::of_rule(spec.and_then(Rule::from_spec))
 }
 
 /// The text of the status line.

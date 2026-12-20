@@ -101,7 +101,7 @@ pub async fn create(
 /// the handle of the task's previous parent (`None` when it had none), which
 /// Undo sends back.
 ///
-/// Runs in one transaction that holds the instance lock (GAP-104: concurrent
+/// Runs in one transaction that holds the instance lock (concurrent
 /// moves are serialised, so two tasks cannot become each other's subtask). Both
 /// handles must name existing tasks: malformed, unknown and deleted handles are
 /// `task_gone` alike, in either field. The link must pass [`check_link`], in its

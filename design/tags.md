@@ -5,7 +5,7 @@ Task rules are in [task-model.md](task-model.md), views in [views.md](views.md),
 
 ## What a tag is
 
-A tag is named by a word. Tags are **case insensitive**: `#Work` and `#work` are the same tag. The tag keeps the capitalisation in which it was first created (the display name); the lowercase form is only used to find it.
+A tag is named by a word. Tags are **case insensitive**: `#Work` and `#work` are the same tag. The tag keeps the capitalisation in which it was first created (the display name); the lowercase form is only used to find it. Look-alikes are not detected: a Cyrillic `о` in `work`, fullwidth letters, or the same letter composed differently in Unicode make separate tags, and the lowercase form is Rust's `to_lowercase`, not full case folding (`ß` and `SS` differ). Accepted: only the owner sees the tags.
 
 ## Tag syntax in a title
 
@@ -51,7 +51,7 @@ Schema:
 - **Autocomplete** (TA001) is triggered by a tag-token prefix under the caret: `#` followed by 0 to 30 allowed characters, at the start or after whitespace. The read-only function `search_tags(prefix)` returns at most **8** tags (any tag, not only ones with active tasks) whose `name_key` **starts with** the lowercased prefix, ordered by `name_key`. Matching uses `starts_with(name_key, $1)` (or `left(...)`) and never `LIKE`, because `_` is allowed in names and is a `LIKE` wildcard. A prefix longer than 30 characters or with characters that cannot be in a tag returns an empty list.
 - **Create entry:** when no tag matches, the list holds one entry, `Create new tag <name>` (the typed name as a text node). Choosing it only completes the text; the tag is created when the task is saved. Typing the full word of an existing tag's prefix and a space also creates it on save: autocomplete never blocks a name.
 - **Keyboard:** the list is a `role="listbox"` with `role="option"` entries and `aria-activedescendant`. Down and Up move the highlight; Enter or Tab accepts the highlighted entry (the typed token is replaced by `#` + the tag's display name + a space); Escape closes the list and does not close a dialog; Enter with nothing highlighted submits as usual. The browser asks for matches at most every 150 ms and ignores answers that arrive late (stale). Clicking an entry accepts it.
-- **In the detail view** (TA001, TK004): the task's tags are shown as removable chips; a "+" button next to them opens the select list of the tags (the same list function with an empty prefix), whose last entry is the same `Create new tag <name>` for text typed in its field. Choosing a tag calls `add_task_tag`, removing one calls `remove_task_tag`.
+- **In the detail view** (TA001, TK004): the task's tags are shown as removable chips; a "+" button next to them opens the select list of the tags (the same list function with an empty prefix), whose last entry is the same `Create new tag <name>` for text typed in its field, also when other tags start with that text, because it is the only place there to make a new tag. The dialogs for views and events never offer it. Choosing a tag calls `add_task_tag`, removing one calls `remove_task_tag`.
 
 ## Showing tags
 
@@ -59,7 +59,7 @@ A tag is shown as `#` + display name in a text node, in a link to its view in ta
 
 ## Sub tags (TA003)
 
-A tag name may contain `/` to make a **sub tag**: `#åka-iväg/hemkomst` is a sub tag of `#åka-iväg` (owner). Owner decisions: only main tags are listed in the pane; the view of a tag shows its own tasks and the tasks of all its sub tags, with links to the sub tags above the list. Everything else here was chosen by the team (AS-67 in [known-gaps.md](../known-gaps.md)).
+A tag name may contain `/` to make a **sub tag**: `#åka-iväg/hemkomst` is a sub tag of `#åka-iväg` (owner). Owner decisions: only main tags are listed in the pane; the view of a tag shows its own tasks and the tasks of all its sub tags, with links to the sub tags above the list. Everything else here was chosen by the team.
 
 - **Syntax:** a tag name is 1 to **3 segments** separated by single `/`; each segment is 1 to 30 allowed characters (letters, digits, `_`, `-`); the whole name is at most **60 characters**. A token with a leading, trailing or doubled `/` (`#/a`, `#a/`, `#a//b`) is not a tag token and stays plain text, like `#a.b`. A segment over 30 characters or a name over 60 is `tag_long`; a fourth segment is `tag_depth`. The same rules apply to `add_task_tag`, the views and events dialogs, templates and restore (all use the tag rule functions).
 - **The parent** of `a/b/c` is `a/b`, whose parent is `a`. The **main tag** is the first segment. Creating a sub tag (resolve or create) also resolves or creates each missing ancestor, in the same locked transaction; the ancestors are not linked to the task. They count against the 100 tags and the 20 per minute (so a new `#a/b/c` can create 3 tags). Ancestors are found by `name_key`, so `#Work/x` reuses an existing `#work`. Each tag keeps its own display name.
@@ -70,8 +70,21 @@ A tag name may contain `/` to make a **sub tag**: `#åka-iväg/hemkomst` is a su
 - **Tag view:** above the list, a "Sub tags" line with a link to each descendant (`#` + full display name, sorted by `name_key`, text nodes, `href` from the handle). A sub tag's view also has a link to its parent ("in #parent"). No line when there are none.
 - **Rows and chips** show the full name (`#åka-iväg/hemkomst`).
 - **Create-form prefill** in a tag view: the viewed tag itself (unchanged rule).
-- **Backup** (format version 1, unchanged shape): tag names may now contain `/`. Restore checks names with the new rules and **creates missing ancestors** of a sub tag (a hand-edited file may lack them), counted against the 100. A file with sub tags cannot be restored into an older version of the app (GAP-99).
+- **Backup** (format version 1, unchanged shape): tag names may now contain `/`. Restore checks names with the new rules and **creates missing ancestors** of a sub tag (a hand-edited file may lack them), counted against the 100. A file with sub tags cannot be restored into an older version of the app.
+
+## Renaming and deleting
+
+TA004. "Rename" and "Delete" in the context menu of a tag ([deleting.md](deleting.md)) open a dialog that first reads where the tag is used (`get_tag_usage(tag)`, read-only).
+
+- **Rename** (`rename_tag(tag, name)`): `name` is the tag's own part of the name, so a sub tag stays under its parent and a main tag stays a main tag. The names of all sub tags follow. The name rules apply to every changed name; another tag with the name is `tag_taken` (tags are not merged), the same name in another case is fine. Handle, links and pin stay.
+- **Templates** keep tags as words ([templates.md](templates.md)), so a rename changes those words too; otherwise using the template would bring the old tag back. A text that gets longer than 200 characters is `tag_template` and nothing is renamed.
+- **Delete** (`delete_tag(tag, confirmed)`): the tag and all its sub tags are taken off the tasks and deleted; the tasks stay. There is no undo.
+- **In use** (owner): the dialog lists every view, event and event template that uses the tag or a sub tag, and asks for confirmation. One with another tag, or a view with a date or window, is kept without the tag. One with nothing else to go by cannot exist, so it is deleted too, and the dialog says so.
+- `confirmed` holds the handles of the sub tags, views, events and event templates the dialog said would be deleted. If anything else would go, nothing is written (`tag_confirm`) and the dialog shows the new list.
+- The words in templates are left alone on delete: using the template creates the tag again.
+- A parent that nothing uses any more is cleaned up as usual.
+- **Undo of a deleted task** brings its tags back by handle, so a tag renamed meanwhile has its new name. A tag that went away with the task is created again under its old name.
 
 ## Errors
 
-`tag_long` (a segment over 30 characters or a name over 60), `tag_depth` (more than 3 segments, TA003), `tag_name` (a name given to `add_task_tag` that is empty or has a character that is not allowed), `tag_count` (over 10 on a task or in a title), `tag_limit` (100 per instance), `tag_rate` (20 per minute), `tag_gone` (a tag handle that is malformed or unknown, with the same result in both cases), and the existing `title_*` codes. Texts go in `tasks/messages.rs`.
+`tag_long` (a segment over 30 characters or a name over 60), `tag_depth` (more than 3 segments, TA003), `tag_name` (a name given to `add_task_tag` that is empty or has a character that is not allowed), `tag_count` (over 10 on a task or in a title), `tag_limit` (100 per instance), `tag_rate` (20 per minute), `tag_gone` (a tag handle that is malformed or unknown, with the same result in both cases), `tag_taken`, `tag_template` and `tag_confirm` (see "Renaming and deleting"), and the existing `title_*` codes. Texts go in `tasks/messages.rs`.

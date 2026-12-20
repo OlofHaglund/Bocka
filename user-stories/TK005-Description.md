@@ -7,11 +7,11 @@ As the owner I want to be able to add details to a task by writing a description
 The description rules (plain text, several lines, 2000 characters, characters allowed, storage, how it is shown) are in [task-model.md](../design/task-model.md) ("Description" and "Editing a task"); text rendering, Origin check, handles and auto-save in [conventions.md](../design/conventions.md). Only what is specific to this story is listed here.
 
 - **Server function:** `update_task_description(task: String, description: String)` in `src/tasks/api.rs` (plain `#[server]`, no redirect). It writes `description` only. The description is read through `get_task_detail` (TK004) and is **not** in `list_tasks`.
-- **UI:** a multi-line text area in the detail view (AS-32). It saves when the owner leaves it (auto-save, conventions) and the dialog keeps the text if the save fails.
+- **UI:** a multi-line text area in the detail view. It saves when the owner leaves it (auto-save, conventions) and the dialog keeps the text if the save fails.
 - **Result:** the saved description (normalised) or an error code (`description_long`, `description_chars`, `task_gone`, `origin`, `unauthenticated`, `server`).
 - **Empty description:** clears it (stored `NULL`), not an error.
-- **Not limited by a rate limit** (GAP-56).
-- **Markdown** (owner decision: written in Markdown, rendered when not being edited): rendering rules, link and image rules, and the edit switch are in [task-model.md](../design/task-model.md) ("Markdown (TK005)"; AS-66). The server functions and the stored text are unchanged.
+- **Not limited by a rate limit**.
+- **Markdown** (owner decision: written in Markdown, rendered when not being edited): rendering rules, link and image rules, and the edit switch are in [task-model.md](../design/task-model.md) ("Markdown (TK005)"). The server functions and the stored text are unchanged.
 
 ## Abuse Cases
 
@@ -28,7 +28,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Malicious website.
 - **Target asset:** The owner's descriptions.
 - **Goal:** Overwrite or blank descriptions, or plant text.
-- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site POST to `update_task_description`. 3) The cookie is attached unless SameSite=Lax blocks it (not against same-site attackers, AS-3). A valid handle is also needed.
+- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site POST to `update_task_description`. 3) The cookie is attached unless SameSite=Lax blocks it (not against same-site attackers). A valid handle is also needed.
 - **Impact:** M. **Likelihood:** L.
 
 ### TK005-A3 Calling without a valid session
@@ -85,14 +85,14 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | Abuse case | Preventive | Detective |
 |---|---|---|
 | A1 | `UPDATE tasks SET description = $2, updated_at = ... WHERE public_id = $1`, the handle parsed strictly as a UUID; reads use the same filter; a number or database id is never accepted; no other identity argument, extra fields ignored; malformed and unknown are the same `task_gone`; detail response `no-store`. | Tests below; warning on `task_gone`. |
-| A2 | `guard()` first (GAP-17); POST only; SameSite=Lax; attacker needs a valid handle. | Origin rejections logged. |
+| A2 | `guard()` first; POST only; SameSite=Lax; attacker needs a valid handle. | Origin rejections logged. |
 | A3 | `session::authenticate` first; none: nothing written, `unauthenticated`; `get_task_detail` 401 without a session. | Log unauthenticated calls per IP; no 500. |
 | A4 | The text goes into the `<textarea>` through the element's property or as its text content, which the framework escapes; never `inner_html`, never an attribute, never a URL; the dialog is built on the client after `get_task_detail`, so the description is not part of the server-rendered page. | Rendering test with the payloads above; code review: no description in an attribute. |
 | A5 | 2000 characters, characters rules and line-break normalisation in `tasks::validation` before any query; database `CHECK (char_length(description) <= 2000)`; body limit; the bound parameter is a text value (NUL is rejected before the database); at most 2000 tasks per instance, so at most about 8 MB (4-byte characters) of descriptions. | Tests of every hostile value; no 500; storage size in the log at limit. |
-| A6 | Edited in a `<textarea>`; rendered only by the Markdown rules (A8), no automatic links for bare URLs; error codes never carry the text; the description is only logged as a length. | Rendering test that `[x](javascript:...)` stays text; log check by code review (GAP-24). |
+| A6 | Edited in a `<textarea>`; rendered only by the Markdown rules (A8), no automatic links for bare URLs; error codes never carry the text; the description is only logged as a length. | Rendering test that `[x](javascript:...)` stays text; log check by code review and the smoke test. |
 | A8 | Events of the parser become elements built in code, text always a text node; raw HTML events shown as text; no `inner_html`; links only for `http`/`https`/`mailto` (case-insensitive, trimmed), with `rel="noopener noreferrer nofollow"`, `referrerpolicy="no-referrer"`; images never loaded (alt text); CSP without inline script and with `img-src 'self' data:` as second layer. | Renderer unit tests with each payload; code review: no `inner_html` in `markdown.rs`. |
 | A9 | 2000-character limit; `pulldown-cmark` is linear-time by design; nesting capped at 20 levels in the renderer. | Unit test: deep nesting and pathological inputs render under a time bound. |
-| A7 | One atomic statement per save; last write wins accepted (GAP-55); the dialog shows the value returned by the server after each save. | None beyond the gap entry. |
+| A7 | One atomic statement per save; last write wins accepted (owner decision, [task-model.md](../design/task-model.md)); the dialog shows the value returned by the server after each save. | None. |
 
 ### Validation checks (tests)
 Unit tests (`tasks::validation`): empty and whitespace-only give no description; 2000 characters are accepted, 2001 are `description_long`; 2000 four-byte characters are accepted; `\r\n` and `\r` become `\n`; a newline and a tab are kept; NUL, `\u0007`, DEL, `‮`, `​` are `description_chars`; leading and trailing whitespace is trimmed; inner whitespace is kept.
@@ -119,7 +119,3 @@ Markdown rendering tests (unit tests of the renderer, A8, A9):
 
 Dialog tests:
 - With a description the dialog shows the rendered block and an Edit button; Edit shows the text area with the source; leaving it saves and shows the rendered saved value; a failed save stays in edit mode.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

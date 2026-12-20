@@ -40,7 +40,7 @@ fn empty_and_whitespace_only_titles_are_empty() {
 }
 
 /// TK001-A6: 200 characters pass, 201 give `title_long`; the limit counts
-/// characters, not bytes (AS-11).
+/// characters, not bytes.
 #[test]
 fn length_limit_counts_characters_not_bytes() {
     assert_eq!(TITLE_MAX, 200);
@@ -76,6 +76,82 @@ fn control_and_format_characters_are_rejected() {
         let err = validate_title(raw).unwrap_err();
         assert_eq!(err, TitleError::BadChars, "{raw:?}");
         assert_eq!(TaskError::Title(err).code(), "title_chars");
+    }
+}
+
+/// task-model.md "Joining characters": texts where U+200D or U+200C stands between
+/// two visible characters outside ASCII. Also used for names (`views_unit`).
+pub(super) const JOINED: [&str; 7] = [
+    "\u{1F469}\u{200D}\u{1F4BB}",                               // 👩‍💻
+    "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",              // 👨‍👩‍👧
+    "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",                       // 🏳️‍🌈
+    "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}",                      // 👩🏽‍💻
+    "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0645}", // Persian "I want"
+    "Call \u{1F469}\u{200D}\u{1F4BB}, then eat",
+    "Say \u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0645} twice",
+];
+
+/// Texts that stay refused for titles, descriptions and names: a joiner in any other
+/// place, and every other format character, also next to an emoji.
+pub(super) fn hidden_texts() -> Vec<String> {
+    let (woman, laptop) = ("\u{1F469}", "\u{1F4BB}");
+    let mut out = Vec::new();
+    for j in ["\u{200D}", "\u{200C}"] {
+        out.extend([
+            j.to_owned(),
+            format!("{j}{laptop}"),
+            format!("{woman}{j}"),
+            format!("{woman}{j}{j}{laptop}"),
+            format!("{woman}{j} {laptop}"),
+            format!("{woman} {j}{laptop}"),
+            format!("{woman}{j}\u{3000}{laptop}"),
+            format!("{woman}{j}\n{laptop}"),
+            format!("{woman}\n{j}{laptop}"),
+            format!("pass{j}word"),
+            format!("1{j}2"),
+            format!("a{j}{laptop}"),
+            format!("{woman}{j}a"),
+            format!("{woman}{j}\u{200B}{laptop}"),
+            format!("{woman}\u{2060}{j}{laptop}"),
+            // A good joiner first does not excuse a bad one later.
+            format!("{woman}{j}{laptop} a{j}b"),
+        ]);
+    }
+    for c in [
+        '\u{00AD}',
+        '\u{200B}',
+        '\u{200E}',
+        '\u{202E}',
+        '\u{2066}',
+        '\u{FEFF}',
+        '\u{E0067}',
+    ] {
+        out.extend([
+            format!("a{c}b"),
+            format!("{woman}{c}{laptop}"),
+            format!("{woman}{c}"),
+            format!("{c}{laptop}"),
+        ]);
+    }
+    out
+}
+
+/// TK001, TK005, task-model.md "Joining characters": joined emoji and Persian words
+/// are kept unchanged in titles and descriptions; a joiner anywhere else and every
+/// other format character is refused.
+#[test]
+fn joiners_are_allowed_only_between_visible_non_ascii_characters() {
+    for raw in JOINED {
+        assert_eq!(validate_title(raw).as_deref(), Ok(raw), "{raw:?}");
+        assert_eq!(validate_description(raw), Ok(Some(raw.to_owned())));
+    }
+    for raw in hidden_texts() {
+        assert_eq!(validate_title(&raw), Err(TitleError::BadChars), "{raw:?}");
+        assert_eq!(
+            validate_description(&raw),
+            Err(DescriptionError::BadChars),
+            "{raw:?}"
+        );
     }
 }
 

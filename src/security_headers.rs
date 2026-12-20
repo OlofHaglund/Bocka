@@ -5,7 +5,7 @@
 //! nonce (enough for JSON, static files and redirects). For HTML pages the shell
 //! calls [`set_page_csp`], which puts the policy with the page's per-request
 //! nonce into the response first; [`layer`] never overwrites a policy that is
-//! already set. HSTS is left to the reverse proxy (AS-1).
+//! already set. HSTS is left to the reverse proxy.
 
 use axum::{
     extract::Request,

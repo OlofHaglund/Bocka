@@ -63,6 +63,9 @@ pub struct Tag {
     pub name: Option<String>,
     /// Creation instant.
     pub created_at: Option<String>,
+    /// When it was pinned (VL004); optional, left out when it is not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<String>,
 }
 
 /// A task with its tags and its recurrence rule.
@@ -125,6 +128,16 @@ pub struct Recurrence {
     pub prev_due_date: Option<String>,
     /// Start date before the latest check (for undo).
     pub prev_start_date: Option<String>,
+    /// The due date without the events that pause the task, when one moved it;
+    /// optional, with `moved_due_date`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unpaused_due_date: Option<String>,
+    /// The due date such an event moved the task to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_due_date: Option<String>,
+    /// The last day of the rule; left out for one that repeats forever.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
 }
 
 /// A custom view.
@@ -154,6 +167,9 @@ pub struct View {
     pub tags: Vec<String>,
     /// Creation instant.
     pub created_at: Option<String>,
+    /// When it was pinned (VL004); optional, left out when it is not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<String>,
 }
 
 /// An event.
@@ -180,6 +196,9 @@ pub struct Event {
     pub phases: Vec<EventPhase>,
     /// Creation instant.
     pub created_at: Option<String>,
+    /// When it was pinned (VL004); optional, left out when it is not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<String>,
 }
 
 /// The phase of one task in an event (EV001 phases).

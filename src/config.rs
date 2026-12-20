@@ -222,7 +222,7 @@ mod tests {
         );
     }
 
-    // ---- PB001: DATABASE_URL built from POSTGRES_* (design/deployment.md "Image", AS-62) ----
+    // ---- PB001: DATABASE_URL built from POSTGRES_* (design/deployment.md "Image") ----
 
     /// The three POSTGRES_* parts of a valid pod configuration.
     const PARTS: [(&str, &str); 3] = [
@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn several_missing_parts_name_the_first_in_order() {
-        // Order per AS-62: user, password, database.
+        // Order: user, password, database.
         let cases: [(&[(&str, &str)], &str); 3] = [
             (&[("POSTGRES_DB", "todo")], "POSTGRES_USER"),
             (&[("POSTGRES_USER", "todo")], "POSTGRES_PASSWORD"),

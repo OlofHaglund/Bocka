@@ -1,5 +1,5 @@
-//! The left pane (`design/Left-Pane.md`, VL001, TA002, VL002, EV001): Pinned Views (an
-//! inactive placeholder), the default and custom views and the events (after the
+//! The left pane (`design/Left-Pane.md`, VL001, TA002, VL002, EV001): Pinned Views
+//! (VL004, only when something is pinned), the default and custom views and the events (after the
 //! custom views, with their dates), one link per tag of the user, the buttons
 //! that open the create-view and create-event dialogs, and at the bottom the
 //! templates icon, a link to the Templates page (TK008, EV002,
@@ -7,9 +7,10 @@
 //! to the settings page (APP001 to APP004, `design/settings.md`).
 //!
 //! Every link is built from a fixed view name or a handle; names of views and tags
-//! are user text and appear only as text nodes. Custom views and events (not the
-//! default views or tags) carry the context-menu hooks (`data-menu`, `contextmenu`
-//! and the menu keys) that open the shared menu with "Delete" (VL003).
+//! are user text and appear only as text nodes. Custom views, events and tags (not the
+//! default views) carry the context-menu hooks (`data-menu`, `contextmenu`
+//! and the menu keys) that open the shared menu with "Pin" (VL004) and, not for
+//! tags, "Delete" (VL003).
 //!
 //! On mobile (at most 700px, `design/Home-Screen.md` "Mobile") the pane is hidden
 //! behind the hamburger button [`MenuButton`] and opens as a full-screen menu with
@@ -24,7 +25,7 @@ use super::{
     date_picker::short_date,
 };
 use crate::tasks::{
-    api::{EventLink, TagView, ViewLink},
+    api::{EventLink, PinnedItem, TagView, ViewLink},
     views::View,
 };
 
@@ -32,8 +33,8 @@ use crate::tasks::{
 /// on the settings and templates pages, where the settings link, or with
 /// `templates_page` the templates link, is marked instead),
 /// `views`, `events` and `tags` come with the task list; `today` shortens the
-/// event dates. Pinned Views is a heading with an
-/// empty list: no handler, no form, no server function (GAP-47).
+/// event dates. `pinned` is listed first under "Pinned Views", which is left out
+/// when nothing is pinned (VL004).
 /// `menu_open` is the mobile menu state shared with [`MenuButton`]: the pane gets
 /// the class `open`, its close button and Escape set it to false (Escape also
 /// returns focus to the hamburger), and so does a click on any link in it.
@@ -41,6 +42,7 @@ use crate::tasks::{
 pub fn LeftPane(
     current: Option<View>,
     menu_open: RwSignal<bool>,
+    pinned: Vec<PinnedItem>,
     views: Vec<ViewLink>,
     events: Vec<EventLink>,
     tags: Vec<TagView>,
@@ -67,78 +69,32 @@ pub fn LeftPane(
             }
         })
         .collect_view();
-    let custom = {
-        let current_value = current_value.clone();
+    // A pinned view, event or tag is listed only under "Pinned Views" (VL004).
+    let is_pinned = |item: &PinnedItem| pinned.contains(item);
+    let custom: Vec<PinnedItem> = views.into_iter().map(PinnedItem::View).collect();
+    let events: Vec<PinnedItem> = events.into_iter().map(PinnedItem::Event).collect();
+    let tags: Vec<PinnedItem> = tags.into_iter().map(PinnedItem::Tag).collect();
+    let links = |items: Vec<PinnedItem>, pinned: bool| {
+        items
+            .into_iter()
+            .map(|item| pane_item(item, pinned, &current_value, &today, on_menu))
+            .collect_view()
+    };
+    let unpinned = |items: Vec<PinnedItem>| {
+        links(
+            items.into_iter().filter(|item| !is_pinned(item)).collect(),
+            false,
+        )
+    };
+    let custom = unpinned(custom);
+    let event_links = unpinned(events);
+    let tag_links = unpinned(tags);
+    let pinned_list = (!pinned.is_empty()).then(|| {
         view! {
-            <For each=move || views.clone() key=|v| v.clone() children=move |v| {
-                let value = format!("custom:{}", v.id);
-                let is_current = value == current_value;
-                let (mouse, key) = (
-                    MenuTarget::View { id: v.id.clone(), name: v.name.clone() },
-                    MenuTarget::View { id: v.id.clone(), name: v.name.clone() },
-                );
-                view! {
-                    <li data-menu=""
-                        on:contextmenu=move |ev| on_menu.run(MenuRequest::from_mouse(&ev, mouse.clone()))>
-                        <a href=format!("/?view={value}") aria-current=is_current.then_some("page")
-                            on:keydown=move |ev| {
-                                if let Some(request) = MenuRequest::from_key(&ev, key.clone()) {
-                                    on_menu.run(request);
-                                }
-                            }>
-                            {v.name}
-                        </a>
-                    </li>
-                }
-            }/>
+            <h2>"Pinned Views"</h2>
+            <ul class="pane-list">{links(pinned.clone(), true)}</ul>
         }
-    };
-    let event_links = {
-        let current_value = current_value.clone();
-        view! {
-            <For each=move || events.clone() key=|e| e.clone() children=move |e| {
-                let value = format!("event:{}", e.id);
-                let is_current = value == current_value;
-                let dates = format!(
-                    "{} – {}",
-                    short_date(&e.start_date, &today),
-                    short_date(&e.end_date, &today)
-                );
-                let (mouse, key) = (
-                    MenuTarget::Event { id: e.id.clone(), name: e.name.clone() },
-                    MenuTarget::Event { id: e.id.clone(), name: e.name.clone() },
-                );
-                view! {
-                    <li data-menu=""
-                        on:contextmenu=move |ev| on_menu.run(MenuRequest::from_mouse(&ev, mouse.clone()))>
-                        <a href=format!("/?view={value}") aria-current=is_current.then_some("page")
-                            on:keydown=move |ev| {
-                                if let Some(request) = MenuRequest::from_key(&ev, key.clone()) {
-                                    on_menu.run(request);
-                                }
-                            }>
-                            {e.name}
-                            <span class="muted pane-dates">{dates}</span>
-                        </a>
-                    </li>
-                }
-            }/>
-        }
-    };
-    let tag_links = view! {
-        <For each=move || tags.clone() key=|t| t.clone() children=move |t| {
-            let value = format!("tag:{}", t.id);
-            let is_current = value == current_value;
-            let text = format!("#{}", t.name);
-            view! {
-                <li>
-                    <a href=format!("/?view={value}") aria-current=is_current.then_some("page")>
-                        {text}
-                    </a>
-                </li>
-            }
-        }/>
-    };
+    });
     view! {
         <nav id=PANE_ID class="left-pane" class:open=move || menu_open.get() aria-label="Views"
             on:keydown=move |ev| {
@@ -163,8 +119,7 @@ pub fn LeftPane(
                     menu_open.set(false);
                     browser::focus_id(MENU_BUTTON_ID);
                 }>"×"</button>
-            <h2>"Pinned Views"</h2>
-            <ul class="pane-list"></ul>
+            {pinned_list}
             <h2>"Views"</h2>
             <ul class="pane-list">{defaults}{custom}{event_links}</ul>
             <h2>"Tags"</h2>
@@ -180,6 +135,62 @@ pub fn LeftPane(
                 <SettingsLink current=settings_current/>
             </div>
         </nav>
+    }
+}
+
+/// One link of the pane with its context menu (right-click, long press, menu key):
+/// a custom view, an event with its dates, or a tag as `#name`. `current` is the
+/// value of the view being shown.
+fn pane_item(
+    item: PinnedItem,
+    pinned: bool,
+    current: &str,
+    today: &str,
+    on_menu: Callback<MenuRequest>,
+) -> impl IntoView + use<> {
+    let (value, text, dates, target) = match item {
+        PinnedItem::View(ViewLink { id, name }) => (
+            format!("custom:{id}"),
+            name.clone(),
+            None,
+            MenuTarget::View { id, name, pinned },
+        ),
+        PinnedItem::Event(event) => (
+            format!("event:{}", event.id),
+            event.name.clone(),
+            Some(format!(
+                "{} – {}",
+                short_date(&event.start_date, today),
+                short_date(&event.end_date, today)
+            )),
+            MenuTarget::Event {
+                id: event.id,
+                name: event.name,
+                pinned,
+            },
+        ),
+        PinnedItem::Tag(TagView { id, name }) => (
+            format!("tag:{id}"),
+            format!("#{name}"),
+            None,
+            MenuTarget::Tag { id, pinned },
+        ),
+    };
+    let is_current = value == current;
+    let on_key = target.clone();
+    view! {
+        <li data-menu=""
+            on:contextmenu=move |ev| on_menu.run(MenuRequest::from_mouse(&ev, target.clone()))>
+            <a href=format!("/?view={value}") aria-current=is_current.then_some("page")
+                on:keydown=move |ev| {
+                    if let Some(request) = MenuRequest::from_key(&ev, on_key.clone()) {
+                        on_menu.run(request);
+                    }
+                }>
+                {text}
+                {dates.map(|dates| view! { <span class="muted pane-dates">{dates}</span> })}
+            </a>
+        </li>
     }
 }
 

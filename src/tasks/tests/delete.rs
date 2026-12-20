@@ -1,7 +1,7 @@
 //! Database tests for deleting tasks and undo (TK007) and deleting views and events
 //! (VL003), written from `user-stories/TK007-Delete-Tasks.md`,
-//! `user-stories/VL003-Delete-View.md`, `design/deleting.md` and `known-gaps.md`
-//! AS-58 to AS-60. HTTP checks (Origin, session, status codes, markup) are in
+//! `user-stories/VL003-Delete-View.md`, and `design/deleting.md`.
+//! HTTP checks (Origin, session, status codes, markup) are in
 //! `http/delete.rs`.
 
 use sqlx::PgPool;
@@ -16,7 +16,7 @@ use crate::{
         custom_views::ViewForm,
         delete::{UNDO_SECS, delete_task, purge_expired, undo_delete_task},
         error::TaskError,
-        event_store::{create_event, delete_event},
+        event_store::{create_event, delete_event, delete_event_at},
         events::EventForm,
         recurrence::RecurFields,
         service::{NewTask, create as create_task, set_completed},
@@ -38,6 +38,7 @@ const WEEKLY_MON: RecurFields<'static> = RecurFields {
     weekday: "1",
     month: "",
     day: "",
+    until: "",
 };
 
 /// A recurring weekly task due `due` with optional title tags; returns (id, handle).
@@ -370,7 +371,7 @@ async fn undo_restores_completion(pool: PgPool) {
     assert_eq!(record(&pool, &rec).await, before);
 }
 
-/// TK007 (AS-60): if the tag name exists again under another id, undo uses that tag
+/// TK007: if the tag name exists again under another id, undo uses that tag
 /// (no duplicate, no failure).
 #[sqlx::test]
 async fn undo_reuses_an_existing_tag_of_the_same_name(pool: PgPool) {
@@ -551,7 +552,7 @@ async fn undo_at_the_tag_limit_creates_nothing(pool: PgPool) {
     assert_eq!(count(&pool).await, 1);
 }
 
-/// TK007 (AS-60): if a task has the old handle again, undo is `undo_gone`, nothing
+/// TK007: if a task has the old handle again, undo is `undo_gone`, nothing
 /// is overwritten and the token stays until it expires.
 #[sqlx::test]
 async fn undo_over_a_task_with_the_same_handle_is_undo_gone(pool: PgPool) {
@@ -679,7 +680,7 @@ async fn purge_removes_only_snapshots_older_than_sixty_seconds(pool: PgPool) {
     assert_eq!(purge_expired(&pool, Some(far)).await.unwrap(), 3);
 }
 
-/// TK007 (AS-60): a restore of a backup clears the undo snapshots, so an old
+/// TK007: a restore of a backup clears the undo snapshots, so an old
 /// token cannot bring a task back over the restored data.
 #[sqlx::test]
 async fn a_restore_clears_the_undo_snapshots(pool: PgPool) {
@@ -834,10 +835,11 @@ async fn delete_event_removes_it_its_links_and_pauses(pool: PgPool) {
     assert_eq!(code(&delete_event(&pool, &ev).await), "view_gone");
 }
 
-/// VL003-A4: deleting an event changes no task date, and a later check no longer
-/// skips the event's period (compare `checking_a_paused_task_skips_the_period`).
+/// VL003-A4: deleting an event moves only the task back that the event had moved
+/// (EV003; more in `edit_event.rs`), and a later check no longer skips the event's
+/// period (compare `checking_a_paused_task_skips_the_period`).
 #[sqlx::test]
-async fn deleting_an_event_keeps_dates_and_stops_skipping(pool: PgPool) {
+async fn deleting_an_event_moves_its_tasks_back_and_stops_skipping(pool: PgPool) {
     let (_, kept) = recurring(&pool, "kept", "2026-11-09").await;
     let (_, control) = recurring(&pool, "control", "2026-11-09").await;
     let (_, inside) = recurring(&pool, "inside", "2026-11-16").await;
@@ -854,21 +856,11 @@ async fn deleting_an_event_keeps_dates_and_stops_skipping(pool: PgPool) {
     // The creation moved `inside` after the period; `kept` is due before it.
     let moved = due_of(&pool, &inside).await;
     assert_eq!(moved.as_deref(), Some("2026-11-23"));
-    let before = dump(&pool).await;
-    let tasks_before: Vec<(Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT due_date::text, start_date::text FROM tasks ORDER BY id")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    delete_event(&pool, &ev).await.unwrap();
-    let tasks_after: Vec<(Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT due_date::text, start_date::text FROM tasks ORDER BY id")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    assert_eq!(tasks_after, tasks_before, "task dates unchanged");
-    assert_ne!(dump(&pool).await, before);
-    assert_eq!(due_of(&pool, &inside).await, moved);
+    delete_event_at(&pool, &ev, Some(NOW)).await.unwrap();
+    assert_eq!(due_of(&pool, &inside).await.as_deref(), Some("2026-11-16"));
+    for h in [&kept, &control] {
+        assert_eq!(due_of(&pool, h).await.as_deref(), Some("2026-11-09"));
+    }
     for h in [&kept, &control] {
         set_completed(&pool, h, true, "2026-11-09", "UTC", Some(NOW))
             .await
@@ -970,4 +962,42 @@ async fn undo_keeps_several_weekdays(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(stored, "135");
+}
+
+/// TK007: undo of a deleted task keeps the last day of its rule, also of a rule that
+/// has ended, which unchecking then brings back.
+#[sqlx::test]
+async fn undo_keeps_the_last_day(pool: PgPool) {
+    for ended in [false, true] {
+        let new = NewTask {
+            title: "course",
+            due: "2026-11-09",
+            recur: RecurFields {
+                until: "2026-11-15",
+                ..WEEKLY_MON
+            },
+            ..Default::default()
+        };
+        let id = create_task(&pool, &new, Some(NOW)).await.unwrap();
+        let handle = handle_of(&pool, id).await;
+        if ended {
+            set_completed(&pool, &handle, true, "2026-11-09", "UTC", Some(NOW))
+                .await
+                .unwrap();
+        }
+        let before = record(&pool, &handle).await;
+        assert!(before.contains("\"until\":\"2026-11-15\""), "{before}");
+        assert!(before.contains(&format!("\"active\":{}", !ended)));
+        let token = delete_task(&pool, &handle).await.unwrap();
+        undo_delete_task(&pool, &token, None).await.unwrap();
+        assert_eq!(record(&pool, &handle).await, before);
+        if ended {
+            set_completed(&pool, &handle, false, "", "UTC", Some(NOW))
+                .await
+                .unwrap();
+            let after = record(&pool, &handle).await;
+            assert!(after.contains("\"active\":true"), "{after}");
+            assert!(after.contains("\"until\":\"2026-11-15\""), "{after}");
+        }
+    }
 }

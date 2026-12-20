@@ -79,19 +79,21 @@ fn group<K: std::hash::Hash + Eq>(rows: Vec<(K, String)>) -> HashMap<K, Vec<Stri
 
 /// All tags, oldest first.
 async fn read_tags(conn: &mut PgConnection) -> Result<Vec<v1::Tag>, sqlx::Error> {
-    let rows: Vec<(String, String, String)> = sqlx::query_as(concat!(
+    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(concat!(
         "SELECT public_id::text, name, ",
-        "to_json(created_at AT TIME ZONE 'UTC') #>> '{}'",
+        "to_json(created_at AT TIME ZONE 'UTC') #>> '{}', ",
+        "to_json(pinned_at AT TIME ZONE 'UTC') #>> '{}'",
         " FROM tags ORDER BY created_at, public_id"
     ))
     .fetch_all(&mut *conn)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(id, name, created)| v1::Tag {
+        .map(|(id, name, created, pinned)| v1::Tag {
             id: Some(id),
             name: Some(name),
             created_at: Some(with_zone(&created)),
+            pinned_at: pinned.as_deref().map(with_zone),
         })
         .collect())
 }
@@ -112,7 +114,7 @@ type TaskRow = (
 );
 
 /// One recurrence row: task id, kind, n, unit, weekday, month, day, anchor, active,
-/// previous due and start date.
+/// previous due and start date, last day, due date without pauses and moved due date.
 type RuleRow = (
     i64,
     String,
@@ -123,6 +125,9 @@ type RuleRow = (
     Option<i32>,
     String,
     bool,
+    Option<String>,
+    Option<String>,
+    Option<String>,
     Option<String>,
     Option<String>,
 );
@@ -166,7 +171,9 @@ async fn read_tasks(
     let mut tags = group(links);
     let rules: Vec<RuleRow> = sqlx::query_as(
         "SELECT task_id, kind, n, unit, weekday, month, day, to_char(anchor, 'YYYY-MM-DD'),
-                active, to_char(prev_due_date, 'YYYY-MM-DD'), to_char(prev_start_date, 'YYYY-MM-DD')
+                active, to_char(prev_due_date, 'YYYY-MM-DD'), to_char(prev_start_date, 'YYYY-MM-DD'),
+                to_char(until, 'YYYY-MM-DD'), to_char(unpaused_due_date, 'YYYY-MM-DD'),
+                to_char(moved_due_date, 'YYYY-MM-DD')
            FROM task_recurrence WHERE $1::bigint IS NULL OR task_id = $1",
     )
     .bind(only)
@@ -175,7 +182,22 @@ async fn read_tasks(
     let mut rules: HashMap<i64, v1::Recurrence> = rules
         .into_iter()
         .map(
-            |(id, kind, n, unit, weekday, month, day, anchor, active, prev_due, prev_start)| {
+            |(
+                id,
+                kind,
+                n,
+                unit,
+                weekday,
+                month,
+                day,
+                anchor,
+                active,
+                prev_due,
+                prev_start,
+                until,
+                unpaused,
+                moved,
+            )| {
                 let number = |v: Option<i32>| v.map(i64::from);
                 // The first weekday, and the whole list only when there are more.
                 let mut weekdays: Vec<i64> = weekday
@@ -198,6 +220,9 @@ async fn read_tasks(
                     active: Some(active),
                     prev_due_date: prev_due,
                     prev_start_date: prev_start,
+                    unpaused_due_date: unpaused,
+                    moved_due_date: moved,
+                    until,
                 };
                 (id, rule)
             },
@@ -251,6 +276,7 @@ type ViewRow = (
     Option<String>,
     Option<i32>,
     String,
+    Option<String>,
 );
 
 /// All custom views with their tags, oldest first.
@@ -260,7 +286,8 @@ async fn read_views(conn: &mut PgConnection) -> Result<Vec<v1::View>, sqlx::Erro
                 to_char(start_from, 'YYYY-MM-DD'), to_char(start_to, 'YYYY-MM-DD'),
                 to_char(due_from, 'YYYY-MM-DD'), to_char(due_to, 'YYYY-MM-DD'),
                 window_basis, window_days, ",
-        "to_json(created_at AT TIME ZONE 'UTC') #>> '{}'",
+        "to_json(created_at AT TIME ZONE 'UTC') #>> '{}', ",
+        "to_json(pinned_at AT TIME ZONE 'UTC') #>> '{}'",
         " FROM views ORDER BY created_at, public_id"
     ))
     .fetch_all(&mut *conn)
@@ -275,7 +302,7 @@ async fn read_views(conn: &mut PgConnection) -> Result<Vec<v1::View>, sqlx::Erro
     Ok(rows
         .into_iter()
         .map(
-            |(id, public_id, name, mode, sf, st, df, dt, basis, days, created)| v1::View {
+            |(id, public_id, name, mode, sf, st, df, dt, basis, days, created, pinned)| v1::View {
                 id: Some(public_id),
                 name: Some(name),
                 match_mode: Some(mode),
@@ -287,18 +314,24 @@ async fn read_views(conn: &mut PgConnection) -> Result<Vec<v1::View>, sqlx::Erro
                 window_days: days.map(i64::from),
                 tags: tags.remove(&id).unwrap_or_default(),
                 created_at: Some(with_zone(&created)),
+                pinned_at: pinned.as_deref().map(with_zone),
             },
         )
         .collect())
 }
 
-/// All events with their tags, the tasks they pause and the stored task phases,
+/// One event row: internal id, public id, name, first and last day, creation and
+/// pin instant.
+type EventRow = (i64, String, String, String, String, String, Option<String>);
+
+/// All events with their tags, the active recurring tasks they pause and the stored task phases,
 /// oldest first.
 async fn read_events(conn: &mut PgConnection) -> Result<Vec<v1::Event>, sqlx::Error> {
-    let rows: Vec<(i64, String, String, String, String, String)> = sqlx::query_as(concat!(
+    let rows: Vec<EventRow> = sqlx::query_as(concat!(
         "SELECT id, public_id::text, name, to_char(start_date, 'YYYY-MM-DD'),
                 to_char(end_date, 'YYYY-MM-DD'), ",
-        "to_json(created_at AT TIME ZONE 'UTC') #>> '{}'",
+        "to_json(created_at AT TIME ZONE 'UTC') #>> '{}', ",
+        "to_json(pinned_at AT TIME ZONE 'UTC') #>> '{}'",
         " FROM events ORDER BY created_at, public_id"
     ))
     .fetch_all(&mut *conn)
@@ -311,7 +344,9 @@ async fn read_events(conn: &mut PgConnection) -> Result<Vec<v1::Event>, sqlx::Er
     .await?;
     let pause_links: Vec<(i64, String)> = sqlx::query_as(
         "SELECT p.event_id, t.public_id::text
-           FROM event_pauses p JOIN tasks t ON t.id = p.task_id",
+           FROM event_pauses p
+           JOIN tasks t ON t.id = p.task_id AND t.completed_at IS NULL
+           JOIN task_recurrence r ON r.task_id = t.id AND r.active",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -335,16 +370,19 @@ async fn read_events(conn: &mut PgConnection) -> Result<Vec<v1::Event>, sqlx::Er
     }
     Ok(rows
         .into_iter()
-        .map(|(id, public_id, name, start, end, created)| v1::Event {
-            id: Some(public_id),
-            name: Some(name),
-            start_date: Some(start),
-            end_date: Some(end),
-            tags: tags.remove(&id).unwrap_or_default(),
-            pauses: pauses.remove(&id).unwrap_or_default(),
-            phases: phases.remove(&id).unwrap_or_default(),
-            created_at: Some(with_zone(&created)),
-        })
+        .map(
+            |(id, public_id, name, start, end, created, pinned)| v1::Event {
+                id: Some(public_id),
+                name: Some(name),
+                start_date: Some(start),
+                end_date: Some(end),
+                tags: tags.remove(&id).unwrap_or_default(),
+                pauses: pauses.remove(&id).unwrap_or_default(),
+                phases: phases.remove(&id).unwrap_or_default(),
+                created_at: Some(with_zone(&created)),
+                pinned_at: pinned.as_deref().map(with_zone),
+            },
+        )
         .collect())
 }
 

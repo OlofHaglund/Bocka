@@ -37,6 +37,32 @@ pub struct ViewLink {
     pub name: String,
 }
 
+/// A custom view with its conditions, for the edit dialog (VL005). The values are the
+/// field values of `create_view`, with the tags as handle and name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewDetail {
+    /// The view's handle.
+    pub id: String,
+    /// The view's name; render as text only.
+    pub name: String,
+    /// `all` or `any`.
+    pub match_mode: String,
+    /// The view's tags, sorted by name ignoring case.
+    pub tags: Vec<TagView>,
+    /// Start range, first day (`YYYY-MM-DD`, empty: none).
+    pub start_from: String,
+    /// Start range, last day.
+    pub start_to: String,
+    /// Due range, first day.
+    pub due_from: String,
+    /// Due range, last day.
+    pub due_to: String,
+    /// `due`, `start` or empty.
+    pub window_basis: String,
+    /// The number of days, or empty.
+    pub window_days: String,
+}
+
 /// An event as sent to the browser, for the pane, the event view's header and as
 /// the result of `create_event` (EV001).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -51,6 +77,34 @@ pub struct EventLink {
     pub end_date: String,
     /// How many recurring tasks the event pauses.
     pub paused: i64,
+}
+
+/// An event with its tags and paused tasks, for the edit dialog (EV003).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventDetail {
+    /// The event's handle.
+    pub id: String,
+    /// The event's name; render as text only.
+    pub name: String,
+    /// First day, `YYYY-MM-DD`.
+    pub start_date: String,
+    /// Last day, `YYYY-MM-DD`.
+    pub end_date: String,
+    /// The event's tags, sorted by name ignoring case.
+    pub tags: Vec<TagView>,
+    /// Handles of the active recurring tasks it pauses.
+    pub pauses: Vec<String>,
+}
+
+/// One entry of "Pinned Views" in the pane (VL004).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PinnedItem {
+    /// A custom view.
+    View(ViewLink),
+    /// An event.
+    Event(EventLink),
+    /// A main tag or sub tag.
+    Tag(TagView),
 }
 
 /// An active recurring task as sent to the browser for the event dialog's
@@ -224,6 +278,10 @@ pub struct TaskList {
     pub active: Vec<TaskView>,
     /// Tasks completed today that match the view.
     pub completed: Vec<TaskView>,
+    /// The pinned views, events and tags, first pinned first (pane, VL004). They are
+    /// also in `views`, `events` and `tags` (a sub tag is not); the pane shows each
+    /// only once.
+    pub pinned: Vec<PinnedItem>,
     /// The custom views, oldest first (pane).
     pub views: Vec<ViewLink>,
     /// The events, oldest first (pane, listed after the custom views).
@@ -247,7 +305,7 @@ pub struct TaskList {
 /// spaces (the tags the view prefilled); `#word` tokens in `title` become tags too.
 /// `recur`, `recur_n`, `recur_unit`, `recur_weekday`, `recur_month` and `recur_day`
 /// are the repeat rule (`design/recurrence.md`; missing or empty `recur` means
-/// no rule). `remind_at` is the reminder time `HH:MM` (`design/reminders.md`;
+/// no rule); `recur_until` is its last day (missing or empty: forever). `remind_at` is the reminder time `HH:MM` (`design/reminders.md`;
 /// missing or empty means none). `event` and `phase` (EV001 phases; optional) are
 /// an event handle and a phase word: when the new task is part of that event (it
 /// has one of the event's tags or their sub tags), its phase row is written in the
@@ -268,6 +326,7 @@ pub async fn create_task(
     recur_weekday: Option<String>,
     recur_month: Option<String>,
     recur_day: Option<String>,
+    recur_until: Option<String>,
     remind_at: Option<String>,
     event: Option<String>,
     phase: Option<String>,
@@ -284,6 +343,7 @@ pub async fn create_task(
         recur_weekday,
         recur_month,
         recur_day,
+        recur_until,
     );
     let new = service::NewTask {
         title: &title,
@@ -418,6 +478,7 @@ pub async fn update_task_dates(
     recur_weekday: Option<String>,
     recur_month: Option<String>,
     recur_day: Option<String>,
+    recur_until: Option<String>,
     remind_at: Option<String>,
 ) -> Result<TaskDetail, ServerFnError> {
     use crate::tasks::{edit, http, recurrence::RecurText};
@@ -429,6 +490,7 @@ pub async fn update_task_dates(
         recur_weekday,
         recur_month,
         recur_day,
+        recur_until,
     );
     edit::update_dates(
         &caller.state.pool,

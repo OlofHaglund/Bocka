@@ -14,7 +14,7 @@ Flow (design in [login-screen.md](../design/login-screen.md)):
    session), and the setup server function refuses.
 
 The owner decided that setup has **no guard**: the first visitor of a fresh
-instance sets the password (accepted gap, see known-gaps.md). There is one
+instance sets the password (accepted, see SECURITY.md). There is one
 owner and no user accounts.
 
 ## Abuse Cases
@@ -67,12 +67,12 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 
 | Abuse case | Preventive | Detective |
 |---|---|---|
-| A1 | None in the app (owner decision: no guard, GAP-61). Operational: open the instance right after deploy, or deploy without a public route until setup is done (README). | Setup is logged with time and client IP; the owner sees `/login` instead of `/setup` if someone else was first. |
+| A1 | None in the app (owner decision: no guard, SECURITY.md). Operational: open the instance right after deploy, or deploy without a public route until setup is done (installation guide). | Setup is logged with time and client IP; the owner sees `/login` instead of `/setup` if someone else was first. |
 | A2 | One statement stores the hash only when none exists (`UPDATE instance SET password_hash = $1 WHERE id = 1 AND password_hash IS NULL`); zero rows updated means "already set up": nothing is written and the request redirects to `/login`. The check runs again after hashing, so a race has exactly one winner. | Log refused setup attempts with IP. |
 | A3 | Password 12–128 characters (same rules as change password, AU007); argon2id. | Throttled login failures are logged (AU002). |
 | A4 | Body size limit; length check before hashing; the argon2 semaphore (`password.rs`); setup after setup is refused before hashing; per-IP throttle on setup attempts (shared with login failures). | Log rejected validation counts. |
 | A5 | Origin check on the setup `POST`; `SameSite=Lax` cookie. | Log Origin rejections. |
-| A6 | Passwords are never logged, never placed in a URL and never echoed; the form clears both fields after an error. | Code review; test that the response does not contain the password. |
+| A6 | Passwords are never logged, never placed in a URL and never echoed; the form clears both fields after an error. | Code review; test that the response does not contain the password; the smoke test searches the server log for it. |
 
 ### Validation checks (tests)
 - Fresh database: `/` and `/login` redirect to `/setup`; `/setup` shows the form.
@@ -82,7 +82,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - Two concurrent setup requests with different passwords: exactly one is stored, the other request is refused, no 500.
 - Setup `POST` with a foreign, `null` or missing `Origin` stores nothing.
 - The setup response and log contain no password.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

@@ -21,6 +21,7 @@ pub fn error_message(code: &str) -> &'static str {
 pub fn notice_message(code: &str) -> Option<&'static str> {
     match code {
         "password_changed" => Some("Password changed."),
+        "others_logged_out" => Some("Logged out on all other devices."),
         _ => None,
     }
 }

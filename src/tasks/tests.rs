@@ -19,9 +19,13 @@ mod create;
 mod delay;
 mod delete;
 mod edit;
+mod edit_event;
+mod edit_tags;
+mod edit_view;
 mod events;
 mod http;
 mod list;
+mod many_pauses;
 mod phases;
 mod phases_unit;
 mod recurrence;
@@ -153,6 +157,26 @@ async fn handle_of(pool: &PgPool, id: i64) -> String {
         .fetch_one(pool)
         .await
         .unwrap()
+}
+
+/// Inserts `n` active tasks directly that repeat every Monday and are due on Monday
+/// 2026-11-16; returns their handles.
+async fn seed_mondays(pool: &PgPool, n: i64) -> Vec<String> {
+    sqlx::query_scalar(
+        "WITH made AS (
+             INSERT INTO tasks (title, due_date, created_at)
+             SELECT 'weekly ' || g, '2026-11-16', now() - interval '1 hour'
+               FROM generate_series(1, $1::bigint) AS g
+             RETURNING id, public_id),
+         rules AS (
+             INSERT INTO task_recurrence (task_id, kind, weekday, anchor)
+             SELECT id, 'weekly', '1', '2026-11-16' FROM made)
+         SELECT public_id::text FROM made ORDER BY id",
+    )
+    .bind(n)
+    .fetch_all(pool)
+    .await
+    .unwrap()
 }
 
 /// `completed_at` of the task with this handle as text (`None` when active).

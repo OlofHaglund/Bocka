@@ -1,9 +1,7 @@
-//! Security headers (`design/conventions.md`, "Security headers"; closes GAP-15):
+//! Security headers (`design/conventions.md`, "Security headers"):
 //! every kind of response carries the fixed headers and a Content-Security-Policy,
 //! pages carry a per-request nonce that every `<script` uses, and no inline style
-//! is rendered. The harness's `app()` does not add the outermost
-//! `security_headers::layer` or the `/healthz` router that `main.rs` adds, so
-//! [`full_app`] mirrors those two lines of `main.rs` here (test code only).
+//! is rendered.
 
 use axum::{Router, http::StatusCode, middleware::from_fn, routing::get};
 use leptos::{config::LeptosOptions, server_fn::ServerFn};
@@ -13,18 +11,12 @@ use super::harness::*;
 use crate::{
     auth::{
         api::{Login, Logout},
+        service::AuthState,
         session,
     },
     security_headers::{content_security_policy, layer},
     tasks::api::{CreateTask, ListTasks},
 };
-
-/// The router as `main.rs` builds it: harness router, `/healthz`, headers layer outermost.
-fn full_app(pool: &PgPool) -> Router {
-    app(pool)
-        .merge(crate::health::router(pool.clone()))
-        .layer(from_fn(layer))
-}
 
 /// Marks the instance as set up (dummy hash) and starts a session.
 async fn owner_session(pool: &PgPool) -> String {
@@ -162,7 +154,7 @@ fn check_plain(label: &str, reply: &Reply) {
 /// The setup page (fresh instance) is a page with nonce and headers.
 #[sqlx::test]
 async fn setup_page_has_headers_and_nonce(pool: PgPool) {
-    let router = full_app(&pool);
+    let router = app(&pool);
     let reply = send(&router, Call::get("/setup")).await;
     assert_eq!(reply.status, StatusCode::OK);
     check_page("/setup", &reply);
@@ -171,7 +163,7 @@ async fn setup_page_has_headers_and_nonce(pool: PgPool) {
 /// Login, home, settings: pages with the nonce; the list view with a task row has no inline style.
 #[sqlx::test]
 async fn pages_have_headers_nonce_and_no_inline_style(pool: PgPool) {
-    let router = full_app(&pool);
+    let router = app(&pool);
     let token = owner_session(&pool).await;
     let login = send(&router, Call::get("/login")).await;
     assert_eq!(login.status, StatusCode::OK);
@@ -202,7 +194,7 @@ async fn pages_have_headers_nonce_and_no_inline_style(pool: PgPool) {
 /// Two page requests get different nonces, and each page uses its own.
 #[sqlx::test]
 async fn nonce_differs_per_request(pool: PgPool) {
-    let router = full_app(&pool);
+    let router = app(&pool);
     let token = owner_session(&pool).await;
     let mut seen = std::collections::HashSet::new();
     for _ in 0..5 {
@@ -217,7 +209,7 @@ async fn nonce_differs_per_request(pool: PgPool) {
 /// A logged-out `/` redirect carries the headers and no nonce.
 #[sqlx::test]
 async fn redirects_have_headers(pool: PgPool) {
-    let router = full_app(&pool);
+    let router = app(&pool);
     let fresh = send(&router, Call::get("/")).await;
     assert!(fresh.status.is_redirection());
     check_plain("/ on fresh instance", &fresh);
@@ -230,7 +222,7 @@ async fn redirects_have_headers(pool: PgPool) {
 /// Server function answers, success and error, carry the headers without a nonce.
 #[sqlx::test]
 async fn server_functions_have_headers(pool: PgPool) {
-    let router = full_app(&pool);
+    let router = app(&pool);
     let token = owner_session(&pool).await;
     let list = send(
         &router,
@@ -286,7 +278,7 @@ async fn server_functions_have_headers(pool: PgPool) {
 /// The backup download and the restore refusals carry the headers.
 #[sqlx::test]
 async fn backup_and_restore_have_headers(pool: PgPool) {
-    let router = full_app(&pool);
+    let router = app(&pool);
     let token = owner_session(&pool).await;
     let ok = send(&router, Call::get("/settings/backup.json").session(&token)).await;
     assert_eq!(ok.status, StatusCode::OK);
@@ -322,7 +314,7 @@ async fn backup_and_restore_have_headers(pool: PgPool) {
 /// `/healthz`, a 404 (logged in and out), and the static `/sw.js`.
 #[sqlx::test]
 async fn health_404_and_static_files_have_headers(pool: PgPool) {
-    let router = full_app(&pool);
+    let router = app(&pool);
     let health = send(&router, Call::get("/healthz")).await;
     assert_eq!(health.status, StatusCode::OK);
     check_plain("/healthz", &health);
@@ -460,10 +452,10 @@ async fn cache_control_defaults_to_no_cache() {
     }
 }
 
-/// The scripts and WebAssembly, routed as in `main.rs`, are revalidated: 304 while the
+/// The scripts and WebAssembly are revalidated: 304 while the
 /// browser's copy is current, the new file once it is older.
-#[tokio::test]
-async fn site_package_answers_304_to_a_current_copy() {
+#[sqlx::test]
+async fn site_package_answers_304_to_a_current_copy(pool: PgPool) {
     // A directory of its own: `target/site` may be missing or being rebuilt.
     let root = std::env::temp_dir().join(format!("bocka-site-{}", std::process::id()));
     std::fs::create_dir_all(root.join("pkg")).unwrap();
@@ -472,12 +464,8 @@ async fn site_package_answers_304_to_a_current_copy() {
         .output_name("bocka")
         .site_root(root.to_str().unwrap())
         .build();
-    let router = Router::new()
-        .route_service(
-            &leptos_axum::site_pkg_dir_service_route_path(&options),
-            leptos_axum::site_pkg_dir_service(&options),
-        )
-        .layer(from_fn(layer));
+    let state = AuthState::new(pool, false).unwrap();
+    let router = crate::router::build(state, options);
     let since = |date: &str| {
         let mut call = Call::get("/pkg/bocka.js");
         call.extra.push(("if-modified-since", date.to_owned()));

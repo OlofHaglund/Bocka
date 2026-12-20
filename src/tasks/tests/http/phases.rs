@@ -10,7 +10,7 @@ use leptos::server_fn::ServerFn;
 use sqlx::PgPool;
 
 use super::{
-    BAD_ORIGINS, Call, api, enc, invalid_cookies, login,
+    BAD_ORIGINS, Call, MALFORMED, api, enc, invalid_cookies, login,
     pages::{attr, markup, tag_with, tags},
     redirects_to, send, world,
 };
@@ -198,10 +198,11 @@ async fn set_phase_refusals_over_http(pool: PgPool) {
         assert_eq!(r.body, format!("ServerError|{code}"));
         assert_eq!(ph_world(&pool).await, before, "{code}");
     }
-    // Missing fields are a client error (or GAP-49's 500), nothing written.
+    // Missing fields are a 400 with the fixed text, nothing written.
     for b in ["task=x", "", "phase=during"] {
         let r = send(&router, api(SetTaskEventPhase::PATH, b, &token)).await;
-        assert_ne!(r.status, StatusCode::OK, "{b:?}");
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{b:?}");
+        assert_eq!(r.body, MALFORMED, "{b:?}");
     }
     assert_eq!(ph_world(&pool).await, before);
 }
@@ -598,7 +599,8 @@ async fn hostile_event_names_in_the_detail(pool: PgPool) {
     let detail: serde_json::Value = serde_json::from_str(&r.body).unwrap();
     assert_eq!(detail["events"][0]["name"], name);
     assert_eq!(detail["events"][0]["id"], ev.as_str());
-    // The component's markup (browser-rendered; GAP-52): the name is a child of
+    // The component's markup (rendered in the browser, which is not tested
+    // automatically): the name is a child of
     // the label, the id comes from the handle.
     let source = include_str!("../../../pages/task_dialog.rs");
     let body = source

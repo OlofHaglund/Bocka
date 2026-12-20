@@ -194,7 +194,11 @@ fn TaskRow(
                     }
                 }
             }
-            on:contextmenu=move |ev| on_menu.run(MenuRequest::from_mouse(&ev, mouse_target.clone()))>
+            on:contextmenu=move |ev| {
+                // A subtask's row is inside its parent's, which would open its own menu.
+                ev.stop_propagation();
+                on_menu.run(MenuRequest::from_mouse(&ev, mouse_target.clone()));
+            }>
             {drag_handle}
             <ActionForm action=check attr:class="task-check">
                 <input type="hidden" name="task" value=id/>

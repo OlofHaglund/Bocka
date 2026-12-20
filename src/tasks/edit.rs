@@ -4,7 +4,7 @@
 //! One function per field group, each changing only its own columns and
 //! `updated_at`. None touches `completed_at`, `created_at`, `public_id` or
 //! so an edit never moves a task into or out of the completed-today
-//! area. A malformed or unknown handle is [`TaskError::Gone`] in every case. The last write wins (GAP-55). Text is never
+//! area. A malformed or unknown handle is [`TaskError::Gone`] in every case. The last write wins (`design/task-model.md`). Text is never
 //! logged, only lengths.
 
 use sqlx::{PgConnection, PgPool};
@@ -13,7 +13,7 @@ use super::{
     api::TaskDetail,
     error::TaskError,
     phase_store, recur_store,
-    recurrence::{RecurFields, parse_recurrence},
+    recurrence::{RecurFields, parse_recurrence, parse_until},
     service::{find_task, lock_instance},
     subtask_store,
     subtasks::check_rule,
@@ -54,7 +54,7 @@ pub(super) async fn load_detail(
     let recurrence = recur_store::load(conn, task_id)
         .await?
         .filter(|stored| stored.active)
-        .map(|stored| stored.rule.to_spec());
+        .map(|stored| stored.to_spec());
     let events = phase_store::events_of_task(conn, task_id).await?;
     let parent = subtask_store::parent_of(conn, task_id).await?;
     let subtasks = if parent.is_some() {
@@ -170,7 +170,7 @@ pub(super) fn date_text(date: Option<CalDate>) -> Option<String> {
 /// and `updated_at`. A rule that is new or changed, or any change of the dates,
 /// starts the rule afresh: the anchor is the due date, the undo information and
 /// `last_completed_at` are cleared. Saving the same values again changes nothing
-/// of that.
+/// of that, and neither does a change of only the rule's last day.
 pub async fn update_dates(
     pool: &PgPool,
     handle: &str,
@@ -180,7 +180,9 @@ pub async fn update_dates(
     raw_remind: &str,
 ) -> Result<TaskDetail, TaskError> {
     let (due, start) = validate_dates(raw_due, raw_start).map_err(TaskError::from)?;
-    let rule = parse_recurrence(raw_recur, due).inspect_err(|e| {
+    let recur =
+        parse_recurrence(raw_recur, due).and_then(|rule| Ok((rule, parse_until(raw_recur)?)));
+    let (rule, until) = recur.inspect_err(|e| {
         leptos::logging::warn!("dates rejected: code={}", TaskError::Recur(*e).code());
     })?;
     let remind = validate_remind(raw_remind, due).inspect_err(|e| {
@@ -206,10 +208,11 @@ pub async fn update_dates(
         .bind(task_id)
         .fetch_one(&mut *tx)
         .await?;
-    let old_rule = recur_store::load(&mut tx, task_id)
+    let old = recur_store::load(&mut tx, task_id)
         .await?
-        .filter(|stored| stored.active)
-        .map(|stored| stored.rule);
+        .filter(|stored| stored.active);
+    let old_rule = old.map(|stored| stored.rule);
+    let until_same = old.and_then(|stored| stored.until) == until;
     let remind_text = remind.map(|r| r.to_string());
     let reminder_same = old_due == date_text(due) && old_remind == remind_text;
     let unchanged = old_due == date_text(due) && old_start == date_text(start) && old_rule == rule;
@@ -230,8 +233,9 @@ pub async fn update_dates(
     .execute(&mut *tx)
     .await?;
     match (rule, due) {
-        _ if unchanged => {}
-        (Some(rule), Some(due)) => recur_store::save(&mut tx, task_id, rule, due).await?,
+        _ if unchanged && until_same => {}
+        _ if unchanged => recur_store::set_until(&mut tx, task_id, until).await?,
+        (Some(rule), Some(due)) => recur_store::save(&mut tx, task_id, rule, until, due).await?,
         _ => recur_store::delete(&mut tx, task_id).await?,
     }
     let detail = load_detail(&mut tx, task_id).await?;

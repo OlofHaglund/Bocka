@@ -18,6 +18,7 @@ use crate::tasks::{
     events::EventForm,
     list::list,
     phase_store::set_phase,
+    phases::{Phase, marker},
     service::{InEvent, NewTask, create_in_event},
     tag_store::{add_task_tag, remove_task_tag},
     template_store::{save_event_as_template, save_event_template},
@@ -1040,38 +1041,75 @@ async fn save_as_template_caps_after_days(pool: PgPool) {
     assert_eq!(by("early"), (Some(365), "before".into()));
 }
 
-/// A During line saved for a long template, used with a shorter event (the dialog
-/// lets the owner change the end), still gets the During row; its due date is
-/// computed from the start and may fall after the end (a warning marker only).
+/// templates.md "Using an event template": a 7-day template used for a 3-day event
+/// (the dialog lets the owner change the end) gives During lines the date start + N
+/// but at most the last day, so no task is marked as outside its phase. At full
+/// length and for a longer event the dates are the plain start + N. The After line
+/// follows the real end, and the template keeps its length and numbers.
 #[sqlx::test]
-async fn a_template_used_for_a_shorter_event(pool: PgPool) {
+async fn a_template_used_for_shorter_and_longer_events(pool: PgPool) {
     let (_, trip) = insert_tag(&pool, "Trip").await;
     let form = EventTemplateForm {
-        name: "Long",
+        name: "Trip",
         length: "7",
         tags: &trip,
         pauses: "",
-        tasks: "during\t6\tLast day",
+        tasks: "during\t1\tA one\nduring\t2\tB two\nduring\t6\tC six\nduring\t\tD none\nafter\t0\tE after",
     };
     let t = save_event_template(&pool, "", &form, Some(NOW - 5000))
         .await
         .unwrap();
-    let form = EventForm {
-        name: "Short",
-        start: "2027-01-10",
-        end: "2027-01-11",
-        tags: &trip,
-        pauses: "",
+    let templates = || async {
+        let all = crate::tasks::template_store::list(&pool).await.unwrap();
+        format!("{all:?}")
     };
-    let r = create_event_from(&pool, &form, Some(&t.id), Some(NOW)).await;
-    assert_eq!(code(&r), "ok");
-    let got: (Option<String>, String) = sqlx::query_as(
-        "SELECT t.due_date::text, p.phase FROM tasks t JOIN event_task_phases p ON p.task_id = t.id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(got, (Some("2027-01-16".into()), "during".into()));
+    let before = templates().await;
+    // Name, end, and the due dates of the lines; the start is 2027-01-10.
+    let cases = [
+        ("Short", "2027-01-12", ["11", "12", "12", "", "13"]),
+        ("Full", "2027-01-16", ["11", "12", "16", "", "17"]),
+        ("Long", "2027-01-20", ["11", "12", "16", "", "21"]),
+    ];
+    for (i, (name, end, days)) in (0..).zip(cases) {
+        // A tag per event, so each event view lists only its own tasks.
+        let (_, tag) = insert_tag(&pool, name).await;
+        let form = EventForm {
+            name,
+            start: "2027-01-10",
+            end,
+            tags: &tag,
+            pauses: "",
+        };
+        let ev = create_event_from(&pool, &form, Some(&t.id), Some(NOW + 61 * i))
+            .await
+            .unwrap()
+            .id;
+        let mut shown = view(&pool, &ev).await.active;
+        shown.sort_by(|a, b| a.title.cmp(&b.title));
+        let got: Vec<(&str, Option<&str>, Option<&str>)> = shown
+            .iter()
+            .map(|t| (t.title.as_str(), t.due_date.as_deref(), t.phase.as_deref()))
+            .collect();
+        let due = days.map(|d| (!d.is_empty()).then(|| format!("2027-01-{d}")));
+        let want = [
+            ("A one", due[0].as_deref(), Some("during")),
+            ("B two", due[1].as_deref(), Some("during")),
+            ("C six", due[2].as_deref(), Some("during")),
+            ("D none", None, Some("during")),
+            ("E after", due[4].as_deref(), Some("after")),
+        ];
+        assert_eq!(got, want, "{name}");
+        for (title, due, phase) in got {
+            let phase = Phase::parse(phase.unwrap()).unwrap();
+            let want = due.is_none().then_some("No due date");
+            assert_eq!(
+                marker(phase, due, "2027-01-10", end),
+                want,
+                "{name} {title}"
+            );
+        }
+    }
+    assert_eq!(templates().await, before);
 }
 
 /// An After line that would fall past 2100-12-31 fails the whole create with

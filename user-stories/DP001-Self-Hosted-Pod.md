@@ -64,7 +64,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 
 ### DP001-A8 Instance claimed while it is being set up
 - **Actor:** Scanner or opportunist.
-- **Target asset:** The fresh instance (AU006-A1, GAP-61).
+- **Target asset:** The fresh instance (AU006-A1).
 - **Goal:** Complete `/setup` before the owner.
 - **Abuse path:** 1) The bundle publishes the app to the internet on first start. 2) The attacker opens `/setup` first.
 - **Impact:** H. **Likelihood:** M.
@@ -74,13 +74,13 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | Abuse case | Preventive | Detective |
 |---|---|---|
 | A1 | Postgres listens on `localhost` only, inside the pod's shared network namespace. Compose publishes no database port, and Kubernetes exposes only the app port in its Service. The database password is required, with no default. | The smoke test checks that no database port is published or reachable. Postgres logs connections. |
-| A2 | Compose reads `POSTGRES_PASSWORD` from `.env` and refuses to start if it is missing (`${VAR:?}`). Kubernetes reads it from a Secret that the self-hoster creates. No secret is in the image, the repository or the manifest. The README shows how to generate a random password. | `scripts/db.sh` and compose refuse placeholder values. The smoke test checks that the image contains no `.env`. |
-| A3 | Compose publishes the app on `127.0.0.1:3000` by default. The README requires an HTTPS reverse proxy or Ingress for any other access. `Secure` stays on (AS-1). | The README checklist. Login fails visibly over plain HTTP, which is the intended signal. |
-| A4 | `TRUST_PROXY` defaults to `false`. The README explains it must be `true` only when the app port is reachable only through the proxy (compose: port bound to localhost; Kubernetes: a ClusterIP Service behind the Ingress). | Throttle trips are logged with the IP (AU002). |
+| A2 | Compose reads `POSTGRES_PASSWORD` from `.env` and refuses to start if it is missing (`${VAR:?}`). Kubernetes reads it from a Secret that the self-hoster creates. No secret is in the image, the repository or the manifest. The installation guide shows how to generate a random password. | `scripts/db.sh` and compose refuse placeholder values. The smoke test checks that the image contains no `.env`. |
+| A3 | Compose publishes the app on `127.0.0.1:3000` by default. The installation guide requires an HTTPS reverse proxy or Ingress for any other access. `Secure` stays on. | The installation guide. Login fails visibly over plain HTTP, which is the intended signal. |
+| A4 | `TRUST_PROXY` defaults to `false`. It must be `true` only when the app port is reachable only through the proxy (compose: port bound to localhost; Kubernetes: a ClusterIP Service behind the Ingress). | Throttle trips are logged with the IP (AU002). |
 | A5 | The app image runs as a non-root user and contains only the binary and site files. In Kubernetes: `runAsNonRoot`, `readOnlyRootFilesystem` (app), `allowPrivilegeEscalation: false`, all capabilities dropped, `seccompProfile: RuntimeDefault`, `automountServiceAccountToken: false`. Compose gets the matching `read_only`, `cap_drop`, `no-new-privileges` and `user` settings. | The smoke test checks that the app does not run as UID 0. |
-| A6 | A named volume (compose) or PVC (Kubernetes) holds the data. Kubernetes uses `replicas: 1` and the `Recreate` strategy, so two Postgres processes never share the volume. The README documents backup (`pg_dump` via `exec`) and restore, and warns that `down -v` deletes the data. | The smoke test checks that data survives restarting the stack. |
-| A7 | Base images are pinned to a major version (`postgres:17-alpine`, the same as development) and Rust to `rust-toolchain.toml`. The README documents how to upgrade Postgres majors (dump and restore). | Image digests are visible in `podman images`. |
-| A8 | The README's first-run steps: start, open `/setup` through the local port or a port forward, and only then add the public route (GAP-61). | Setup is logged with time and IP (AU006). |
+| A6 | A named volume (compose) or PVC (Kubernetes) holds the data. Kubernetes uses `replicas: 1` and the `Recreate` strategy, so two Postgres processes never share the volume. Backups are the owner's own responsibility; the user guide says so and describes backup and restore. | The smoke test checks that data survives restarting the stack. |
+| A7 | Base images are pinned to a major version (`postgres:17-alpine`, the same as development) and Rust to `rust-toolchain.toml`. design/deployment.md describes how to upgrade Postgres majors (dump and restore). | Image digests are visible in `podman images`. `cargo audit` runs on GitHub for every change and every week, and turns red for a library with a known security problem. |
+| A8 | The first-run steps: start, open `/setup` through the local port or a port forward, and only then add the public route. | Setup is logged with time and IP (AU006). |
 
 ### Validation checks (tests)
 - The image builds from a clean checkout and contains no `.env`, sources or toolchain.
@@ -89,7 +89,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - The app process does not run as UID 0 (compose and pod).
 - Data survives a restart: complete setup, create a task, restart the stack (compose `down` without `-v`, then `up`), and the password and the task still exist.
 - `reset-password` works through `exec` in both setups.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

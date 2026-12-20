@@ -3,7 +3,7 @@
 //! codes, JSON answers, nothing written on errors, parallel calls), and the
 //! server-rendered hooks of dragging (the drag handle on active rows only, no tab
 //! stop, no handle in attributes, no drop zone). Database rules are in
-//! `tests/connect.rs`. Dragging itself has no browser test (GAP-105).
+//! `tests/connect.rs`; dragging itself is tested by `scripts/browser-test.py`.
 
 use axum::http::StatusCode;
 use leptos::server_fn::ServerFn;
@@ -351,7 +351,7 @@ fn is_row(tag: &str) -> bool {
     tag.starts_with("li ") && attr(tag, "data-menu").is_some()
 }
 
-/// TK010 (AS-70, TK002-A6): the All page gives each active row, nested subtasks
+/// TK010 (TK002-A6): the All page gives each active row, nested subtasks
 /// included, a drag handle as the `<li>`'s first child: `span.drag-handle`
 /// with exactly `class`, `draggable="true"` and `aria-hidden="true"`, no
 /// `tabindex` and no handle; the completed-today area has none; no

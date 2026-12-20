@@ -253,7 +253,7 @@ async fn a_backup_without_templates_restores_with_none(pool: PgPool) {
     }
 }
 
-/// AS-65 (developer decision): a pause whose task lost its rule is left out of
+/// EV002: a pause whose task lost its rule is left out of
 /// the export, so the file still restores.
 #[sqlx::test]
 async fn stale_pauses_are_left_out_of_the_export(pool: PgPool) {

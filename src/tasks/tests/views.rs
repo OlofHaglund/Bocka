@@ -21,7 +21,7 @@ use crate::tasks::{
 };
 
 /// A form with a name, mode `all`, and nothing else set.
-fn base(name: &str) -> ViewForm<'_> {
+pub(super) fn base(name: &str) -> ViewForm<'_> {
     ViewForm {
         name,
         match_mode: "all",
@@ -36,7 +36,7 @@ fn base(name: &str) -> ViewForm<'_> {
 }
 
 /// The error code of a result, `"ok"` for success.
-fn code<T>(r: &Result<T, TaskError>) -> String {
+pub(super) fn code<T>(r: &Result<T, TaskError>) -> String {
     r.as_ref()
         .map_or_else(|e| e.code().to_owned(), |_| "ok".to_owned())
 }
@@ -44,7 +44,7 @@ fn code<T>(r: &Result<T, TaskError>) -> String {
 /// Creates a view with a clock that is always a minute after the previous
 /// creation, so the 5-per-minute rate never gets in the way. Returns the view's
 /// handle.
-async fn mk(pool: &PgPool, form: &ViewForm<'_>) -> String {
+pub(super) async fn mk(pool: &PgPool, form: &ViewForm<'_>) -> String {
     let existing: i64 = sqlx::query_scalar("SELECT count(*) FROM views")
         .fetch_one(pool)
         .await
@@ -54,7 +54,7 @@ async fn mk(pool: &PgPool, form: &ViewForm<'_>) -> String {
 }
 
 /// Adds a task with dates and the given tags (display names).
-async fn task(
+pub(super) async fn task(
     pool: &PgPool,
     title: &str,
     due: Option<&str>,
@@ -87,7 +87,7 @@ async fn shows(pool: &PgPool, handle: &str, zone: &str, now: i64) -> (Vec<String
 }
 
 /// Active titles of a custom view at [`NOW`] in `UTC`.
-async fn active(pool: &PgPool, handle: &str) -> Vec<String> {
+pub(super) async fn active(pool: &PgPool, handle: &str) -> Vec<String> {
     shows(pool, handle, "UTC", NOW).await.0
 }
 
@@ -100,10 +100,24 @@ async fn view_rows(pool: &PgPool) -> (i64, i64) {
 }
 
 /// Inserts `n` views directly, created an hour ago, named `old{i}`.
-async fn seed_views(pool: &PgPool, n: i64) {
+pub(super) async fn seed_views(pool: &PgPool, n: i64) {
     sqlx::query(
         "INSERT INTO views (name, name_key, match_mode, due_from, created_at)
          SELECT 'old' || g, 'old' || g, 'all', DATE '2026-01-01', now() - interval '1 hour'
+           FROM generate_series(1, $1::bigint) AS g",
+    )
+    .bind(n)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// Inserts `n` events directly, created an hour ago, named `event{i}`.
+pub(super) async fn seed_events(pool: &PgPool, n: i64) {
+    sqlx::query(
+        "INSERT INTO events (name, name_key, start_date, end_date, created_at)
+         SELECT 'event' || g, 'event' || g, DATE '2026-12-01', DATE '2026-12-02',
+                now() - interval '1 hour'
            FROM generate_series(1, $1::bigint) AS g",
     )
     .bind(n)
@@ -730,51 +744,48 @@ async fn unknown_tag_handles_cannot_build_a_view(pool: PgPool) {
     assert!(r.is_err());
 }
 
-/// VL002-A4, A9: hostile values sent to `create_view` are rejected with their code
-/// and write nothing.
-#[sqlx::test]
-async fn hostile_values_are_rejected_and_write_nothing(pool: PgPool) {
-    let (_, t) = insert_tag(&pool, "T").await;
-    let before = view_rows(&pool).await;
-    let long_name = "n".repeat(51);
-    let eleven: String = (1..=11)
-        .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let cases: Vec<(ViewForm<'_>, &str)> = vec![
+/// Forms that break one rule each, with the code they must give, for creating (VL002)
+/// and changing (VL005) a view. `t` is an existing tag, `long_name` has 51
+/// characters, `eleven` is eleven tag handles.
+pub(super) fn refused_forms<'a>(
+    t: &'a str,
+    long_name: &'a str,
+    eleven: &'a str,
+) -> Vec<(ViewForm<'a>, &'static str)> {
+    vec![
         (base("empty"), "view_empty"),
         (base("   "), "view_name_empty"),
         (
             ViewForm {
-                tags: &t,
-                ..base(&long_name)
+                tags: t,
+                ..base(long_name)
             },
             "view_name_long",
         ),
         (
             ViewForm {
-                tags: &t,
+                tags: t,
                 ..base("a\nb")
             },
             "view_name_chars",
         ),
         (
             ViewForm {
-                tags: &t,
+                tags: t,
                 ..base("a\u{202E}b")
             },
             "view_name_chars",
         ),
         (
             ViewForm {
-                tags: &t,
+                tags: t,
                 ..base("a\u{200B}b")
             },
             "view_name_chars",
         ),
         (
             ViewForm {
-                tags: &t,
+                tags: t,
                 match_mode: "all OR 1=1",
                 ..base("m")
             },
@@ -782,7 +793,7 @@ async fn hostile_values_are_rejected_and_write_nothing(pool: PgPool) {
         ),
         (
             ViewForm {
-                tags: &t,
+                tags: t,
                 match_mode: "ALL",
                 ..base("m")
             },
@@ -790,7 +801,7 @@ async fn hostile_values_are_rejected_and_write_nothing(pool: PgPool) {
         ),
         (
             ViewForm {
-                tags: &t,
+                tags: t,
                 match_mode: "",
                 ..base("m")
             },
@@ -869,7 +880,7 @@ async fn hostile_values_are_rejected_and_write_nothing(pool: PgPool) {
         ),
         (
             ViewForm {
-                tags: &t,
+                tags: t,
                 window_days: "7",
                 ..base("w")
             },
@@ -921,7 +932,7 @@ async fn hostile_values_are_rejected_and_write_nothing(pool: PgPool) {
         ),
         (
             ViewForm {
-                tags: &eleven,
+                tags: eleven,
                 ..base("t")
             },
             "view_tags",
@@ -933,7 +944,21 @@ async fn hostile_values_are_rejected_and_write_nothing(pool: PgPool) {
             },
             "tag_gone",
         ),
-    ];
+    ]
+}
+
+/// VL002-A4, A9: hostile values sent to `create_view` are rejected with their code
+/// and write nothing.
+#[sqlx::test]
+async fn hostile_values_are_rejected_and_write_nothing(pool: PgPool) {
+    let (_, t) = insert_tag(&pool, "T").await;
+    let before = view_rows(&pool).await;
+    let long_name = "n".repeat(51);
+    let eleven: String = (1..=11)
+        .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cases = refused_forms(&t, &long_name, &eleven);
     for (form, want) in &cases {
         let r = create_view(&pool, form, None).await;
         assert_eq!(code(&r), *want, "{:?}", form.name);

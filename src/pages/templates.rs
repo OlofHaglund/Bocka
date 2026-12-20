@@ -16,11 +16,13 @@ use super::{
     context_menu::{ContextMenu, MenuState, MenuTarget},
     deleting::{ConfirmDeleteView, Deleting},
     dialog::Modal,
-    event_dialog::EventDialog,
+    event_dialog::{EventDialog, EventDialogState},
     left_pane::{LeftPane, MenuButton, PANE_ID},
+    pinning::{PinError, Pinning},
+    tag_dialogs::{TagDialog, TagDialogState},
     template_dialogs::{EventTemplateDialog, TaskTemplateDialog},
     template_menu::{TemplateSavedBanner, TemplateSaving},
-    view_dialog::ViewDialog,
+    view_dialog::{ViewDialog, ViewDialogState},
 };
 use crate::tasks::{
     api::{error_code, list_tasks},
@@ -57,11 +59,12 @@ pub fn TemplatesPage() -> impl IntoView {
     let pane = Resource::new(move || refresh.get(), |_| list_tasks("today".to_owned()));
     let menu = MenuState::new();
     let deleting = Deleting::new(refresh);
+    let pinning = Pinning::new(refresh);
     let saving = TemplateSaving::new();
     let templates = Resource::new(move || (reload.get(), saving.saved()), |_| list_templates());
-    let view_dialog_open = RwSignal::new(false);
-    let event_dialog_open = RwSignal::new(false);
-    let event_template = RwSignal::new(String::new());
+    let view_dialog = ViewDialogState::new(refresh);
+    let tag_dialog = TagDialogState::new(refresh);
+    let event_dialog = EventDialogState::new(refresh);
     let task_dialog_open = RwSignal::new(false);
     let editing_task = RwSignal::new(None::<TaskTemplate>);
     let template_dialog_open = RwSignal::new(false);
@@ -114,10 +117,7 @@ pub fn TemplatesPage() -> impl IntoView {
                         template_dialog_open.set(true);
                     })
                     on_delete=ask_delete
-                    on_use=Callback::new(move |id: String| {
-                        event_template.set(id);
-                        event_dialog_open.set(true);
-                    })/>
+                    on_use=Callback::new(move |id: String| event_dialog.create_from(id))/>
             }
             .into_any(),
             Err(e) => view! {
@@ -130,13 +130,10 @@ pub fn TemplatesPage() -> impl IntoView {
         <div class="home-layout" data-js=move || js.get().then_some("")>
             <Transition fallback=|| view! { <nav id=PANE_ID class="left-pane" aria-label="Views"></nav> }>
                 {move || pane.get().and_then(Result::ok).map(|list| view! {
-                    <LeftPane current=None templates_page=true menu_open=menu_open views=list.views
+                    <LeftPane current=None templates_page=true menu_open=menu_open pinned=list.pinned views=list.views
                         events=list.events tags=list.tags today=list.today
-                        on_create_view=Callback::new(move |()| view_dialog_open.set(true))
-                        on_create_event=Callback::new(move |()| {
-                            event_template.set(String::new());
-                            event_dialog_open.set(true);
-                        })
+                        on_create_view=Callback::new(move |()| view_dialog.create())
+                        on_create_event=Callback::new(move |()| event_dialog.create_from(String::new()))
                         on_menu=Callback::new(move |request| menu.open(request))/>
                 })}
             </Transition>
@@ -151,16 +148,23 @@ pub fn TemplatesPage() -> impl IntoView {
         <TaskTemplateDialog open=task_dialog_open editing=editing_task today=today on_saved=saved/>
         <EventTemplateDialog open=template_dialog_open editing=editing_event on_saved=saved/>
         <ConfirmDeleteTemplate open=confirm_open target=confirm on_deleted=saved/>
-        <ViewDialog open=view_dialog_open today=today/>
-        <EventDialog open=event_dialog_open today=today template=event_template/>
+        <ViewDialog state=view_dialog today=today/>
+        <EventDialog state=event_dialog today=today/>
         <ContextMenu state=menu on_delete=Callback::new(move |target| deleting.request(target))
+            on_pin=Callback::new(move |target| pinning.toggle(target))
+            on_edit_view=Callback::new(move |view| view_dialog.edit(view))
+            on_edit_event=Callback::new(move |event| event_dialog.edit(event))
+            on_rename_tag=Callback::new(move |tag| tag_dialog.rename(tag))
+            on_delete_tag=Callback::new(move |tag| tag_dialog.delete(tag))
             on_template=Callback::new(move |target| {
                 if let MenuTarget::Event { id, .. } = target {
                     saving.save_event(id);
                 }
             })/>
         <ConfirmDeleteView deleting=deleting current=Signal::derive(String::new)/>
+        <TagDialog state=tag_dialog current=Signal::derive(String::new)/>
         <TemplateSavedBanner state=saving/>
+        <PinError state=pinning/>
     }
 }
 

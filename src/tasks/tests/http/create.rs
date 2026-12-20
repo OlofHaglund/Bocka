@@ -380,8 +380,8 @@ async fn repeated_and_missing_fields_never_store_wrong_data(pool: PgPool) {
     }
 }
 
-/// TK001-A9: repeated fields (`due_date=a&due_date=b`) give no 500 (spec: "no 500";
-/// GAP-49 records that the framework answers 500 before the function runs).
+/// TK001-A9: repeated fields (`due_date=a&due_date=b`) in a plain form post
+/// give no 500: the framework rejects them before the function runs.
 #[sqlx::test]
 async fn repeated_fields_do_not_give_a_server_error(pool: PgPool) {
     let token = login(&pool).await;

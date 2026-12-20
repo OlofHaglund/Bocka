@@ -8,13 +8,15 @@
 //! rendering) are in `http/templates.rs`; backups in `backup/tests/templates.rs`.
 //!
 //! Time: the store functions take `now`. Most tests use [`NOW`] (Sunday
-//! 2026-11-08 12:00 UTC) in the zone UTC, so dates are fixed and never go stale
-//! (GAP-94). Templates are created one minute apart ([`clock`]) unless a test is
+//! 2026-11-08 12:00 UTC) in the zone UTC, so dates are fixed and never go
+//! stale. Templates are created one minute apart ([`clock`]) unless a test is
 //! about the rate.
 
 use sqlx::PgPool;
 
-use super::{NOW, UNKNOWN, at, bounded, complete_at, link, names_on, snapshot, tag_names};
+use super::{
+    NOW, UNKNOWN, at, bounded, complete_at, link, names_on, snapshot, tag_names, views::seed_events,
+};
 use crate::tasks::{
     api::TaskView,
     custom_views::ViewForm,
@@ -51,10 +53,11 @@ const WEEKLY_MON: RecurFields<'static> = RecurFields {
     weekday: "1",
     month: "",
     day: "",
+    until: "",
 };
 
 /// A task template form with text and offsets, nothing else.
-fn tt<'a>(text: &'a str, due: &'a str, start: &'a str) -> TaskTemplateForm<'a> {
+pub(super) fn tt<'a>(text: &'a str, due: &'a str, start: &'a str) -> TaskTemplateForm<'a> {
     TaskTemplateForm {
         text,
         due_offset: due,
@@ -64,7 +67,7 @@ fn tt<'a>(text: &'a str, due: &'a str, start: &'a str) -> TaskTemplateForm<'a> {
 }
 
 /// An event template form.
-fn et<'a>(
+pub(super) fn et<'a>(
     name: &'a str,
     length: &'a str,
     tags: &'a str,
@@ -93,13 +96,19 @@ async fn clock(pool: &PgPool) -> i64 {
 }
 
 /// Saves a new task template with [`clock`].
-async fn save_tt(pool: &PgPool, form: TaskTemplateForm<'_>) -> Result<TaskTemplate, TaskError> {
+pub(super) async fn save_tt(
+    pool: &PgPool,
+    form: TaskTemplateForm<'_>,
+) -> Result<TaskTemplate, TaskError> {
     let now = clock(pool).await;
     ts::save_task_template(pool, "", &form, Some(now)).await
 }
 
 /// Saves a new event template with [`clock`].
-async fn save_et(pool: &PgPool, form: EventTemplateForm<'_>) -> Result<EventTemplate, TaskError> {
+pub(super) async fn save_et(
+    pool: &PgPool,
+    form: EventTemplateForm<'_>,
+) -> Result<EventTemplate, TaskError> {
     let now = clock(pool).await;
     ts::save_event_template(pool, "", &form, Some(now)).await
 }
@@ -613,6 +622,7 @@ async fn task_template_recurrence_parameters(pool: PgPool) {
                 weekday: f[3],
                 month: f[4],
                 day: f[5],
+                until: "",
             },
             ..tt("t", "1", "")
         };
@@ -637,6 +647,7 @@ async fn task_template_recurrence_parameters(pool: PgPool) {
                 weekday: f[3],
                 month: f[4],
                 day: f[5],
+                until: "",
             },
             ..tt(f[0], "1", "")
         };
@@ -1355,10 +1366,6 @@ async fn event_template_rules_give_their_codes_and_write_nothing(pool: PgPool) {
         .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let pauses51: String = (0..51)
-        .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
-        .collect::<Vec<_>>()
-        .join(" ");
     let lines51 = vec!["x"; 51].join("\n");
     let long = "n".repeat(51);
     let before = world(&pool).await;
@@ -1381,7 +1388,6 @@ async fn event_template_rules_give_their_codes_and_write_nothing(pool: PgPool) {
         (et("v", "3", UNKNOWN, "", ""), "tag_gone"),
         (et("v", "3", "zzz", "", ""), "tag_gone"),
         (et("v", "3", &rec, "", ""), "tag_gone"),
-        (et("v", "3", &tag, &pauses51, ""), "event_pauses"),
         (et("v", "3", &tag, &nonrec, ""), "task_gone"),
         (et("v", "3", &tag, &done, ""), "task_gone"),
         (et("v", "3", &tag, UNKNOWN, ""), "task_gone"),
@@ -1677,7 +1683,7 @@ async fn line_rules_are_checked_at_use(pool: PgPool) {
 }
 
 /// EV002-A1 Validation "All or nothing": with `task_limit`, `task_total`,
-/// `tag_limit`, `tag_rate`, `view_limit` or `view_rate` reached, nothing is
+/// `tag_limit`, `tag_rate`, `event_limit` or `view_rate` reached, nothing is
 /// written: no event, no task, no tag.
 #[sqlx::test]
 async fn using_an_event_template_is_all_or_nothing(pool: PgPool) {
@@ -1771,7 +1777,7 @@ async fn using_an_event_template_is_all_or_nothing(pool: PgPool) {
     let r = attempt(later).await;
     assert_eq!(code(&r), "view_rate");
     assert_eq!(world(&pool).await, before);
-    // view_limit: 20 views and events.
+    // event_limit: 100 events; the 20 views beside them do not count.
     sqlx::query(
         "INSERT INTO views (name, name_key, match_mode, due_from, created_at)
          SELECT 'w' || g, 'w' || g, 'all', DATE '2026-01-01', '2020-01-01'
@@ -1780,12 +1786,13 @@ async fn using_an_event_template_is_all_or_nothing(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    seed_events(&pool, 100).await;
     let before = world(&pool).await;
     let r = attempt(later + 3600).await;
-    assert_eq!(code(&r), "view_limit");
+    assert_eq!(code(&r), "event_limit");
     assert_eq!(world(&pool).await, before);
-    // With room again, it works and creates everything at once.
-    sqlx::query("DELETE FROM views")
+    // With room again (and still 20 views), it works and creates everything at once.
+    sqlx::query("DELETE FROM events")
         .execute(&pool)
         .await
         .unwrap();
@@ -2460,4 +2467,38 @@ async fn a_chosen_text_is_saved_as_a_line_unchanged(pool: PgPool) {
         )]
     );
     assert_eq!(saved.tasks[0].text, text);
+}
+
+/// TK001 "Forever or until": a template has no last day. "Save as template" leaves it
+/// out and keeps the task's own, and a task made from the template repeats forever.
+#[sqlx::test]
+async fn save_as_template_leaves_out_the_last_day(pool: PgPool) {
+    let new = NewTask {
+        title: "Course",
+        due: "2026-11-13",
+        recur: RecurFields {
+            recur: "interval",
+            n: "2",
+            unit: "week",
+            until: "2026-12-31",
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let id = create(&pool, &new, Some(NOW - 1000)).await.unwrap();
+    let h = handle_of(&pool, id).await;
+    let saved = ts::save_task_as_template(&pool, &h, "UTC", Some(NOW))
+        .await
+        .unwrap();
+    let spec = saved.recurrence.clone().unwrap();
+    assert_eq!((spec.kind.as_str(), spec.until), ("interval", None));
+    let copy = ts::create_task_from_template(&pool, &saved.id, "UTC", Some(NOW))
+        .await
+        .unwrap();
+    let stored: Vec<(i64, Option<String>)> =
+        sqlx::query_as("SELECT task_id, until::text FROM task_recurrence ORDER BY task_id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(stored, [(id, Some("2026-12-31".into())), (copy, None)]);
 }

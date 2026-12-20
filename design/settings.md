@@ -1,8 +1,6 @@
 # Settings
 
-The settings page (APP001–APP004). It replaces the inactive settings icon
-(AS-47; closes GAP-68). Assumptions and gaps: AS-55, AS-56, GAP-80, GAP-81 in
-[known-gaps.md](../known-gaps.md).
+The settings page (APP001–APP004). It replaces the inactive settings icon.
 
 ## Page
 
@@ -23,7 +21,7 @@ The settings page (APP001–APP004). It replaces the inactive settings icon
 | Change password (APP003) | The AU007 form (current, new, repeat). |
 | Notifications (APP005, APP006) | "Notifications on this device" with a switch (On/Off) and a status line. |
 | Appearance (APP007) | "Theme" with three choices: System (default), Light, Dark. |
-| Log out (APP004) | Text "Log out on this device." and a "Log out" button (the existing `logout` server function). |
+| Log out (APP004) | Text "Log out on this device." and a "Log out" button (the existing `logout` server function); under it "Log out on all other devices". |
 
 Banners at the top of the right pane, as on `/`: `?notice=` (password
 changed, backup restored with counts) and `?error=` codes.
@@ -44,7 +42,7 @@ changed, backup restored with counts) and `?error=` codes.
 
 - `POST /settings/restore` (an axum route with its own body limit of
   **8 MiB**, `multipart/form-data` with the fields `file` and `password`).
-  The rest of the app keeps the 16 KB limit.
+  The rest of the app keeps the 128 KB limit.
 - Order: Origin check, session, then the throttle and the current password
   (a wrong password counts as a login failure, like AU007), then parsing and
   validation of the whole file, then one transaction in the instance lock:
@@ -56,14 +54,29 @@ changed, backup restored with counts) and `?error=` codes.
   time zone. Reminders whose fire time has already passed are marked as sent
   (`reminded_for = due_date`), so a restore never sends a burst of
   notifications.
+- No copy of the replaced data is kept, and a restore can't be undone (owner
+  decision, 2026-12-20): the page warns, asks for the password, and has the
+  download right above the form.
 - Success redirects to `/settings?notice=restored`, with a banner such as
   "Backup restored: 120 tasks, 14 tags, 3 views, 1 event." (counts only).
 
 ## Log out (APP004)
 
-The existing `logout` function (Origin check, deletes this session, clears
-the cookie) behind a button; it ends only this device's session (owner: "log
+The existing `logout` function (Origin check, deletes this session and this
+browser's push subscription, clears the cookie) behind a button; it ends only this device's session (owner: "log
 out from my client"). Then `/login`.
+The browser keeps its own side of the subscription, so after the next login the
+home page stores it on the server again when the notification switch was on
+(also after a password change on another device).
+
+**"Log out on all other devices"** (`logout_others`, Origin check, session)
+under it is for a lost device: it ends every other session and deletes every
+push subscription except this browser's, in one transaction, and returns to the
+settings page with "Logged out on all other devices." The page sends this
+browser's push address in a hidden field; without one no subscription is kept.
+No password and no confirmation: nothing is lost, the other devices only have to
+log in again. There is no list of devices (owner decision). A login otherwise
+lasts 90 days after its last use and at most a year; that is accepted.
 
 ## Notifications on this device (APP005, APP006)
 
@@ -98,3 +111,8 @@ their subscriptions. The in-app popup is not affected.
   (4.5:1 for text) like the light one (login-screen.md "Visual style").
 - Choosing a value sets the cookie and switches `data-theme` at once, without
   a reload. No server function: it is a browser preference.
+
+## Details
+
+- That notifications are switched off on a device is kept in the browser (`localStorage`, `push_off`), so setting a reminder does not switch them on again. When they are on, the page saves the subscription again each time it opens.
+- The notice after a restore carries its counts as digits in the URL, at most six each.

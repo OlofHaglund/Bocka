@@ -29,7 +29,3 @@ The change-password feature already exists ([AU007](AU007-Change-Password.md)); 
 
 ### Validation checks (tests)
 - `/password` redirects to `/settings`; the settings page contains the change-password form; a successful change redirects to `/settings?notice=password_changed` and the AU007 checks still pass.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

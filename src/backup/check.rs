@@ -27,7 +27,7 @@ use crate::tasks::{
         CalDate, RemindAt, parse_date, parse_handle, validate_dates, validate_description,
         validate_remind, validate_title,
     },
-    view_store::MAX_VIEWS,
+    view_store::{MAX_EVENTS, MAX_VIEWS},
 };
 
 /// How far in the future `created_at`, `completed_at` and `last_completed_at` may
@@ -45,6 +45,8 @@ pub struct CheckedTag {
     pub key: String,
     /// Creation instant (RFC 3339), if the file has one.
     pub created_at: Option<String>,
+    /// When it was pinned (VL004), `None` when it is not.
+    pub pinned_at: Option<String>,
 }
 
 /// A checked repeat rule with its stored state.
@@ -60,6 +62,10 @@ pub struct CheckedRule {
     pub prev_due: Option<CalDate>,
     /// Start date before the latest check.
     pub prev_start: Option<CalDate>,
+    /// The due date without pauses and the one a pause moved the task to.
+    pub moved: Option<(CalDate, CalDate)>,
+    /// The last day of the rule; `None` repeats forever.
+    pub until: Option<CalDate>,
 }
 
 /// A checked task.
@@ -100,6 +106,8 @@ pub struct CheckedView {
     pub view: NewView,
     /// Creation instant, if the file has one.
     pub created_at: Option<String>,
+    /// When it was pinned (VL004), `None` when it is not.
+    pub pinned_at: Option<String>,
 }
 
 /// A checked event.
@@ -114,6 +122,8 @@ pub struct CheckedEvent {
     pub phases: Vec<(String, Phase)>,
     /// Creation instant, if the file has one.
     pub created_at: Option<String>,
+    /// When it was pinned (VL004), `None` when it is not.
+    pub pinned_at: Option<String>,
 }
 
 /// A checked task template (TK008).
@@ -262,8 +272,13 @@ fn check_sizes(backup: &v1::Backup) -> Result<(), BackupError> {
     if backup.tags.len() as i64 > MAX_TAGS {
         return Err(BackupError::file(TaskError::from(TagError::Limit).code()));
     }
-    if (backup.views.len() + backup.events.len()) as i64 > MAX_VIEWS {
+    if backup.views.len() as i64 > MAX_VIEWS {
         return Err(BackupError::file(TaskError::from(ViewError::Limit).code()));
+    }
+    if backup.events.len() as i64 > MAX_EVENTS {
+        return Err(BackupError::file(
+            TaskError::from(ViewError::EventLimit).code(),
+        ));
     }
     if backup.task_templates.len() as i64 > MAX_TASK_TEMPLATES
         || backup.event_templates.len() as i64 > MAX_EVENT_TEMPLATES
@@ -347,6 +362,7 @@ fn check_tag(
         name,
         key,
         created_at,
+        pinned_at: check_instant(tag.pinned_at.as_deref(), now, "tags", index)?,
     })
 }
 
@@ -486,6 +502,7 @@ fn check_recurrence(
         weekday: &weekday,
         month: &month,
         day: &day,
+        until: "",
     };
     let parsed = parse_recurrence(&fields, due)
         .map_err(|e| BackupError::rule(e, "tasks", index))?
@@ -498,12 +515,22 @@ fn check_recurrence(
     if !active && !completed {
         return Err(values());
     }
+    let moved = match (
+        date(rule.unpaused_due_date.as_deref())?,
+        date(rule.moved_due_date.as_deref())?,
+    ) {
+        (Some(unpaused), Some(moved)) => Some((unpaused, moved)),
+        (None, None) => None,
+        _ => return Err(values()),
+    };
     Ok(CheckedRule {
+        moved,
         rule: parsed,
         anchor,
         active,
         prev_due: date(rule.prev_due_date.as_deref())?,
         prev_start: date(rule.prev_start_date.as_deref())?,
+        until: date(rule.until.as_deref())?,
     })
 }
 
@@ -547,6 +574,7 @@ fn check_view(
         id,
         view: checked,
         created_at: check_instant(view.created_at.as_deref(), now, "views", index)?,
+        pinned_at: check_instant(view.pinned_at.as_deref(), now, "views", index)?,
     })
 }
 
@@ -563,7 +591,13 @@ fn check_event(
 ) -> Result<CheckedEvent, BackupError> {
     let id = check_id(event.id.as_deref(), ids, "events", index)?;
     let tags = check_refs(&event.tags, known.tags, "events", index)?.join(" ");
-    let pauses = check_refs(&event.pauses, known.recurring, "events", index)?.join(" ");
+    // Version 0.2.0 also exported pauses of tasks that were finished or no longer
+    // repeated; they have no effect and are dropped, so such a file still restores.
+    let pauses: Vec<String> = check_refs(&event.pauses, known.tasks, "events", index)?
+        .into_iter()
+        .filter(|task| known.recurring.contains(task))
+        .collect();
+    let pauses = pauses.join(" ");
     let checked = validate_event(&EventForm {
         name: event.name.as_deref().unwrap_or(""),
         start: event.start_date.as_deref().unwrap_or(""),
@@ -579,6 +613,7 @@ fn check_event(
         event: checked,
         phases,
         created_at: check_instant(event.created_at.as_deref(), now, "events", index)?,
+        pinned_at: check_instant(event.pinned_at.as_deref(), now, "events", index)?,
     })
 }
 
@@ -671,6 +706,7 @@ fn check_task_template(
             weekday: &weekday,
             month: &month,
             day: &day,
+            until: "",
         },
         remind: template.remind_at.as_deref().unwrap_or(""),
     };

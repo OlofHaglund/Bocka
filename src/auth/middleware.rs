@@ -3,6 +3,7 @@
 //! (`design/login-screen.md`).
 
 use axum::{
+    body::{Body, to_bytes},
     extract::{Request, State},
     http::{Method, StatusCode, header},
     middleware::Next,
@@ -13,6 +14,14 @@ use leptos::logging::warn;
 use super::{instance, service::AuthState, session};
 
 pub use super::session::Authenticated;
+
+/// Largest request body of every route except the restore upload. Percent-encoding
+/// makes one character up to 12 bytes, so this has room for the longest
+/// description (2000 characters) and an event template with 50 long task lines,
+/// also in emoji.
+pub const BODY_LIMIT_BYTES: usize = 128 * 1024;
+/// Most bytes read of an error response when looking for a malformed request.
+const ERROR_BODY_BYTES: usize = 64 * 1024;
 
 /// Resolves the session and inserts `Option<Authenticated>` into the request
 /// extensions. Redirects page `GET`s by setup and login state (see
@@ -47,11 +56,36 @@ pub async fn session_layer(
     req.extensions_mut().insert(auth.clone());
     let private = is_private(&path);
     let mut response = next.run(req).await;
+    if path.starts_with("/api/") && response.status() == StatusCode::INTERNAL_SERVER_ERROR {
+        response = malformed_as_bad_request(response).await;
+    }
     if private {
         harden_private_response(&mut response);
     }
     refresh_cookie(&mut response, token.as_deref(), auth.as_ref());
     response
+}
+
+/// Turns the 500 with which the server-function framework answers a request it
+/// cannot read (a missing or repeated field, a body over [`BODY_LIMIT_BYTES`]) into
+/// a 400 with a fixed text, since the framework's text may repeat request data.
+/// The function itself did not run. Any other error is returned unchanged.
+async fn malformed_as_bad_request(response: Response) -> Response {
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = to_bytes(body, ERROR_BODY_BYTES).await else {
+        warn!("server function error response could not be read");
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let malformed = [&b"Args|"[..], b"MissingArg|", b"Deserialization|"]
+        .iter()
+        .any(|kind| bytes.starts_with(kind));
+    if !malformed {
+        return Response::from_parts(parts, Body::from(bytes));
+    }
+    warn!("malformed server function request refused");
+    parts.status = StatusCode::BAD_REQUEST;
+    parts.headers.remove(header::CONTENT_LENGTH);
+    Response::from_parts(parts, Body::from("Args|malformed request"))
 }
 
 /// True when a segment of `path` is `.` or `..`, also percent-encoded.

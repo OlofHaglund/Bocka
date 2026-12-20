@@ -1,8 +1,8 @@
-//! The create-view dialog (VL002): name, tags, a start date range and a due date
+//! The view dialog, for creating (VL002) and editing (VL005) a custom view: name, tags, a start date range and a due date
 //! range, a rolling "date into the future" window, and Match all or Match any,
-//! with a Create button. A view is created once, not auto-saved. On success the
-//! page goes to `/?view=custom:<id>`; on failure the dialog shows the error next
-//! to the form and keeps the input.
+//! with a Create or Save button (no auto-save). After a create the page goes to
+//! `/?view=custom:<id>`; after an edit it stays where it is and fetches again. On
+//! failure the dialog shows the error next to the form and keeps the input.
 //!
 //! Only existing tags can be chosen here: no tag is created.
 
@@ -18,13 +18,53 @@ use super::{
 use crate::tasks::{
     api::{TagView, error_code},
     messages::task_error_message,
-    view_api::create_view,
+    view_api::{create_view, get_view, update_view},
 };
 
-/// The create-view dialog. `open` is set by the pane's button. `today` is today's
-/// date for the calendars.
+/// The state of a page's view dialog. `Copy`, like the other page state.
+#[derive(Clone, Copy)]
+pub struct ViewDialogState {
+    /// Whether the dialog is open.
+    open: RwSignal<bool>,
+    /// The handle of the view being edited; `None` while creating.
+    editing: RwSignal<Option<String>>,
+    /// The page's counter that makes its list (or pane) fetch again.
+    refresh: RwSignal<u32>,
+}
+
+impl ViewDialogState {
+    /// A closed dialog. `refresh` is the page's refetch counter.
+    pub fn new(refresh: RwSignal<u32>) -> Self {
+        Self {
+            open: RwSignal::new(false),
+            editing: RwSignal::new(None),
+            refresh,
+        }
+    }
+
+    /// Opens it for a new view.
+    pub fn create(self) {
+        self.editing.set(None);
+        self.open.set(true);
+    }
+
+    /// Opens it for the custom view `handle`.
+    pub fn edit(self, handle: String) {
+        self.editing.set(Some(handle));
+        self.open.set(true);
+    }
+}
+
+/// The view dialog. `state` is opened by the pane's button and by the context menu's
+/// "Edit". `today` is today's date for the calendars. Input for a new view is kept
+/// when the dialog is closed; an edit always starts from the stored view.
 #[component]
-pub fn ViewDialog(open: RwSignal<bool>, #[prop(into)] today: Signal<String>) -> impl IntoView {
+pub fn ViewDialog(state: ViewDialogState, #[prop(into)] today: Signal<String>) -> impl IntoView {
+    let ViewDialogState {
+        open,
+        editing,
+        refresh,
+    } = state;
     let navigate = use_navigate();
     let name = RwSignal::new(String::new());
     let mode = RwSignal::new("all".to_owned());
@@ -38,6 +78,56 @@ pub fn ViewDialog(open: RwSignal<bool>, #[prop(into)] today: Signal<String>) -> 
     let error = RwSignal::new(None::<String>);
     let pending = RwSignal::new(false);
     let picker_open = RwSignal::new(false);
+    // The fields hold an edited view, not input for a new one.
+    let filled = RwSignal::new(false);
+    let clear = move || {
+        name.set(String::new());
+        tags.set(Vec::new());
+        for field in [start_from, start_to, due_from, due_to, basis, days] {
+            field.set(String::new());
+        }
+        mode.set("all".to_owned());
+        filled.set(false);
+    };
+    Effect::new(move |_| {
+        if !open.get() {
+            return;
+        }
+        error.set(None);
+        let Some(handle) = editing.get_untracked() else {
+            pending.set(false);
+            if filled.get_untracked() {
+                clear();
+            }
+            return;
+        };
+        clear();
+        filled.set(true);
+        pending.set(true);
+        spawn_local(async move {
+            let result = get_view(handle.clone()).await;
+            // Closed, or opened for something else, while it loaded.
+            if !open.get_untracked() || editing.get_untracked().as_ref() != Some(&handle) {
+                return;
+            }
+            match result {
+                Ok(view) => {
+                    name.set(view.name);
+                    mode.set(view.match_mode);
+                    tags.set(view.tags);
+                    start_from.set(view.start_from);
+                    start_to.set(view.start_to);
+                    due_from.set(view.due_from);
+                    due_to.set(view.due_to);
+                    basis.set(view.window_basis);
+                    days.set(view.window_days);
+                    pending.set(false);
+                }
+                // Save stays disabled: there is nothing to save.
+                Err(e) => error.set(Some(error_code(&e))),
+            }
+        });
+    });
     let pick_tag = Callback::new(move |entry: Suggestion| {
         if let Suggestion::Tag(tag) = entry {
             tags.update(|list| {
@@ -64,7 +154,8 @@ pub fn ViewDialog(open: RwSignal<bool>, #[prop(into)] today: Signal<String>) -> 
             .join(" ");
         let navigate = navigate.clone();
         spawn_local(async move {
-            let result = create_view(
+            let edited = editing.get_untracked();
+            let fields = (
                 name.get_untracked(),
                 mode.get_untracked(),
                 handles,
@@ -74,28 +165,40 @@ pub fn ViewDialog(open: RwSignal<bool>, #[prop(into)] today: Signal<String>) -> 
                 due_to.get_untracked(),
                 basis.get_untracked(),
                 days.get_untracked(),
-            )
-            .await;
-            pending.set(false);
+            );
+            let (n, m, t, sf, st, df, dt, b, d) = fields;
+            let result = match edited.clone() {
+                Some(id) => update_view(id, n, m, t, sf, st, df, dt, b, d).await,
+                None => create_view(n, m, t, sf, st, df, dt, b, d).await,
+            };
+            // Closed and opened for something else meanwhile: leave that alone.
+            let same = editing.get_untracked() == edited;
+            if same {
+                pending.set(false);
+            }
             match result {
-                Ok(view) => {
-                    name.set(String::new());
-                    tags.set(Vec::new());
-                    for field in [start_from, start_to, due_from, due_to, basis, days] {
-                        field.set(String::new());
+                Ok(_) if edited.is_some() => {
+                    if same {
+                        open.set(false);
                     }
-                    mode.set("all".to_owned());
-                    open.set(false);
+                    refresh.update(|n| *n += 1);
+                }
+                Ok(view) => {
+                    if same {
+                        clear();
+                        open.set(false);
+                    }
                     navigate(&format!("/?view=custom:{}", view.id), Default::default());
                 }
-                Err(e) => error.set(Some(error_code(&e))),
+                Err(e) if same => error.set(Some(error_code(&e))),
+                Err(_) => {}
             }
         });
     };
     view! {
-        <Modal open=open label="Create new View" inner_open=picker_open>
+        <Modal open=open label="Custom view" inner_open=picker_open>
             <form class="view-form" on:submit=submit>
-                <h2>"Create new View"</h2>
+                <h2>{move || if editing.get().is_some() { "Edit View" } else { "Create new View" }}</h2>
                 <label for="view-name">"Name"</label>
                 <input id="view-name" name="view_name" type="text" maxlength="50" autocomplete="off"
                     prop:value=move || name.get()
@@ -154,7 +257,9 @@ pub fn ViewDialog(open: RwSignal<bool>, #[prop(into)] today: Signal<String>) -> 
                 <p class="error-banner" role="alert" hidden=move || error.get().is_none()>
                     {move || error.get().map(|code| task_error_message(&code))}
                 </p>
-                <button type="submit" disabled=move || pending.get()>"Create"</button>
+                <button type="submit" disabled=move || pending.get()>
+                    {move || if editing.get().is_some() { "Save" } else { "Create" }}
+                </button>
             </form>
         </Modal>
     }

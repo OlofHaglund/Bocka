@@ -104,3 +104,9 @@ high (touch target).
 - Contrast meets WCAG AA (all text colours above are at least 4.5:1 on their
   background).
 - Fully usable by keyboard; the focus outline is never removed.
+
+## Details
+
+- Change password checks the session, the rules for the new password, the throttle and then the current password. Only a wrong current password, a wrong login and a refused setup count as failures.
+- If the server can't look up whether setup is done, it acts as if it is, so a database error never opens `/setup`. Before setup only `/setup`, `/healthz`, `/pkg/` and `/api/` can be reached.
+- `bocka reset-password` does not run migrations.

@@ -1,6 +1,6 @@
 //! Shared in-process HTTP harness for the auth and task tests: the real router
-//! (Leptos routes, server functions, session layer, body limit) is called with
-//! `tower::ServiceExt::oneshot`, no socket is opened.
+//! ([`crate::router::build`]) is called with `tower::ServiceExt::oneshot`, no socket
+//! is opened.
 //!
 //! Server functions are reached under their `PATH` (a hashed URL), e.g.
 //! `Login::PATH`.
@@ -8,55 +8,27 @@
 use axum::{
     Router,
     body::Body,
-    extract::{ConnectInfo, DefaultBodyLimit},
+    extract::ConnectInfo,
     http::{HeaderMap, Request, StatusCode, header},
-    middleware::from_fn_with_state,
 };
 use leptos::prelude::*;
-use leptos_axum::{LeptosRoutes, generate_route_list};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-use crate::{
-    app::{App, shell},
-    auth::{middleware::session_layer, service::AuthState},
-};
+use crate::auth::{middleware::BODY_LIMIT_BYTES, service::AuthState};
 
 /// The host the requests claim to be sent to; a matching `Origin` passes the check.
 pub(crate) const HOST: &str = "app.test";
 
-/// Process-wide lock for server-side page renders; see [`serialize_page_renders`].
-pub(crate) static SSR_LOCK: std::sync::LazyLock<std::sync::Arc<tokio::sync::Mutex<()>>> =
-    std::sync::LazyLock::new(Default::default);
-
-thread_local! {
-    /// The render lock held by this test's thread until the thread ends.
-    static SSR_HELD: std::cell::RefCell<Option<tokio::sync::OwnedMutexGuard<()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Makes the calling test the only one rendering pages, until its thread ends.
-///
-/// Leptos keeps process-global state while it renders a page (`AsyncTransition`
-/// in `reactive_graph::transition`, used by `leptos_router`'s route matching), and
-/// concurrent renders on several threads can leave a response body that never
-/// completes. Production serves requests concurrently on one runtime, but the
-/// test harness runs many tests (each with its own runtime and thread) at once,
-/// so page renders are serialised here. Held until the thread exits so that
-/// background render tasks of this test are over before the next test renders.
-pub(crate) async fn serialize_page_renders() {
-    if SSR_HELD.with(|held| held.borrow().is_some()) {
-        return;
-    }
-    let guard = SSR_LOCK.clone().lock_owned().await;
-    SSR_HELD.with(|held| *held.borrow_mut() = Some(guard));
-}
-
 /// Upper bound for one request including its streamed body.
 pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// The largest body the router accepts (same as `BODY_LIMIT_BYTES` in `main.rs`).
-pub(crate) const BODY_LIMIT: usize = 16 * 1024;
+/// The largest body the router accepts: the server's own limit.
+pub(crate) const BODY_LIMIT: usize = BODY_LIMIT_BYTES;
+
+/// The fixed body of the 400 that answers a server function request the framework
+/// cannot read (`design/conventions.md`, "Malformed and oversized requests").
+pub(crate) const MALFORMED: &str = "Args|malformed request";
 
 /// The response of one in-process request.
 pub(crate) struct Reply {
@@ -78,30 +50,13 @@ impl Reply {
     }
 }
 
-/// Builds the same router as `main.rs`, on the given pool.
+/// The server's own router ([`crate::router::build`]) on the given pool.
 pub(crate) fn app(pool: &PgPool) -> Router {
-    let state = AuthState::new(pool.clone(), false).unwrap();
     let options = LeptosOptions::builder()
         .output_name("bocka")
         .site_root("target/site")
         .build();
-    let routes = generate_route_list(App);
-    let context_state = state.clone();
-    Router::new()
-        .leptos_routes_with_context(
-            &options,
-            routes,
-            move || provide_context(context_state.clone()),
-            {
-                let options = options.clone();
-                move || shell(options.clone())
-            },
-        )
-        .fallback(leptos_axum::file_and_error_handler(shell))
-        .with_state(options)
-        .layer(DefaultBodyLimit::max(BODY_LIMIT))
-        .merge(crate::backup::router(state.clone()))
-        .layer(from_fn_with_state(state, session_layer))
+    crate::router::build(AuthState::new(pool.clone(), false).unwrap(), options)
 }
 
 /// How a test request is built.
@@ -217,9 +172,6 @@ pub(crate) async fn send(router: &Router, call: Call<'_>) -> Reply {
     req.extensions_mut().insert(ConnectInfo(
         call.peer.parse::<std::net::SocketAddr>().unwrap(),
     ));
-    if call.method == "GET" {
-        serialize_page_renders().await;
-    }
     let label = format!("{} {}", call.method, call.path);
     // The whole exchange, including reading the (streamed) body, is bounded, so a
     // response that never completes fails the test instead of blocking the suite.

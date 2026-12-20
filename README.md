@@ -156,12 +156,47 @@ The app is reachable on http://127.0.0.1:3000/ reloads automatically when you ch
 
 Migrations run automatically at start. The first build takes several minutes.
 
-Run the checks
+Run the checks. Build once first (`cargo leptos build`), and again after changes in `public/`: some tests read the built files in `target/site`.
 
 ```bash
-cargo test --features ssr                    # needs the dev database running
+scripts/db.sh test                           # all tests, with a temporary database in memory
 cargo clippy --features ssr --all-targets
 cargo clippy --lib --features hydrate --target wasm32-unknown-unknown
 cargo fmt --check
 cargo leptos build                           # catches errors clippy misses
 ```
+
+`scripts/db.sh test` starts a Postgres of its own and removes it afterwards, so it doesn't need `.env` or touch the development database. Add a name to run some of the tests: `scripts/db.sh test tasks::tests::tags`. `cargo test --features ssr` also works, against the development database, but takes about ten times as long.
+
+Test the app in a real browser (Firefox, without a window). It needs the development database and a current `cargo leptos build`, and takes about a minute.
+
+```bash
+scripts/browser-test.py
+```
+
+### Tests by hand
+
+Some things can't be tested automatically: they need a real device, another browser or a push service. Go through them before a release. Phones need an address with HTTPS.
+
+Install the app
+
+- [ ] Android (Chrome): **Add to Home screen** or **Install app**. Bocka opens from its icon, in a window without an address bar.
+- [ ] iPhone or iPad (Safari): **Share**, then **Add to Home Screen**. The same.
+- [ ] Computer (Chrome or Edge): the install icon in the address bar. The same.
+- [ ] In the installed app on a phone: turn on airplane mode and open Bocka. It shows "You are offline". Turn airplane mode off and press **Try again**: your tasks are back.
+- [ ] After an update of the server, the installed app shows the new version without being installed again.
+
+Notifications (on a phone and on a computer; on iPhone and iPad only in the installed app)
+
+- [ ] Turn on **Notifications on this device** in the settings. The device asks for permission.
+- [ ] Create a task with a reminder a few minutes ahead and close Bocka. The notification arrives, and tapping it opens Bocka.
+- [ ] Turn the switch off. The next reminder doesn't arrive on that device.
+
+Use it on a phone
+
+- [ ] Drag a task onto another with a long press on its handle. The page doesn't scroll meanwhile.
+- [ ] Create a task with a due date. The keyboard doesn't cover the field you type in.
+
+Other browsers
+
+- [ ] Chrome and Safari: log in, create a task with a date and a tag, open it, edit its description, check it.

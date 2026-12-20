@@ -16,8 +16,8 @@ What a custom view is (conditions, the combination setting, storage, evaluation,
 
 - **Server function:** `create_view(name, match_mode, tags, start_from, start_to, due_from, due_to, window_basis, window_days)` in `src/tasks/api.rs` (plain `#[server]`, all parameters `String`, so that parsing and every error code stay under our control: `match_mode` is `all` or `any`; `tags` is up to 10 tag handles separated by spaces; the four dates are the date field texts, empty is none (the range conditions, views.md); `window_basis` is `due`, `start` or empty; `window_days` is the text of an integer or empty). It returns the new view's `{ id, name }` or an error code, with no redirect; the dialog then goes to `/?view=custom:<id>`.
 - **Order inside:** `guard()`, session via `session::authenticate`, then validation (name, mode, window, dates and their order, tags: format, count, duplicates collapsed), at least one condition, then the `instance`-locked transaction: tag handles resolved with `public_id = $1` (any miss is `tag_gone` for the whole call), `view_limit`, `view_rate`, insert view, insert links. Nothing is written on any error.
-- **Dialog (AS-39):** "Create new View" in the pane opens a dialog with: a name, a tag select (the same select list and "+" behaviour as in the detail view, but only choosing existing tags: no tag is created here), a start date range and a due date range, each with a from and a to date (the app's calendar, both optional), "date into the future" (a choice of due date or start date and a number of days), and a choice "Match all" or "Match any" (default all), with a Create button. The dialog shows an error text next to the form and keeps the input.
-- **A view cannot be edited or deleted** (no story); see GAP-53.
+- **Dialog:** "Create new View" in the pane opens a dialog with: a name, a tag select (the same select list and "+" behaviour as in the detail view, but only choosing existing tags: no tag is created here), a start date range and a due date range, each with a from and a to date (the app's calendar, both optional), "date into the future" (a choice of due date or start date and a number of days), and a choice "Match all" or "Match any" (default all), with a Create button. The dialog shows an error text next to the form and keeps the input.
+- Editing is VL005 and deleting VL003.
 - **List and pane:** `list_tasks` returns the custom views (name and handle) for the pane.
 - **Not created here:** no view uses a tag by name, no condition is free text, and no condition type exists beyond the four above.
 
@@ -36,7 +36,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Malicious website.
 - **Target asset:** The owner's view list and its 20-view limit (views cannot be deleted).
 - **Goal:** Fill the owner's views so they cannot create their own, or add misleading names.
-- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits cross-site POSTs to `create_view` with no tags (no handle is needed). 3) The cookie is attached unless SameSite=Lax blocks it (not against same-site attackers, AS-3).
+- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits cross-site POSTs to `create_view` with no tags (no handle is needed). 3) The cookie is attached unless SameSite=Lax blocks it (not against same-site attackers).
 - **Impact:** M. **Likelihood:** L.
 
 ### VL002-A3 Calling without a valid session
@@ -71,7 +71,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Script with a valid session.
 - **Target asset:** Storage, pane size, the owner's ability to create views.
 - **Goal:** Create thousands of views, or duplicates with the same name (also in different case), or crash with a unique-violation 500.
-- **Abuse path:** 1) Call `create_view` in a loop, with 30 concurrent calls and the same name in different case (`Work`, `work`, `WORK`, `İstanbul`/`istanbul`). 2) Count views, check for duplicates and 500 responses. 3) Note that nothing can delete them (GAP-53).
+- **Abuse path:** 1) Call `create_view` in a loop, with 30 concurrent calls and the same name in different case (`Work`, `work`, `WORK`, `İstanbul`/`istanbul`). 2) Count views, check for duplicates and 500 responses. 3) Each has to be deleted by hand (VL003).
 - **Impact:** M. **Likelihood:** M.
 
 ### VL002-A8 Expensive view queries
@@ -89,7 +89,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Impact:** M. **Likelihood:** M.
 
 ### VL002-A10 Window and dates shifted by the time zone cookie
-- **Actor:** The owner, or script on a same-site subdomain (AS-3).
+- **Actor:** The owner, or script on a same-site subdomain.
 - **Target asset:** Correctness of "today" inside a window view.
 - **Goal:** Shift the rolling window by up to 26 hours, or trigger a 500 through the zone.
 - **Abuse path:** 1) Send the `tz` cookie with a hostile or distant zone. 2) Open a window view. 3) See which tasks appear.
@@ -100,15 +100,15 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | Abuse case | Preventive | Detective |
 |---|---|---|
 | A1 | View handle: random UUID, parsed strictly; every lookup is `public_id = $1`; a number or database id is never accepted; unknown and malformed give Today with the same response; `create_view` resolves every tag handle and fails as a whole (`tag_gone`) on a miss; the foreign keys `view_tags(view_id) -> views(id)` and `view_tags(tag_id) -> tags(id)` are the second layer. | Tests below; warning on `tag_gone`/unknown view handle. |
-| A2 | `guard()` first (GAP-17); POST only; SameSite=Lax; the 20-view and 5-per-minute limits bound the harm; no delete exists (GAP-53). | Origin rejections logged; log `view_limit`/`view_rate`. |
+| A2 | `guard()` first; POST only; SameSite=Lax; the 20-view and 5-per-minute limits bound the harm. | Origin rejections logged; log `view_limit`/`view_rate`. |
 | A3 | `session::authenticate`: none writes nothing and returns `unauthenticated`; `list_tasks` is 401 without a session; the page redirects to `/login`. | Log unauthenticated calls per IP; no 500. |
 | A4 | Conditions are typed columns (enums, `date`, `int`, UUID links), validated before the insert and constrained by `CHECK`s; the evaluation SQL is **fixed text** that reads the stored columns itself; no `format!` or string concatenation in view code; every request value is a bound parameter; `match_mode` and `window_basis` are parsed into enums and stored through bound text, not interpolated; the name is only data. | Code review: no `format!`/`concat!` of request or stored values into SQL except fixed literals; tests below. |
 | A5 | The name is a text node in the pane, the dialog and messages; no name in `href`, `title`, `aria-label`, `id`, `inner_html` or the document title; name has no control or format characters. | Rendering tests with hostile names in the pane and the dialog (below). |
 | A6 | The URL identifies a view by its handle only; names are never in a URL, redirect or log (logs hold ids and lengths); the creation result carries the handle and the dialog navigates to `/?view=custom:<uuid>`. | Test that no response, URL or redirect contains a name. |
 | A7 | 20 views and 5 per minute, checked under the `instance` lock; `UNIQUE (name_key)` decides name races and a violation is mapped to `view_name_taken`; 10 tags per view. | Log `view_limit`, `view_rate`, `view_name_taken`; metric on view count. |
-| A8 | Window of at most 365 days, used only in `BETWEEN today AND today + N`, never as a series; 10 tags; fixed queries with `LIMIT 500`; at most 2000 tasks; indexes on `task_tags(tag_id)` and `view_tags(view_id)`; ingress rate limit (GAP-6). | Slow-query log over 200 ms (TK002). |
+| A8 | Window of at most 365 days, used only in `BETWEEN today AND today + N`, never as a series; 10 tags; fixed queries with `LIMIT 500`; at most 2000 tasks; indexes on `task_tags(tag_id)` and `view_tags(view_id)`; ingress rate limit (optional, [deployment.md](../design/deployment.md)). | Slow-query log over 200 ms (TK002). |
 | A9 | One validator (`tasks::custom_views::validate_view`) for all parameters: strict parsing (`window_days` is 1 to 5 ASCII digits, value 1 to 365; `match_mode`/`window_basis` exact lowercase), at least one condition (`view_empty`), basis and days both or neither (`view_window`), date rules of the task model and from not after to in each range (`date_order`), 10 distinct tags (`view_tags`), name rules; database `CHECK`s repeat the ranges. | Unit and database tests of every value (below). |
-| A10 | Zone allow-list and `UTC` fallback (conventions); the zone is a bound parameter; the cookie only shifts the owner's own view (GAP-41). | Zone tests (VL001). |
+| A10 | Zone allow-list and `UTC` fallback (conventions); the zone is a bound parameter; the cookie only shifts the owner's own view. | Zone tests (VL001). |
 
 ### Validation checks (tests)
 Unit tests (`tasks::custom_views`):
@@ -122,7 +122,7 @@ Database tests (in `src/tasks/tests/views.rs`; time and zone as in the VL001 tes
 - **Ranges:** a due range with only `from` D matches tasks due on or after D (and none without a due date); only `to` D matches on or before D; from D to D matches exactly D; the same for the start range; the bounds are inclusive; a task without that date never matches the range.
 - **No implicit rules:** a view with only a tag shows a task with a future start date and a task with no dates.
 - Handle: `custom:<own handle>` shows the view's tasks; `list_tasks` returns the view's name for the pane; a view with 500 matching tasks returns 500 rows.
-- **Unknown handle:** `custom:<valid UUID that no view has>` gives the same result as `view=zzz` (Today); `custom:1`, `custom:<db id of an existing view>`, `custom:{uuid}`, `CUSTOM:<uuid>`, a 1 MB value, `custom:'; DROP TABLE views;--`, repeated `view=` behave as Today with no 500. `create_view` with a valid UUID that no tag has: `tag_gone`, no row written (also when the other tags exist). A direct insert into `view_tags` with a view id or tag id that does not exist is rejected by the foreign key.
+- **Unknown handle:** `custom:<valid UUID that no view has>` gives the same result as `view=zzz` (Today); `custom:1`, `custom:<db id of an existing view>`, `custom:{uuid}`, `CUSTOM:<uuid>`, a 1 MB value, `custom:'; DROP TABLE views;--`, repeated `view=` in the page URL behave as Today with no 500 (sent to `list_tasks`, a 1 MB or repeated `view=` gives 400). `create_view` with a valid UUID that no tag has: `tag_gone`, no row written (also when the other tags exist). A direct insert into `view_tags` with a view id or tag id that does not exist is rejected by the foreign key.
 - **Injection:** the hostile values in the unit tests above, sent to `create_view`, are rejected with their codes and write nothing; a name `'; DROP TABLE views;--` is stored as text, the view lists and evaluates normally, and `views`, `tasks`, `tags` exist after opening it.
 - **Limits:** the 21st view is `view_limit`; the 6th view in a minute is `view_rate`; 30 concurrent creates at 19 views end with exactly 20; 30 concurrent creates of `Work`/`work`/`WORK` end with one view, the rest `view_name_taken`, and no 500.
 - **Atomic:** a failing create (bad tag handle, `view_limit`, a bad date) leaves no view and no link.
@@ -135,8 +135,4 @@ Database tests (in `src/tasks/tests/views.rs`; time and zone as in the VL001 tes
 Rendering tests (SSR HTML and component tests):
 - The pane lists the three default views and then the custom views, each as `<a href="/?view=custom:<uuid>">` with the name as a text node and `aria-current="page"` on the current one. The "Create new View" button is enabled, opens the dialog, and sits in no `<form>` that submits elsewhere; Pinned Views stays an empty list.
 - A hostile name (`<script>alert(1)</script>`, `" onmouseover=x x="`, `javascript:alert(1)`) is escaped text in the pane, the dialog and messages, in no attribute, `href`, `id` or the page title, and in no URL.
-- The create-view dialog form has a Create button, a name, tag select, two date fields, window basis and days, and Match all/any (browser test, GAP-52).
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).
+- The create-view dialog form has a Create button, a name, tag select, two date fields, window basis and days, and Match all/any (server-rendered markup). `scripts/browser-test.py` creates a view with a name and a tag in a browser; the dates, the window and Match any are not tested automatically in a browser.

@@ -106,7 +106,7 @@ fn long_segments_and_names_are_tag_long() {
     assert!(validate_tag_name(&wide).is_ok());
 }
 
-/// AS-67 (developer): the error order is name over 60 (`tag_long`), shape
+/// TA003: the error order is name over 60 (`tag_long`), shape
 /// (`tag_name`), depth (`tag_depth`), segment over 30 (`tag_long`).
 #[test]
 fn error_order_is_length_shape_depth_segment() {

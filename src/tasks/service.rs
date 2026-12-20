@@ -13,16 +13,19 @@
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 use super::{
-    custom_views::parse_tag_handles,
+    custom_views::{ViewError, parse_tag_handles},
     error::TaskError,
-    phase_store,
+    event_pause, phase_store,
     phases::Phase,
     recur_store,
-    recurrence::{Pause, RecurFields, Rule, next_due, parse_recurrence, shifted_start},
+    recurrence::{
+        Pause, RecurFields, Rule, next_due, next_due_until, parse_recurrence, parse_until,
+        shifted_start,
+    },
     subtask_store,
     subtasks::check_completion,
     tag_store,
-    tags::parse_title,
+    tags::{TagError, parse_title},
     validation::{CalDate, RemindAt, parse_date, parse_handle, validate_dates, validate_remind},
 };
 
@@ -115,6 +118,8 @@ pub(super) struct ValidTask {
     pub start: Option<CalDate>,
     /// The repeat rule (only with a due date).
     pub rule: Option<Rule>,
+    /// The last day of the repeat rule (`None`: forever).
+    pub until: Option<CalDate>,
     /// The reminder time (only with a due date).
     pub remind: Option<RemindAt>,
     /// The normalised description; `None` for none. The create form has no
@@ -144,13 +149,19 @@ pub(super) fn validate_new(new: &NewTask<'_>) -> Result<ValidTask, TaskError> {
             raw_start.len()
         );
     })?;
-    let rule = parse_recurrence(&new.recur, due).inspect_err(|e| {
+    let recur =
+        parse_recurrence(&new.recur, due).and_then(|rule| Ok((rule, parse_until(&new.recur)?)));
+    let (rule, until) = recur.inspect_err(|e| {
         leptos::logging::warn!("task rejected: code={}", TaskError::Recur(*e).code());
     })?;
     let remind = validate_remind(new.remind, due).inspect_err(|e| {
         leptos::logging::warn!("task rejected: code={}", TaskError::Remind(*e).code());
     })?;
-    let handles = parse_tag_handles(new.tags)?;
+    let handles = parse_tag_handles(new.tags).map_err(|e| match e {
+        // The limit is the same as a view's, the message is not.
+        TaskError::View(ViewError::Tags) => TagError::Count.into(),
+        e => e,
+    })?;
     Ok(ValidTask {
         title: parsed.title,
         tag_names: parsed.tags,
@@ -158,6 +169,7 @@ pub(super) fn validate_new(new: &NewTask<'_>) -> Result<ValidTask, TaskError> {
         due,
         start,
         rule,
+        until,
         remind,
         description: None,
     })
@@ -220,7 +232,7 @@ pub(super) async fn insert_valid(
     .fetch_one(&mut **tx)
     .await?;
     if let (Some(rule), Some(due)) = (valid.rule, valid.due) {
-        recur_store::save(tx, id, rule, due).await?;
+        recur_store::save(tx, id, rule, valid.until, due).await?;
     }
     tag_store::add_to_task(tx, id, &valid.handles, &valid.tag_names, now).await?;
     leptos::logging::log!(
@@ -302,11 +314,11 @@ pub async fn set_completed(
 /// Check of a normal task: keeps an existing completion time. Check of a task
 /// with an active recurrence rule: only if the stored due date equals `shown_due`
 /// (compare-and-set; otherwise nothing changes and the result is success) the task
-/// moves to its next due date ([`next_due`]), with the start date at the same
+/// moves to its next due date ([`next_due_until`]), with the start date at the same
 /// distance, the previous dates and `last_completed_at` stored, `completed_at`
 /// left null; then all its subtasks are active again (a checklist per occurrence;
 /// `task_limit` when that would pass [`MAX_ACTIVE_TASKS`], nothing written). When
-/// the next date would pass 2100-12-31 the task is completed like a normal one
+/// the next date would pass the rule's last day or 2100-12-31 the task is completed like a normal one
 /// and its rule ends.
 ///
 /// Uncheck of a completed task: fails with [`TaskError::LimitReached`] when
@@ -489,7 +501,7 @@ pub(super) async fn pause_windows(
 enum Advanced {
     /// The task moved on to its next occurrence.
     MovedOn,
-    /// The next date would pass 2100-12-31: the task was completed and its rule ended.
+    /// The next date would pass the last day or 2100-12-31: the task was completed and its rule ended.
     Ended,
     /// The shown due date was not the stored one: nothing changed.
     Ignored,
@@ -521,7 +533,15 @@ async fn advance_recurring(
         .as_deref()
         .and_then(|d| parse_date(d).ok().flatten());
     let pauses = pause_windows(tx, state.id).await?;
-    match next_due(stored.rule, stored.anchor, current, today, &pauses) {
+    let next = next_due_until(
+        stored.rule,
+        stored.until,
+        stored.anchor,
+        current,
+        today,
+        &pauses,
+    );
+    match next {
         Some(next) => {
             sqlx::query(
                 "UPDATE tasks
@@ -547,10 +567,13 @@ async fn advance_recurring(
             .bind(state.start.as_deref())
             .execute(&mut **tx)
             .await?;
+            // Without the pauses the next date may have been an earlier one.
+            let unpaused = next_due(stored.rule, stored.anchor, current, today, &[]);
+            event_pause::remember(tx, state.id, unpaused.unwrap_or(next), next).await?;
             Ok(Advanced::MovedOn)
         }
         None => {
-            leptos::logging::log!("recurrence ended: next date is past 2100-12-31");
+            leptos::logging::log!("recurrence ended: next date is past the last day");
             check_plain(tx, state.id, now).await?;
             sqlx::query("UPDATE task_recurrence SET active = false WHERE task_id = $1")
                 .bind(state.id)

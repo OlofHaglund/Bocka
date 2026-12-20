@@ -34,7 +34,3 @@ Design in [settings.md](../design/settings.md) "Notifications on this device". O
 - `remove_push_subscription` with an existing endpoint removes that row only; other rows stay; an unknown, empty or malformed value removes nothing and is not an error; `%` and `*` match nothing.
 - Without a session or with a foreign Origin nothing is removed.
 - After removal the scheduler sends nothing to that endpoint.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

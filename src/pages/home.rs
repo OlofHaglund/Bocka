@@ -10,7 +10,7 @@
 //! An event view shows its tasks in four phase sections with "Add task" each, and the create
 //! form gets a Phase select (EV001 phases).
 //!
-//! On mobile (at most 700px, AS-64) the pane is behind the hamburger
+//! On mobile (at most 700px) the pane is behind the hamburger
 //! (`design/Home-Screen.md` "Mobile") and the create form behind the round "+"
 //! button (`design/TK001-create-task.md` "Mobile"). Both are hidden by the
 //! stylesheet only once the page is hydrated (`data-js` on the layout).
@@ -31,20 +31,25 @@ use super::{
     date_picker::{DateField, RepeatState, next_day, short_date},
     delaying::{DelayDialog, DelayNotice, Delaying},
     deleting::{ConfirmDeleteView, Deleting, UndoBanner},
-    event_dialog::EventDialog,
+    event_dialog::{EventDialog, EventDialogState},
     left_pane::{LeftPane, MenuButton},
+    notifications::renew_on_server,
+    pinning::{PinError, Pinning},
     reminders::ReminderPopup,
     subtasks::{ConfirmSubtasks, SubtaskConfirm},
     tag_chips::TagChips,
+    tag_dialogs::{TagDialog, TagDialogState},
     tag_suggest::{Suggest, TagTitleInput},
     task_dialog::{DetailState, TaskDialog},
     task_rows::TaskRows,
     template_menu::{TemplateButton, TemplateSavedBanner, TemplateSaving},
-    view_dialog::ViewDialog,
+    view_dialog::{ViewDialog, ViewDialogState},
 };
 use crate::auth::messages::error_message;
 use crate::tasks::{
-    api::{CreateTask, Prefill, SetTaskCompleted, TagView, TaskList, TaskView, list_tasks},
+    api::{
+        CreateTask, PinnedItem, Prefill, SetTaskCompleted, TagView, TaskList, TaskView, list_tasks,
+    },
     messages::{task_error_message, task_notice_message},
     phases::Phase,
     recurrence::RecurText,
@@ -71,6 +76,12 @@ struct Draft {
     /// The phase chosen in an event view (EV001 phases); kept after a create so
     /// several tasks can be added to one section, reset when the view changes.
     phase: RwSignal<Phase>,
+    /// Whether the date popover is open.
+    dates_open: RwSignal<bool>,
+    /// Whether the month calendar of the due date is open.
+    due_open: RwSignal<bool>,
+    /// Whether the month calendar of the start date is open.
+    start_open: RwSignal<bool>,
 }
 
 impl Draft {
@@ -84,16 +95,23 @@ impl Draft {
             repeat: RepeatState::new(),
             remind: RwSignal::new(String::new()),
             phase: RwSignal::new(Phase::Before),
+            dates_open: RwSignal::new(false),
+            due_open: RwSignal::new(false),
+            start_open: RwSignal::new(false),
         }
     }
 
-    /// Forgets everything except the title (used when the view changes).
+    /// Forgets everything except the title and the phase, and closes the dates (used
+    /// after a create and when the view changes).
     fn reset_dates_and_tags(&self) {
         self.due.set(None);
         self.start.set(None);
         self.removed_tags.set(Vec::new());
         self.repeat.set(&RecurText::default());
         self.remind.set(String::new());
+        self.dates_open.set(false);
+        self.due_open.set(false);
+        self.start_open.set(false);
     }
 }
 
@@ -133,9 +151,10 @@ pub fn HomePage() -> impl IntoView {
     });
     let draft = Draft::new();
     let detail = DetailState::new(refresh);
-    let view_dialog_open = RwSignal::new(false);
-    let event_dialog_open = RwSignal::new(false);
-    // Hydrated only: the zone cookie (GAP-42), and an empty form after a create
+    let view_dialog = ViewDialogState::new(refresh);
+    let tag_dialog = TagDialogState::new(refresh);
+    let event_dialog = EventDialogState::new(refresh);
+    // Hydrated only: the zone cookie, and an empty form after a create
     // that did not end in an error.
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
@@ -163,6 +182,7 @@ pub fn HomePage() -> impl IntoView {
     let subtask_confirm = SubtaskConfirm::new();
     provide_context(subtask_confirm);
     let deleting = Deleting::new(refresh);
+    let pinning = Pinning::new(refresh);
     // Connecting by dragging (TK010), reached by the rows through the context.
     let connecting = Connecting::new(refresh);
     let delaying = Delaying::new(refresh);
@@ -171,11 +191,20 @@ pub fn HomePage() -> impl IntoView {
     let save_event_template = Callback::new(move |event: String| saving.save_event(event));
     let on_menu = Callback::new(move |request: MenuRequest| menu.open(request));
     let open_task = Callback::new(move |handle: String| detail.show(handle));
-    let open_view_dialog = Callback::new(move |()| view_dialog_open.set(true));
-    let open_event_dialog = Callback::new(move |()| event_dialog_open.set(true));
+    let open_view_dialog = Callback::new(move |()| view_dialog.create());
+    let open_event_dialog = Callback::new(move |()| event_dialog.create());
     let menu_open = RwSignal::new(false);
     let create_open = RwSignal::new(false);
     let js = browser::hydrated();
+    // After logging in again the server has forgotten this device's push address
+    // (APP004, AU007); a device whose notifications are on tells it again.
+    Effect::new(move |_| {
+        browser::push_status(|status| {
+            if status.starts_with("on\n") {
+                renew_on_server();
+            }
+        });
+    });
     view! {
         <div class="home-layout" data-js=move || js.get().then_some("")>
             <CreateToggle open=create_open/>
@@ -183,7 +212,7 @@ pub fn HomePage() -> impl IntoView {
                 {move || tasks.get().map(|result| match result {
                     Ok(list) => view! {
                         <LeftPane current=Some(View::parse(&list.view)) menu_open=menu_open
-                            views=list.views.clone() events=list.events.clone()
+                            pinned=list.pinned.clone() views=list.views.clone() events=list.events.clone()
                             tags=list.tags.clone() today=list.today.clone()
                             on_create_view=open_view_dialog
                             on_create_event=open_event_dialog on_menu=on_menu/>
@@ -213,9 +242,14 @@ pub fn HomePage() -> impl IntoView {
         </div>
         <TaskDialog state=detail view=shown_view today=today
             on_delete=Callback::new(move |task: String| deleting.delete_task(task))/>
-        <ViewDialog open=view_dialog_open today=today/>
-        <EventDialog open=event_dialog_open today=today/>
+        <ViewDialog state=view_dialog today=today/>
+        <EventDialog state=event_dialog today=today/>
         <ContextMenu state=menu on_delete=Callback::new(move |target| deleting.request(target))
+            on_pin=Callback::new(move |target| pinning.toggle(target))
+            on_edit_view=Callback::new(move |view| view_dialog.edit(view))
+            on_edit_event=Callback::new(move |event| event_dialog.edit(event))
+            on_rename_tag=Callback::new(move |tag| tag_dialog.rename(tag))
+            on_delete_tag=Callback::new(move |tag| tag_dialog.delete(tag))
             on_template=Callback::new(move |target| {
                 if let MenuTarget::Event { id, .. } = target {
                     saving.save_event(id);
@@ -228,9 +262,11 @@ pub fn HomePage() -> impl IntoView {
         <DelayDialog state=delaying today=today/>
         <ParentPicker state=connecting/>
         <ConfirmDeleteView deleting=deleting current=shown_view/>
+        <TagDialog state=tag_dialog current=shown_view/>
         <ConfirmSubtasks state=subtask_confirm/>
         <UndoBanner deleting=deleting/>
         <TemplateSavedBanner state=saving/>
+        <PinError state=pinning/>
     }
 }
 
@@ -287,6 +323,7 @@ fn TaskLists(
         event,
         sub_tags,
         parent_tag,
+        pinned,
         ..
     } = list;
     let parsed = View::parse(&view);
@@ -328,7 +365,7 @@ fn TaskLists(
             </header>
         }
     });
-    let family = tag_family(sub_tags, parent_tag);
+    let family = tag_family(sub_tags, parent_tag, &pinned, on_menu);
     view! {
         {header}
         {family}
@@ -440,8 +477,14 @@ fn PhaseSections(
 /// The links above the list of a tag view (TA003, `design/tags.md` "Sub tags"):
 /// "in #parent" for a sub tag and a "Sub tags" line with a link to each sub tag
 /// (every level, in the order given). Names are text nodes; each `href` is built
-/// from the tag handle only. Nothing when there is neither.
-fn tag_family(sub_tags: Vec<TagView>, parent: Option<TagView>) -> Option<impl IntoView> {
+/// from the tag handle only. A sub tag has the context menu with "Pin" or "Unpin"
+/// (VL004), since the pane lists only main tags. Nothing when there is neither.
+fn tag_family(
+    sub_tags: Vec<TagView>,
+    parent: Option<TagView>,
+    pinned: &[PinnedItem],
+    on_menu: Callback<MenuRequest>,
+) -> Option<impl IntoView + use<>> {
     if sub_tags.is_empty() && parent.is_none() {
         return None;
     }
@@ -456,7 +499,26 @@ fn tag_family(sub_tags: Vec<TagView>, parent: Option<TagView>) -> Option<impl In
     let subs = (!sub_tags.is_empty()).then(|| {
         let links = sub_tags
             .into_iter()
-            .map(|tag| view! { <li>{link(tag)}</li> })
+            .map(|tag| {
+                let target = MenuTarget::Tag {
+                    id: tag.id.clone(),
+                    pinned: pinned.contains(&PinnedItem::Tag(tag.clone())),
+                };
+                let on_key = target.clone();
+                view! {
+                    <li data-menu=""
+                        on:contextmenu=move |ev| {
+                            on_menu.run(MenuRequest::from_mouse(&ev, target.clone()));
+                        }
+                        on:keydown=move |ev| {
+                            if let Some(request) = MenuRequest::from_key(&ev, on_key.clone()) {
+                                on_menu.run(request);
+                            }
+                        }>
+                        {link(tag)}
+                    </li>
+                }
+            })
             .collect_view();
         view! {
             <nav class="sub-tags" aria-label="Sub tags">
@@ -476,7 +538,7 @@ fn tag_family(sub_tags: Vec<TagView>, parent: Option<TagView>) -> Option<impl In
 /// is invisible but required: with date fields in the form, browsers ignore Enter
 /// without one. The date popover closes on a pointer press outside it and outside
 /// the calendar button, and on Escape (focus goes back to the calendar button);
-/// closing keeps what was chosen and submits nothing (AS-64). Left of the
+/// closing keeps what was chosen and submits nothing. Left of the
 /// calendar button sits the templates button (TK008), whose menu creates a task
 /// from a template at once through `from_template`.
 #[component]
@@ -488,7 +550,7 @@ fn CreateForm(
     today: String,
     draft: Draft,
 ) -> impl IntoView {
-    let open = RwSignal::new(false);
+    let open = draft.dates_open;
     let popover_ref = NodeRef::<html::Div>::new();
     let button_ref = NodeRef::<html::Button>::new();
     browser::close_on_press_outside(open, move || {
@@ -583,9 +645,10 @@ fn CreateForm(
                 node_ref=popover_ref on:keydown=on_escape>
                 <DateField label="Due date" name="due_date" value=due today=today
                     on_pick=Callback::new(move |date| draft.due.set(Some(date)))
-                    repeat=draft.repeat remind=draft.remind/>
+                    repeat=draft.repeat remind=draft.remind open=draft.due_open/>
                 <DateField label="Start date" name="start_date" value=start today=today
-                    on_pick=Callback::new(move |date| draft.start.set(Some(date)))/>
+                    on_pick=Callback::new(move |date| draft.start.set(Some(date)))
+                    open=draft.start_open/>
             </div>
         </ActionForm>
     }

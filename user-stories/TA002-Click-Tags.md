@@ -11,8 +11,8 @@ The tag view, its URL, the pane list and the tags in rows are in [views.md](../d
 
 - **No new server function.** The tag view is `list_tasks(view)` with `view = "tag:<uuid>"` (TK002, `View::Tag`). `list_tasks` returns, in addition, the pane data (views, all tags).
 - **Links:** every tag in the pane and in a task row is a normal link `<a href="/?view=tag:<uuid>">#name</a>` built from the tag handle. The link in a task row does not open the detail view (it is not inside the title button).
-- **Unknown or malformed handle:** the page shows Today, with no error and no difference between the cases (AS-35).
-- **Tag with no active task:** its view works (empty list, and tasks completed today) and the tag is in the pane like every other tag (AS-29). A tag with no task and no custom view does not exist (orphan cleanup, tags.md).
+- **Unknown or malformed handle:** the page shows Today, with no error and no difference between the cases.
+- **Tag with no active task:** its view works (empty list, and tasks completed today) and the tag is in the pane like every other tag. A tag with no task and no custom view does not exist (orphan cleanup, tags.md).
 - **Forms in a tag view** (create, check) redirect to `/?view=tag:<canonical uuid>`; the create form is prefilled with the tag (views.md).
 
 ## Abuse Cases
@@ -81,18 +81,18 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 |---|---|---|
 | A1 | `view` is parsed into `View::Tag(uuid)` only for the exact prefix `tag:` and a UUID; the tag is loaded with `public_id = $1`; the task query joins `task_tags` on that tag id; an unknown or malformed handle is Today, byte for byte the same response; a number or database id is never accepted; extra fields ignored. | Tests below; no differences in status or body. |
 | A2 | Strict parsing (exact lowercase prefix, hyphenated 36-character UUID, nothing else); everything else is Today; the raw value is never echoed, logged in full, put in SQL, a redirect or a link; the parsed UUID is re-formatted; fixed SQL with bound parameters. | Rendering test that hostile values are absent from the response; no 500. |
-| A3 | Handle is random and only a name (a leaked handle gives no access without a session); `Referrer-Policy: same-origin`; handles are never logged; GET only, read only (GAP-58). | Header test; log check by code review. |
+| A3 | Handle is random and only a name (a leaked handle gives no access without a session); `Referrer-Policy: same-origin`; handles are never logged; GET only, read only. | Header test; log check by code review. |
 | A4 | Page redirect to `/login`; `list_tasks` checks `Option<Authenticated>`, none is 401 with no rows and no tag lookup. | Test of 401 and no data. |
 | A5 | Link `href` is built from the handle (`tag:` + UUID) only; the name is a text node; no name in any attribute; names follow TA001 syntax. | Rendering tests in pane and row (below). |
 | A6 | Redirects are rebuilt from the parsed `View` (canonical text), never from the raw field; an unknown handle ends on the page as Today (nothing is disclosed by the redirect). | Redirect tests with hostile `view` values. |
-| A7 | Fixed queries, `LIMIT 500`, index on `task_tags(tag_id)` and `tasks(created_at, id)`; at most 2000 tasks; ingress rate limit (GAP-6). | Slow-query log over 200 ms (TK002). |
+| A7 | Fixed queries, `LIMIT 500`, index on `task_tags(tag_id)` and `tasks(created_at, id)`; at most 2000 tasks; ingress rate limit (optional, [deployment.md](../design/deployment.md)). | Slow-query log over 200 ms (TK002). |
 | A8 | `Cache-Control: private, no-store` on `/` with any query and on the server functions. | Header test on `/?view=tag:<uuid>`. |
 
 ### Validation checks (tests)
 Database tests (in `src/tasks/tests/tag_view.rs`):
 - A tag view returns the active tasks that have the tag, with any dates (past, today, future, none, future start date), newest first; tasks without the tag are not returned; a completed task with the tag completed today is in `completed`, one completed yesterday is in neither.
 - Case insensitivity: a task tagged `#work` is in the view of the tag created as `Work`.
-- **Unknown handle:** `tag:<valid UUID that no tag has>` gives the same result as `view=zzz` (Today), also with an extra argument `user_id=1`. `tag:1`, `tag:<db id of an existing tag>`, `TAG:<uuid>`, `tag:{uuid}`, `tag:<uuid> `, a 1 MB value, `'; DROP TABLE tags;--`, `tag:` + NUL and repeated `view=` behave as Today with no 500.
+- **Unknown handle:** `tag:<valid UUID that no tag has>` gives the same result as `view=zzz` (Today), also with an extra argument `user_id=1`. `tag:1`, `tag:<db id of an existing tag>`, `TAG:<uuid>`, `tag:{uuid}`, `tag:<uuid> `, a 1 MB value, `'; DROP TABLE tags;--`, `tag:` + NUL and repeated `view=` in the page URL behave as Today with no 500 (sent to `list_tasks`, a 1 MB or repeated `view=` gives 400).
 - A tag with no active task (for example one that only has a completed task): its view loads (empty or with the completed-today task) and the pane list contains it, like every tag.
 - Unauthenticated: `list_tasks` is 401 and returns no rows; the page redirects to `/login`.
 - Redirects after create or check from a tag view go to `/?view=tag:<canonical uuid>`; with `view=https://evil/`, `view=//evil` or an unknown handle the redirect is `/?view=today` or the canonical re-formatted handle, never the raw text.
@@ -102,7 +102,3 @@ Rendering tests (SSR HTML):
 - The pane's Tags list has one link per tag (with or without active tasks), `href="/?view=tag:<uuid>"`, text `#name`, `aria-current="page"` on the current one; tag links in rows have the same form; the tag link in a row is not inside the title button.
 - A hostile tag name (inserted in the table for the test) is escaped text, in no attribute; hostile `view` values are not in the response.
 - No tag name appears in any URL.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

@@ -1,7 +1,7 @@
 # Example Ingress with TLS. Do not add it before first-run setup is done
-# (README: open /setup through `kubectl port-forward` first, GAP-61).
-# The Ingress must keep the Host header (AS-6). Set TRUST_PROXY=true on the
-# app only if every request reaches it through this Ingress (AS-2).
+# (open /setup through `kubectl port-forward` first).
+# The Ingress must keep the Host header. Set TRUST_PROXY=true on the
+# app only if every request reaches it through this Ingress.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:

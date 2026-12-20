@@ -102,7 +102,7 @@ async fn missing_ancestors_are_created(pool: PgPool) {
 }
 
 /// TA003: three levels with only the deepest in the file create both ancestors
-/// with the sub tag's spelling (AS-67); an ancestor in the file of another case
+/// with the sub tag's spelling; an ancestor in the file of another case
 /// is reused, whatever the order in the file; two sub tags of one missing parent
 /// share it.
 #[sqlx::test]

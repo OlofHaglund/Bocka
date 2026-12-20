@@ -7,7 +7,7 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::{
-    auth::tests::harness::{BAD_ORIGINS, Call, send},
+    auth::tests::harness::{BAD_ORIGINS, BODY_LIMIT, Call, send},
     backup::{check::check, format, import},
     reminders::{keys, scheduler::run_once, sender::RecordingPush, store},
     tasks::{custom_views::ViewError, error::TaskError, tags::TagError},
@@ -654,6 +654,45 @@ fn bare(n: u32) -> Value {
     t
 }
 
+/// A file with one tag and the given numbers of views and events.
+fn views_and_events(views: u32, events: u32) -> Value {
+    let views = (1..=views).map(|i| wview(i, &format!("v{i}"))).collect();
+    let events = (1..=events)
+        .map(|i| {
+            json!({
+                "id": id(400 + i), "name": format!("e{i}"), "start_date": "2026-12-01",
+                "end_date": "2026-12-02", "tags": [id(1)], "pauses": [],
+                "created_at": "2026-02-01T09:00:00Z"
+            })
+        })
+        .collect();
+    file(vec![tag(1, "T")], vec![], views, events)
+}
+
+/// APP002, EV001-A5: 20 views and 100 events fit in one file, and the export of them
+/// restores to the same again.
+#[sqlx::test]
+async fn full_views_and_events_round_trip(pool: PgPool) {
+    let (router, token, _) = loaded(&pool).await;
+    let sent = views_and_events(20, 100);
+    let reply = restore(&router, Restore::new(&token, bytes(&sent))).await;
+    let counts = "/settings?notice=restored&tasks=0&tags=1&views=20&events=100";
+    assert_eq!(reply.location(), counts);
+    let first = exported(&router, &token).await;
+    for list in ["views", "events"] {
+        let names = |v: &Value| -> Vec<String> {
+            let items = v[list].as_array().unwrap().iter();
+            items
+                .map(|i| format!("{} {}", i["id"], i["name"]))
+                .collect()
+        };
+        assert_eq!(names(&first), names(&sent), "{list}");
+    }
+    let reply = restore(&router, Restore::new(&token, bytes(&first))).await;
+    assert_eq!(reply.location(), counts);
+    assert_eq!(exported(&router, &token).await, first);
+}
+
 /// APP002-A3: counts above the limits stop the file.
 #[sqlx::test]
 async fn limits_are_enforced(pool: PgPool) {
@@ -697,41 +736,22 @@ async fn limits_are_enforced(pool: PgPool) {
         "101 tags",
     )
     .await;
-    let views: Vec<Value> = (1..=21)
-        .map(|i| {
-            let mut v = view(i, &format!("v{i}"));
-            v["window_basis"] = "due".into();
-            v["window_days"] = 3.into();
-            v
-        })
-        .collect();
-    refused(
-        &router,
-        &token,
-        &before,
-        bytes(&file(vec![], vec![], views, vec![])),
-        TaskError::from(ViewError::Limit).code(),
-        "21 views",
-    )
-    .await;
-    let views: Vec<Value> = (1..=20)
-        .map(|i| {
-            let mut v = view(i, &format!("v{i}"));
-            v["window_basis"] = "due".into();
-            v["window_days"] = 3.into();
-            v
-        })
-        .collect();
-    let event = json!({"id": id(401), "name": "ev", "start_date": "2026-12-01", "end_date": "2026-12-02", "tags": [id(1)], "pauses": []});
-    refused(
-        &router,
-        &token,
-        &before,
-        bytes(&file(vec![tag(1, "T")], vec![], views, vec![event])),
-        TaskError::from(ViewError::Limit).code(),
-        "20 views + 1 event",
-    )
-    .await;
+    for (views, events, want) in [
+        (21, 0, ViewError::Limit),
+        (21, 100, ViewError::Limit),
+        (0, 101, ViewError::EventLimit),
+        (20, 101, ViewError::EventLimit),
+    ] {
+        refused(
+            &router,
+            &token,
+            &before,
+            bytes(&views_and_events(views, events)),
+            TaskError::from(want).code(),
+            &format!("{views} views, {events} events"),
+        )
+        .await;
+    }
     // 500 active plus completed ones up to 2000 is fine.
     let mut tasks = many(500, false);
     tasks.extend((500..2000).map(|i| {
@@ -858,26 +878,30 @@ async fn ids_and_references_are_checked(pool: PgPool) {
             "backup_refs",
         ),
         (
-            "pause on a non-recurring task",
-            ev(json!([id(102)])),
-            "backup_refs",
-        ),
-        (
-            "pause on an ended rule",
-            ev(json!([id(103)])),
+            "pause on a missing task next to a dropped one",
+            ev(json!([id(102), id(999)])),
             "backup_refs",
         ),
     ];
     for (what, f, want) in cases {
         refused(&router, &token, &before, bytes(&f), want, what).await;
     }
-    // A valid pause on the recurring task restores.
-    let ok = restore(&router, Restore::new(&token, bytes(&ev(json!([id(101)]))))).await;
-    assert!(
-        ok.location().starts_with("/settings?notice=restored"),
-        "{}",
-        ok.location()
-    );
+    // A pause on the recurring task restores; one on a task without an active rule is
+    // dropped (version 0.2.0 exported those).
+    for (pauses, kept) in [
+        (json!([id(101)]), json!([id(101)])),
+        (json!([id(102)]), json!([])),
+        (json!([id(103)]), json!([])),
+    ] {
+        let ok = restore(&router, Restore::new(&token, bytes(&ev(pauses.clone())))).await;
+        assert!(
+            ok.location().starts_with("/settings?notice=restored"),
+            "{pauses}: {}",
+            ok.location()
+        );
+        let after = exported(&router, &token).await;
+        assert_eq!(after["events"][0]["pauses"], kept, "{pauses}");
+    }
 }
 
 /// APP002-A3: names shared between views and events, an event without tags.
@@ -996,7 +1020,8 @@ async fn script_in_a_title_is_text_only(pool: PgPool) {
 }
 
 /// APP002-A3: the restore body limit is 8 MiB on this route only; a file over it is
-/// `backup_large` and stored nowhere; other routes still refuse bodies over 16 KB.
+/// `backup_large` and stored nowhere; other routes still refuse bodies over
+/// [`BODY_LIMIT`].
 #[sqlx::test]
 async fn upload_limit_is_8_mib_on_this_route_only(pool: PgPool) {
     let (router, token, before) = loaded(&pool).await;
@@ -1022,23 +1047,26 @@ async fn upload_limit_is_8_mib_on_this_route_only(pool: PgPool) {
             .location()
             .starts_with("/settings?notice=restored")
     );
-    // Other routes keep the 16 KB limit.
+    // Other routes keep the general limit.
     // The right password with padding behind it: if the body were read, this would log in.
     let body = format!(
         "username=owner&password={}&pad={}",
         crate::auth::tests::harness::enc(PASSWORD),
-        "a".repeat(20_000)
+        "a".repeat(BODY_LIMIT + 1)
     );
     let login = send(&router, Call::post(crate::auth::api::Login::PATH, body)).await;
-    assert!(login.session_token().is_none(), "a 20 kB body was accepted");
+    assert!(
+        login.session_token().is_none(),
+        "an oversized body was accepted"
+    );
     let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
         .fetch_one(&pool)
         .await
         .unwrap();
-    assert_eq!(sessions, 1, "a 20 kB body created a session");
+    assert_eq!(sessions, 1, "an oversized body created a session");
     let page = send(
         &router,
-        Call::post("/settings", "x".repeat(20_000)).session(&token),
+        Call::post("/settings", "x".repeat(BODY_LIMIT + 1)).session(&token),
     )
     .await;
     assert!(
@@ -1362,4 +1390,69 @@ async fn bad_weekdays_lists_are_refused(pool: PgPool) {
         "other kind",
     )
     .await;
+}
+
+/// The small file with a weekly rule that has this `until`; `None` leaves the field
+/// out, like a file of an older app.
+fn until_file(until: Option<Value>) -> Vec<u8> {
+    mutated(|v| {
+        let task = &mut v["tasks"][0];
+        task["due_date"] = "2026-11-16".into();
+        let mut r = rule("weekly", None, None, Some(1), None, None, "2026-11-16");
+        if let Some(until) = until {
+            set(&mut r, "until", until);
+        }
+        task["recurrence"] = r;
+    })
+}
+
+/// APP002: a file of an older app, without `until`, restores a rule that repeats
+/// forever; `null` does too. A last day is restored, at the edges of the range and
+/// before the due date as well.
+#[sqlx::test]
+async fn a_missing_until_means_forever(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    for (until, want) in [
+        (Some(json!("2027-06-30")), Some("2027-06-30")),
+        (None, None),
+        (Some(json!("2000-01-01")), Some("2000-01-01")),
+        (Some(Value::Null), None),
+        (Some(json!("2100-12-31")), Some("2100-12-31")),
+    ] {
+        let what = format!("{until:?}");
+        let reply = restore(&router, Restore::new(&token, until_file(until))).await;
+        assert!(
+            reply.location().starts_with("/settings?notice=restored"),
+            "{what}: {}",
+            reply.location()
+        );
+        let stored: Option<String> = sqlx::query_scalar("SELECT until::text FROM task_recurrence")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(stored.as_deref(), want, "{what}");
+    }
+}
+
+/// APP002-A3: a bad `until` is refused and nothing changes.
+#[sqlx::test]
+async fn a_bad_until_is_refused(pool: PgPool) {
+    let (router, token, before) = loaded(&pool).await;
+    for (until, want) in [
+        (json!("x"), "date_invalid"),
+        (json!("2027-06-31"), "date_invalid"),
+        (json!("2027-6-30"), "date_invalid"),
+        (json!("2027-06-30T00:00:00Z"), "date_invalid"),
+        (json!("infinity"), "date_invalid"),
+        (json!("\u{0}"), "date_invalid"),
+        (json!("1999-12-31"), "date_range"),
+        (json!("2101-01-01"), "date_range"),
+        (json!(20270630), "backup_values"),
+        (json!(true), "backup_values"),
+        (json!(["2027-06-30"]), "backup_values"),
+    ] {
+        let what = until.to_string();
+        let file = until_file(Some(until));
+        refused(&router, &token, &before, file, want, &what).await;
+    }
 }

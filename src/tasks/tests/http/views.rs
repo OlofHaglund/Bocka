@@ -383,7 +383,7 @@ async fn limits_over_http(pool: PgPool) {
 /// VL002 (rendering): the pane lists the three defaults and then the custom views
 /// (oldest first), each as `<a href="/?view=custom:<uuid>">` with the name as a
 /// text node, and `aria-current="page"` on the current one; the "Create new View"
-/// button is an enabled button in no form; Pinned Views stays an empty list.
+/// button is an enabled button in no form; nothing is pinned, so there is no Pinned Views.
 #[sqlx::test]
 async fn pane_lists_custom_views_after_the_defaults(pool: PgPool) {
     let token = login(&pool).await;
@@ -412,8 +412,10 @@ async fn pane_lists_custom_views_after_the_defaults(pool: PgPool) {
             .split("</nav>")
             .next()
             .unwrap();
+        // `<!>` is Leptos' placeholder for the dates that only an event has.
+        let nav = &nav.replace("<!>", "");
         let (pinned, rest) = nav.split_once("<h2>Views</h2>").unwrap();
-        assert!(!pinned.contains("<li"), "Pinned Views stays empty");
+        assert!(!pinned.contains("<li") && !nav.contains("Pinned Views"));
         let views = rest.split_once("<h2>Tags</h2>").unwrap().0;
         let order: Vec<usize> = [
             "Today</a>",
@@ -442,24 +444,26 @@ async fn pane_lists_custom_views_after_the_defaults(pool: PgPool) {
         assert!(
             nav.contains("Create new View") && !nav.contains("<form") && !nav.contains("<input")
         );
-        let before_button = &html[..html.find("Create new View").unwrap()];
+        // The nav has no form (above) and is not inside one.
+        let before_nav = &html[..html.find("<nav").unwrap()];
         assert_eq!(
-            before_button.matches("<form").count(),
-            before_button.matches("</form>").count()
+            before_nav.matches("<form").count(),
+            before_nav.matches("</form>").count()
         );
     }
 }
 
 /// VL002 (rendering): the create-view dialog is in the page with a form that has a
 /// Create button, a name, tag select, two date fields per range, window basis and
-/// days, and Match all/any. (Behaviour in the browser is not covered, GAP-52.)
+/// days, and Match all/any. (Creating a view with a name and a tag in the browser is
+/// covered by `scripts/browser-test.py`; the dates, window and Match any are not.)
 #[sqlx::test]
 async fn create_view_dialog_has_its_controls(pool: PgPool) {
     let token = login(&pool).await;
     let page = send(&super::app(&pool), Call::get("/").session(&token)).await;
     let html = markup(&page.body);
     let start = html
-        .find("<dialog aria-label=\"Create new View\"")
+        .find("<dialog aria-label=\"Custom view\"")
         .expect("dialog");
     let dialog = html[start..].split("</dialog>").next().unwrap();
     for needle in [
@@ -477,6 +481,7 @@ async fn create_view_dialog_has_its_controls(pool: PgPool) {
         "aria-label=\"Add tag\"",
         "<button type=\"submit\">Create</button>",
         "aria-label=\"Close\"",
+        "<h2>Create new View</h2>",
     ] {
         assert!(dialog.contains(needle), "{needle}");
     }

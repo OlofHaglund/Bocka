@@ -7,9 +7,9 @@
 
 use sqlx::PgPool;
 
-use super::{NOW, bounded, count, handle_of};
+use super::{NOW, at, bounded, count, handle_of};
 use crate::tasks::{
-    edit::update_dates,
+    edit::{get_detail, update_dates},
     error::TaskError,
     list::list,
     recurrence::RecurFields,
@@ -26,6 +26,7 @@ fn rf(f: [&'static str; 6]) -> RecurFields<'static> {
         weekday: f[3],
         month: f[4],
         day: f[5],
+        until: "",
     }
 }
 
@@ -719,4 +720,322 @@ async fn the_weekdays_migration_keeps_existing_rules(pool: PgPool) {
         .unwrap();
     check(&pool, &h, "2026-11-11", NOW).await;
     assert_eq!(state(&pool, &h).await.0, s("2026-11-18"));
+}
+
+// ---------------------------------------------------------------------------
+// The last day of a rule ("Forever or until")
+// ---------------------------------------------------------------------------
+
+/// The rule fields with the last day `until`.
+fn rfu(f: [&'static str; 6], until: &'static str) -> RecurFields<'static> {
+    RecurFields { until, ..rf(f) }
+}
+
+/// Creates a task with a rule that has a last day and returns its handle.
+async fn make_until(
+    pool: &PgPool,
+    due: &str,
+    fields: [&'static str; 6],
+    until: &'static str,
+) -> Result<String, TaskError> {
+    let new = NewTask {
+        title: "until",
+        due,
+        recur: rfu(fields, until),
+        ..Default::default()
+    };
+    let id = create(pool, &new, Some(NOW)).await?;
+    Ok(handle_of(pool, id).await)
+}
+
+/// The stored last day of the task's rule.
+async fn until_of(pool: &PgPool, handle: &str) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT r.until::text FROM task_recurrence r JOIN tasks t ON t.id = r.task_id
+          WHERE t.public_id = $1::uuid",
+    )
+    .bind(handle)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// The last day in the detail view; the task must have an active rule.
+async fn detail_until(pool: &PgPool, handle: &str) -> Option<String> {
+    let detail = get_detail(pool, handle).await.unwrap();
+    detail.recurrence.expect("a rule").until
+}
+
+/// TK001/TK003, every kind: with the last day on the next date the check moves the
+/// task on (and the check after that completes it); one day earlier the check
+/// completes it at once.
+#[sqlx::test]
+async fn the_last_day_is_included_for_every_kind(pool: PgPool) {
+    for (fields, due, next, day_before) in [
+        (WEEKLY_MON, "2026-11-09", "2026-11-16", "2026-11-15"),
+        (
+            ["monthly_day", "", "", "", "", "31"],
+            "2026-11-30",
+            "2026-12-31",
+            "2026-12-30",
+        ),
+        (
+            ["monthly_first", "", "", "", "", ""],
+            "2026-12-01",
+            "2027-01-01",
+            "2026-12-31",
+        ),
+        (
+            ["monthly_last", "", "", "", "", ""],
+            "2026-11-30",
+            "2026-12-31",
+            "2026-12-30",
+        ),
+        (
+            ["yearly", "", "", "", "11", "9"],
+            "2026-11-09",
+            "2027-11-09",
+            "2027-11-08",
+        ),
+        (
+            ["interval", "2", "week", "", "", ""],
+            "2026-11-09",
+            "2026-11-23",
+            "2026-11-22",
+        ),
+        // Counted from the day of the check, 2026-11-08.
+        (
+            ["after_done", "3", "day", "", "", ""],
+            "2026-11-09",
+            "2026-11-11",
+            "2026-11-10",
+        ),
+    ] {
+        let h = make_until(&pool, due, fields, next).await.unwrap();
+        assert_eq!(until_of(&pool, &h).await, s(next), "{fields:?}");
+        assert_eq!(detail_until(&pool, &h).await, s(next), "{fields:?}");
+        check(&pool, &h, due, NOW).await;
+        let st = state(&pool, &h).await;
+        assert_eq!(
+            (st.0, st.2, st.7),
+            (s(next), None, Some(true)),
+            "{fields:?}"
+        );
+        assert_eq!(until_of(&pool, &h).await, s(next), "{fields:?}");
+        // Checked again on that last day: completed for good, on that date.
+        let last = at(&pool, &format!("{next} 12:00+00")).await;
+        check(&pool, &h, next, last).await;
+        let st = state(&pool, &h).await;
+        assert_eq!((st.0, st.7), (s(next), Some(false)), "{fields:?}");
+        assert!(st.2.is_some(), "{fields:?}");
+
+        let h = make_until(&pool, due, fields, day_before).await.unwrap();
+        check(&pool, &h, due, NOW).await;
+        let st = state(&pool, &h).await;
+        assert_eq!((st.0, st.7), (s(due), Some(false)), "{fields:?}");
+        assert!(st.2.is_some(), "{fields:?}");
+        assert_eq!(st.3, None, "{fields:?}: not a moved-on completion");
+    }
+}
+
+/// A last day on or before the due date is allowed, and the next check completes the
+/// task. A last day that has passed does nothing by itself: the task is still listed
+/// as active and repeating, with the last day in its row.
+#[sqlx::test]
+async fn a_last_day_before_the_due_date_ends_at_the_check(pool: PgPool) {
+    for until in ["2026-11-09", "2026-11-08", "2026-10-01", "2000-01-01"] {
+        let h = make_until(&pool, "2026-11-09", WEEKLY_MON, until)
+            .await
+            .unwrap();
+        let l = list(&pool, View::All, "UTC", Some(NOW + 30 * 86_400))
+            .await
+            .unwrap();
+        let row = l.active.iter().find(|t| t.id == h).expect("active");
+        assert_eq!(
+            row.recurrence.as_ref().unwrap().describe(),
+            Some(format!("Every Monday until {until}"))
+        );
+        check(&pool, &h, "2026-11-09", NOW).await;
+        let st = state(&pool, &h).await;
+        assert!(st.2.is_some(), "{until}");
+        assert_eq!(st.0, s("2026-11-09"), "{until}");
+    }
+}
+
+/// TK001-A11: a bad last day, or one without a kind, writes nothing, on create and
+/// on update.
+#[sqlx::test]
+async fn a_bad_last_day_writes_nothing(pool: PgPool) {
+    const NONE: [&str; 6] = ["", "", "", "", "", ""];
+    let h = make_until(&pool, "2026-11-09", WEEKLY_MON, "2026-12-31")
+        .await
+        .unwrap();
+    let before = state(&pool, &h).await;
+    for (fields, until) in [
+        (WEEKLY_MON, "x"),
+        (WEEKLY_MON, "2026-11-31"),
+        (WEEKLY_MON, "2026-12-1"),
+        (WEEKLY_MON, "1999-12-31"),
+        (WEEKLY_MON, "2101-01-01"),
+        (WEEKLY_MON, "2026-12-01'; --"),
+        (WEEKLY_MON, "\u{0}"),
+        (NONE, "2026-12-31"),
+        (NONE, "x"),
+    ] {
+        let made = make_until(&pool, "2026-11-09", fields, until).await;
+        assert_eq!(code(made), "recur_invalid", "{until:?}");
+        let saved = update_dates(&pool, &h, "2026-11-10", "", &rfu(fields, until), "").await;
+        assert_eq!(code(saved), "recur_invalid", "{until:?}");
+    }
+    // A good last day does not replace the due date.
+    let made = make_until(&pool, "", WEEKLY_MON, "2026-12-31").await;
+    assert_eq!(code(made), "recur_needs_due");
+    assert_eq!(count(&pool).await, 1);
+    assert_eq!(state(&pool, &h).await, before);
+    assert_eq!(until_of(&pool, &h).await, s("2026-12-31"));
+}
+
+/// TK004: setting, changing and removing only the last day keeps the anchor, the undo
+/// dates and the completed-today state, so the latest check can still be undone.
+#[sqlx::test]
+async fn changing_only_the_last_day_keeps_the_rest(pool: PgPool) {
+    let h = make(&pool, "2026-11-10", "2026-11-07", EVERY_7_DAYS)
+        .await
+        .unwrap();
+    let before = state(&pool, &h).await;
+    check(&pool, &h, "2026-11-10", NOW).await;
+    let moved = state(&pool, &h).await;
+    assert_eq!(moved.4, s("2026-11-10"));
+    assert!(moved.3.is_some());
+    // Set, change, put before the due date, the same again, remove, set again.
+    for until in [
+        "2027-06-30",
+        "2026-12-31",
+        "2026-11-01",
+        "2026-11-01",
+        "",
+        "2026-11-24",
+    ] {
+        let fields = rfu(EVERY_7_DAYS, until);
+        let d = update_dates(&pool, &h, "2026-11-17", "2026-11-14", &fields, "")
+            .await
+            .unwrap();
+        let want = (!until.is_empty()).then(|| until.to_owned());
+        assert_eq!(d.recurrence.unwrap().until, want);
+        assert_eq!(until_of(&pool, &h).await, want);
+        assert_eq!(state(&pool, &h).await, moved, "{until:?}");
+        let l = list(&pool, View::All, "UTC", Some(NOW)).await.unwrap();
+        assert!(l.completed.iter().any(|t| t.id == h), "{until:?}");
+    }
+    // Also when the reminder changes in the same save.
+    let fields = rfu(EVERY_7_DAYS, "2026-11-25");
+    update_dates(&pool, &h, "2026-11-17", "2026-11-14", &fields, "08:00")
+        .await
+        .unwrap();
+    assert_eq!(state(&pool, &h).await, moved);
+    uncheck(&pool, &h, NOW + 60).await;
+    assert_eq!(state(&pool, &h).await, before);
+    assert_eq!(until_of(&pool, &h).await, s("2026-11-25"));
+}
+
+/// TK004: a changed rule or due date together with the last day starts afresh: new
+/// anchor, no undo, and the last day that was sent (none when none was sent).
+#[sqlx::test]
+async fn changing_the_rule_or_due_date_with_the_last_day_re_anchors(pool: PgPool) {
+    let h = make_until(&pool, "2026-11-10", EVERY_7_DAYS, "2026-12-31")
+        .await
+        .unwrap();
+    check(&pool, &h, "2026-11-10", NOW).await;
+    update_dates(
+        &pool,
+        &h,
+        "2026-11-17",
+        "",
+        &rfu(WEEKLY_MON, "2027-01-31"),
+        "",
+    )
+    .await
+    .unwrap();
+    let st = state(&pool, &h).await;
+    assert_eq!(
+        (st.3, st.4, st.6, st.7),
+        (None, None, s("2026-11-17"), Some(true))
+    );
+    assert_eq!(until_of(&pool, &h).await, s("2027-01-31"));
+    // The due date alone: the same last day is sent again and stays.
+    update_dates(
+        &pool,
+        &h,
+        "2026-11-18",
+        "",
+        &rfu(WEEKLY_MON, "2027-01-31"),
+        "",
+    )
+    .await
+    .unwrap();
+    assert_eq!(state(&pool, &h).await.6, s("2026-11-18"));
+    assert_eq!(until_of(&pool, &h).await, s("2027-01-31"));
+    // Another rule without a last day repeats forever.
+    update_dates(&pool, &h, "2026-11-18", "", &rf(EVERY_7_DAYS), "")
+        .await
+        .unwrap();
+    assert_eq!(until_of(&pool, &h).await, None);
+    // Removing the rule removes its last day too.
+    let none = rf(["", "", "", "", "", ""]);
+    update_dates(&pool, &h, "2026-11-18", "", &none, "")
+        .await
+        .unwrap();
+    assert_eq!(rule_rows(&pool).await, 0);
+}
+
+/// TK003: a rule that ended on its last day is inactive; unchecking brings the task
+/// back with its rule and last day, and the next check completes it again. After
+/// "Forever" is chosen the check moves it on.
+#[sqlx::test]
+async fn an_ended_last_day_can_be_unchecked_and_checked_again(pool: PgPool) {
+    let h = make_until(&pool, "2026-11-09", WEEKLY_MON, "2026-11-15")
+        .await
+        .unwrap();
+    let before = state(&pool, &h).await;
+    for round in 0..2 {
+        check(&pool, &h, "2026-11-09", NOW + round * 120).await;
+        let st = state(&pool, &h).await;
+        assert!(st.2.is_some());
+        assert_eq!((st.0, st.7), (s("2026-11-09"), Some(false)));
+        let detail = get_detail(&pool, &h).await.unwrap();
+        assert!(detail.completed && detail.recurrence.is_none());
+        let l = list(&pool, View::All, "UTC", Some(NOW)).await.unwrap();
+        assert!(l.active.iter().all(|t| t.id != h));
+        let done = l.completed.iter().filter(|t| t.id == h);
+        assert_eq!(done.count(), 1);
+        uncheck(&pool, &h, NOW + round * 120 + 60).await;
+        assert_eq!(state(&pool, &h).await, before);
+        assert_eq!(detail_until(&pool, &h).await, s("2026-11-15"));
+    }
+    update_dates(&pool, &h, "2026-11-09", "", &rf(WEEKLY_MON), "")
+        .await
+        .unwrap();
+    check(&pool, &h, "2026-11-09", NOW + 600).await;
+    let st = state(&pool, &h).await;
+    assert_eq!((st.0, st.2), (s("2026-11-16"), None));
+}
+
+/// TK001-A11: the database refuses a last day outside the range of the date rules.
+#[sqlx::test]
+async fn the_database_checks_the_last_day(pool: PgPool) {
+    make(&pool, "2026-11-09", "", WEEKLY_MON).await.unwrap();
+    let write = async |day: Option<&str>| {
+        sqlx::query("UPDATE task_recurrence SET until = $1::text::date")
+            .bind(day)
+            .execute(&pool)
+            .await
+    };
+    for good in [None, Some("2000-01-01"), Some("2100-12-31")] {
+        write(good).await.unwrap();
+    }
+    for bad in ["1999-12-31", "2101-01-01", "infinity", "-infinity"] {
+        let error = write(Some(bad)).await.expect_err(bad);
+        let error = error.into_database_error().expect("database error");
+        assert_eq!(error.constraint(), Some("task_recurrence_until_range"));
+    }
 }

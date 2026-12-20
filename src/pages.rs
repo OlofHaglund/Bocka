@@ -26,10 +26,13 @@ mod home;
 mod left_pane;
 pub mod markdown;
 mod notifications;
+mod pause_list;
+mod pinning;
 pub mod reminders;
 mod settings;
 mod subtasks;
 mod tag_chips;
+mod tag_dialogs;
 mod tag_suggest;
 mod task_choice;
 mod task_dialog;
@@ -66,13 +69,18 @@ fn ErrorBanner() -> impl IntoView {
     }
 }
 
-/// Clears the password fields whenever the error code changes (hydrated only).
-fn clear_on_error(fields: Vec<NodeRef<html::Input>>) {
-    let query = use_query_map();
-    Effect::new(move |_| {
-        let _ = query.read().get("error");
+/// Clears the password fields after every answer to their form (hydrated only).
+/// `answers` is the form action's version, which each answer changes, also the same
+/// error twice in a row. Not when the page opens: that would throw away a password
+/// typed while the page was still loading.
+fn clear_on_answer(answers: impl Fn() -> usize + 'static, fields: Vec<NodeRef<html::Input>>) {
+    Effect::new(move |opened: Option<()>| {
+        answers();
+        if opened.is_none() {
+            return;
+        }
         for field in &fields {
-            if let Some(input) = field.get() {
+            if let Some(input) = field.get_untracked() {
                 input.set_value("");
             }
         }
@@ -95,7 +103,7 @@ pub fn SetupPage() -> impl IntoView {
     let action = ServerAction::<Setup>::new();
     let password = NodeRef::<html::Input>::new();
     let repeat = NodeRef::<html::Input>::new();
-    clear_on_error(vec![password, repeat]);
+    clear_on_answer(move || action.version().get(), vec![password, repeat]);
     view! {
         <AuthCard title="Set up Bocka">
             <ErrorBanner/>
@@ -124,7 +132,7 @@ pub fn SetupPage() -> impl IntoView {
 pub fn LoginPage() -> impl IntoView {
     let action = ServerAction::<Login>::new();
     let password = NodeRef::<html::Input>::new();
-    clear_on_error(vec![password]);
+    clear_on_answer(move || action.version().get(), vec![password]);
     view! {
         <AuthCard title="Log in">
             <ErrorBanner/>

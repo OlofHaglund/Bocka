@@ -13,18 +13,20 @@ use leptos::{form::ActionForm, html, prelude::*};
 use leptos_router::hooks::use_query_map;
 
 use super::{
-    UsernameField, browser, clear_on_error,
+    UsernameField, browser, clear_on_answer,
     context_menu::{ContextMenu, MenuState, MenuTarget},
     deleting::{ConfirmDeleteView, Deleting},
-    event_dialog::EventDialog,
+    event_dialog::{EventDialog, EventDialogState},
     left_pane::{LeftPane, MenuButton, PANE_ID},
     notifications::NotificationsSection,
+    pinning::{PinError, Pinning},
+    tag_dialogs::{TagDialog, TagDialogState},
     template_menu::{TemplateSavedBanner, TemplateSaving},
-    view_dialog::ViewDialog,
+    view_dialog::{ViewDialog, ViewDialogState},
 };
 use crate::{
     auth::{
-        api::{ChangePassword, Logout},
+        api::{ChangePassword, Logout, LogoutOthers},
         messages::notice_message,
     },
     tasks::{api::list_tasks, messages::task_error_message},
@@ -135,7 +137,10 @@ fn PasswordSection() -> impl IntoView {
     let current = NodeRef::<html::Input>::new();
     let password = NodeRef::<html::Input>::new();
     let repeat = NodeRef::<html::Input>::new();
-    clear_on_error(vec![current, password, repeat]);
+    clear_on_answer(
+        move || action.version().get(),
+        vec![current, password, repeat],
+    );
     view! {
         <section aria-labelledby="password-heading">
             <h2 id="password-heading">"Change password"</h2>
@@ -190,17 +195,36 @@ fn ThemeSection() -> impl IntoView {
     }
 }
 
-/// Log out (APP004): the existing `logout` function behind a button; it ends only
-/// this device's session.
+/// Log out (APP004): the `logout` function behind a button, which ends only this
+/// device's session, and "Log out on all other devices" (`logout_others`). The
+/// forms carry this browser's push address: the first removes its subscription, the
+/// second keeps only that one.
 #[component]
 fn LogoutSection() -> impl IntoView {
     let action = ServerAction::<Logout>::new();
+    let others = ServerAction::<LogoutOthers>::new();
+    let endpoint = RwSignal::new(String::new());
+    Effect::new(move |_| {
+        browser::push_status(move |status| {
+            if let Some((_, address)) = status.split_once('\n') {
+                endpoint.set(address.to_owned());
+            }
+        });
+    });
     view! {
         <section aria-labelledby="logout-heading">
             <h2 id="logout-heading">"Log out"</h2>
             <ActionForm action=action>
-                <p>"Log out on this device."</p>
+                <p>"Log out on this device. Its notifications stop until you log in again."</p>
+                <input type="hidden" name="endpoint" prop:value=move || endpoint.get()/>
                 <button type="submit" disabled=move || action.pending().get()>"Log out"</button>
+            </ActionForm>
+            <ActionForm action=others>
+                <p>"Lost a device? Log out everywhere except here. The other devices also stop getting notifications."</p>
+                <input type="hidden" name="endpoint" prop:value=move || endpoint.get()/>
+                <button type="submit" class="secondary" disabled=move || others.pending().get()>
+                    "Log out on all other devices"
+                </button>
             </ActionForm>
         </section>
     }
@@ -214,9 +238,11 @@ pub fn SettingsPage() -> impl IntoView {
     let pane = Resource::new(move || refresh.get(), |_| list_tasks("today".to_owned()));
     let menu = MenuState::new();
     let deleting = Deleting::new(refresh);
+    let pinning = Pinning::new(refresh);
     let saving = TemplateSaving::new();
-    let view_dialog_open = RwSignal::new(false);
-    let event_dialog_open = RwSignal::new(false);
+    let view_dialog = ViewDialogState::new(refresh);
+    let tag_dialog = TagDialogState::new(refresh);
+    let event_dialog = EventDialogState::new(refresh);
     let menu_open = RwSignal::new(false);
     let js = browser::hydrated();
     // Today's date for the dialogs, copied from the pane's list in an effect, so
@@ -231,10 +257,10 @@ pub fn SettingsPage() -> impl IntoView {
         <div class="home-layout" data-js=move || js.get().then_some("")>
             <Transition fallback=|| view! { <nav id=PANE_ID class="left-pane" aria-label="Views"></nav> }>
                 {move || pane.get().and_then(Result::ok).map(|list| view! {
-                    <LeftPane current=None menu_open=menu_open views=list.views events=list.events
+                    <LeftPane current=None menu_open=menu_open pinned=list.pinned views=list.views events=list.events
                         tags=list.tags today=list.today
-                        on_create_view=Callback::new(move |()| view_dialog_open.set(true))
-                        on_create_event=Callback::new(move |()| event_dialog_open.set(true))
+                        on_create_view=Callback::new(move |()| view_dialog.create())
+                        on_create_event=Callback::new(move |()| event_dialog.create())
                         on_menu=Callback::new(move |request| menu.open(request))/>
                 })}
             </Transition>
@@ -251,15 +277,22 @@ pub fn SettingsPage() -> impl IntoView {
                 <LogoutSection/>
             </div>
         </div>
-        <ViewDialog open=view_dialog_open today=today/>
-        <EventDialog open=event_dialog_open today=today/>
+        <ViewDialog state=view_dialog today=today/>
+        <EventDialog state=event_dialog today=today/>
         <ContextMenu state=menu on_delete=Callback::new(move |target| deleting.request(target))
+            on_pin=Callback::new(move |target| pinning.toggle(target))
+            on_edit_view=Callback::new(move |view| view_dialog.edit(view))
+            on_edit_event=Callback::new(move |event| event_dialog.edit(event))
+            on_rename_tag=Callback::new(move |tag| tag_dialog.rename(tag))
+            on_delete_tag=Callback::new(move |tag| tag_dialog.delete(tag))
             on_template=Callback::new(move |target| {
                 if let MenuTarget::Event { id, .. } = target {
                     saving.save_event(id);
                 }
             })/>
         <ConfirmDeleteView deleting=deleting current=Signal::derive(String::new)/>
+        <TagDialog state=tag_dialog current=Signal::derive(String::new)/>
         <TemplateSavedBanner state=saving/>
+        <PinError state=pinning/>
     }
 }

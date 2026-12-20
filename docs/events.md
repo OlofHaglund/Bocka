@@ -13,6 +13,20 @@ If you are hosting a dinner you might want to have all your cleaning tasks and s
 
 For those events where you are going away it also lets you decide to pause so recuring tasks. There is no reason to keep getting notifications about throwing out the trash when you are away.
 
+Tick the tasks to pause when you create the event, or press **Select all**.
+
+When you create the event, a paused task that is due during it moves to its first date after the event.
+
+You can have up to 100 events. If you reach that, delete some old ones.
+
+## Change or delete an event
+
+Right-click the event in the left pane and choose **Edit**. On a phone, press and hold it instead. Change the name, dates, tags or paused tasks and press **Save**. The event stays pinned if it was, and its tasks keep their phases.
+
+If a paused task no longer needs to wait, because you shortened the event, stopped pausing the task or deleted the event, it moves back to the date it had. If that day has already passed, it gets its next date from today. A task whose date you changed yourself stays where you put it.
+
+Other tasks keep their due dates when you move an event. Those that no longer fit their phase are marked.
+
 ## Phases
 
 The tasks of an event are shown in four sections: **Before**, **On the start day**, **During** and **After**. A new task in an event is in Before. Use **Add task** in a section to create a task in that phase; the due date is filled in to match (the day before the start, the start day, or the day after the end). To move a task to another phase, open it and choose its phase for the event. A task whose due date does not fit its phase is marked, but nothing is moved.

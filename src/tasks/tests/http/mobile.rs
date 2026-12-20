@@ -1,5 +1,5 @@
 //! Rendering and stylesheet tests of the mobile layout and the date popover
-//! (AS-64): the hamburger menu (VL001 "Mobile", `design/Home-Screen.md`), the
+//!: the hamburger menu (VL001 "Mobile", `design/Home-Screen.md`), the
 //! "+" button of the create form (TK001 "Browser behaviour",
 //! `design/TK001-create-task.md` "Mobile") and the closed date popover in the
 //! server HTML. Press outside, Escape and focus run only in the browser and are
@@ -199,7 +199,6 @@ fn check_menu(path: &str, page: &str) {
         "href=\"/settings\"",
         "Create new View",
         "Create new Event",
-        "Pinned Views",
     ] {
         assert!(pane.contains(needle), "{path}: the pane keeps {needle}");
     }

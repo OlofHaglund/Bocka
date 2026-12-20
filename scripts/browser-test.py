@@ -1,0 +1,2436 @@
+#!/usr/bin/env python3
+"""Browser regression test: the behaviour that exists only in the browser.
+
+Usage:
+  scripts/browser-test.py [--build] [--only SCENARIO[,SCENARIO...]] [--list]
+
+  --build   run `cargo leptos build` first (otherwise the newest existing build
+            is tested: target/debug/bocka or target/release/bocka, target/site)
+  --only X  run only these scenarios (the first-run setup always runs)
+  --list    list the scenarios and exit
+
+Run it before a release and after changes to the pages (design/release.md).
+
+It starts the built app on a free port with a throwaway database in the dev
+Postgres container (start that first: scripts/db.sh up) and drives a headless
+Firefox with an empty profile over Marionette, the remote protocol built into
+Firefox. Clicks, keys and pointer moves are sent as input to the browser, not as
+JavaScript events; JavaScript is used to look at the page, and the one exception
+(dropping with the mouse, see `drag_with_mouse`) is explained there. `description`
+also makes the page's requests fail for a moment, and keeps a link from opening.
+`offline` stops the server of this run and starts it again.
+
+A WARNING about "could not compile" is a rare fault of Firefox or of the computer,
+not of the app: see `Browser.compile_fault`.
+
+Every step prints PASS, FAIL or KNOWN BUG. After a FAIL the rest of that scenario
+is left out, the other scenarios still run, and a screenshot is saved in
+target/browser-test/. Uncaught errors and console errors of the page also fail,
+and so do panics in the server log. The exit status is 1 if anything FAILed, 2 if
+the test could not run, 130 after Ctrl-C.
+
+Isolation: the binary and the site files are copied to a temporary directory in
+target/ first (a rebuild can't change them during the run), which also holds the
+Firefox profile and its home directory. The owner password is random. The app, Firefox,
+the directory and the database are always removed at the end, and nothing else.
+
+Needs: Python 3 (standard library only), firefox, podman.
+"""
+
+import argparse
+import base64
+import contextlib
+import datetime
+import http.client
+import json
+import os
+import pathlib
+import re
+import secrets
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+SHOTS = ROOT / "target" / "browser-test"
+# What the build is made from; used for the "sources are newer" warning.
+SOURCES = ["src", "style", "public", "migrations", "Cargo.toml", "Cargo.lock"]
+# Longest wait for a condition, in seconds, and the pause between two looks.
+TIMEOUT = 10.0
+POLL = 0.03
+
+# WebDriver key codes.
+ENTER, TAB, ESCAPE = "\ue007", "\ue004", "\ue00c"
+SHIFT, CONTROL, F10 = "\ue008", "\ue009", "\ue03a"
+UP, DOWN, END, BACKSPACE = "\ue013", "\ue015", "\ue010", "\ue003"
+# The key that marks an element reference in WebDriver JSON.
+ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
+
+
+class CannotRun(Exception):
+    """The test can't run at all (no build, no database, no browser)."""
+
+
+class CheckFailed(Exception):
+    """An expectation about the app did not hold."""
+
+
+class StopScenario(Exception):
+    """A step failed; the rest of its scenario depends on it."""
+
+
+class MarionetteError(Exception):
+    """An error answer from Firefox; `kind` is the WebDriver error name."""
+
+    def __init__(self, kind, message):
+        super().__init__(f"{kind}: {message}")
+        self.kind = kind
+
+
+# ---- the app, its database and Firefox ----------------------------------------
+
+
+def run_quiet(command, **kwargs):
+    """Runs a command in its own session (Ctrl-C must not cut off a clean-up)."""
+    return subprocess.run(
+        command, capture_output=True, text=True, start_new_session=True, **kwargs
+    )
+
+
+def stop_group(process, grace=5):
+    """Stops a process started with its own session, and all its children."""
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 5)):
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(process.pid, sig)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(wait)
+        # The children may outlive the main process for a moment.
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
+            try:
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(POLL)
+
+
+def newest_build():
+    """The binary to test: the newer of the debug and the release build.
+
+    `target/site` holds the browser part of the latest build only, so the other
+    binary would not fit it.
+    """
+    binaries = [ROOT / "target" / kind / "bocka" for kind in ("debug", "release")]
+    binaries = [path for path in binaries if path.is_file()]
+    site = ROOT / "target" / "site"
+    if not binaries or not (site / "pkg" / "bocka.wasm").is_file():
+        raise CannotRun("no build found: run `cargo leptos build`, or use --build")
+    binary = max(binaries, key=lambda path: path.stat().st_mtime)
+    built = min(binary.stat().st_mtime, (site / "pkg" / "bocka.wasm").stat().st_mtime)
+    newer = [
+        path
+        for source in SOURCES
+        for path in ([ROOT / source] if (ROOT / source).is_file() else (ROOT / source).rglob("*"))
+        # Unit tests (`src/**/tests*`) are not part of the build.
+        if path.is_file() and "tests" not in path.parts and path.name != "tests.rs"
+        if path.stat().st_mtime > built
+    ]
+    if newer:
+        print(
+            f"WARNING: {len(newer)} source file(s) are newer than the build, e.g. "
+            f"{newer[0].relative_to(ROOT)}: this tests the OLD build (use --build)"
+        )
+    return binary, site
+
+
+class Database:
+    """A throwaway database in the dev Postgres container of scripts/db.sh."""
+
+    def __init__(self):
+        # Read .env as scripts/db.sh does: by the shell. Nothing of it is printed.
+        names = ["POSTGRES_USER", "POSTGRES_PASSWORD", "DB_PORT", "DB_CTR"]
+        script = 'set -a; . "$0"; set +a; for n; do printf "%s\\0" "${!n}"; done'
+        env_file = ROOT / ".env"
+        if not env_file.is_file():
+            raise CannotRun(".env not found (see README: cp .env.example .env)")
+        out = run_quiet(["bash", "-c", script, str(env_file), *names])
+        values = dict(zip(names, out.stdout.split("\0")))
+        self.user, self.password = values["POSTGRES_USER"], values["POSTGRES_PASSWORD"]
+        if not self.user or not self.password:
+            raise CannotRun("POSTGRES_USER and POSTGRES_PASSWORD must be set in .env")
+        self.port = values["DB_PORT"] or "5432"
+        self.container = values["DB_CTR"] or "bocka-db"
+        self.name = f"bocka_browser_test_{secrets.token_hex(6)}"
+        self.created = False
+
+    def _psql(self, sql, database="postgres"):
+        """Runs one statement; psql's own error text never holds the password."""
+        command = ["podman", "exec", self.container, "psql", "-U", self.user]
+        return run_quiet([*command, "-d", database, "-v", "ON_ERROR_STOP=1", "-qc", sql])
+
+    def create(self):
+        """Creates the database; the caller calls `drop` whatever happens next."""
+        self.created = True
+        result = self._psql(f'CREATE DATABASE "{self.name}"')
+        if result.returncode != 0:
+            self.created = False
+            raise CannotRun(
+                f"cannot create a database in container {self.container} "
+                f"(scripts/db.sh up?): {result.stderr.strip()[:300]}"
+            )
+
+    def age_records(self):
+        """Makes everything an hour older, in the database of this run only.
+
+        The app limits how much can be created per minute (5 views and events, 20
+        tasks, 20 tags), and a run needs more; waiting would take minutes. The order
+        of the records stays the same.
+        """
+        for table in ("views", "events", "tasks", "tags"):
+            result = self._psql(f"UPDATE {table} SET created_at = created_at - interval '1 hour'", self.name)
+            if result.returncode != 0:
+                raise CheckFailed(f"could not change {table}: {result.stderr.strip()[:300]}")
+
+    def drop(self):
+        """Drops the database of this run, if it was made."""
+        if self.created:
+            result = self._psql(f'DROP DATABASE IF EXISTS "{self.name}" WITH (FORCE)')
+            if result.returncode != 0:
+                print(f"WARNING: could not drop database {self.name}: {result.stderr.strip()[:300]}")
+
+    def url(self):
+        """The connection string for the app. Secret: only for its environment."""
+        return f"postgres://{self.user}:{self.password}@127.0.0.1:{self.port}/{self.name}"
+
+
+class App:
+    """The server under test, running from copies of the binary and the site."""
+
+    def __init__(self, work, binary, site, database):
+        shutil.copy2(binary, work / "bocka")
+        self.site = shutil.copytree(site, work / "site")
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        self.base = f"http://localhost:{self.port}"
+        self.work = work
+        self.log_path = work / "server.log"
+        self.environment = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "DATABASE_URL": database.url(),
+            "LEPTOS_SITE_ADDR": f"127.0.0.1:{self.port}",
+            "LEPTOS_SITE_ROOT": str(work / "site"),
+            "LEPTOS_OUTPUT_NAME": "bocka",
+            "RUST_BACKTRACE": "1",
+        }
+        self.process = None
+        self.start()
+
+    def start(self):
+        """Starts the server, always on the same port and with the same database."""
+        with open(self.log_path, "ab") as log:
+            # The directory has no .env, so the app can't pick up the project's.
+            self.process = subprocess.Popen(
+                [self.work / "bocka"], cwd=self.work, env=self.environment, start_new_session=True,
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            )
+
+    def stop(self):
+        """Stops the server, if it runs."""
+        if self.process:
+            stop_group(self.process)
+            self.process = None
+
+    @contextlib.contextmanager
+    def stopped(self):
+        """The server is stopped inside the block and runs again after it, also when
+        a step in the block failed, unless the block has started it itself."""
+        self.stop()
+        try:
+            yield
+        finally:
+            if not self.process:
+                self.start()
+            self.wait_ready()
+
+    def wait_ready(self):
+        """Waits until the server answers /healthz."""
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                break
+            with contextlib.suppress(OSError, http.client.HTTPException):
+                if self.request("GET", "/healthz")[0] == 200:
+                    return
+            time.sleep(POLL)
+        raise CannotRun("the app did not start:\n" + self.log_path.read_text(errors="replace")[-1500:])
+
+    def request(self, method, path, form=None, session=None, accept="text/html"):
+        """One plain HTTP request (no browser): status, headers, body."""
+        headers = {"Accept": accept, "Origin": self.base, "Host": f"localhost:{self.port}"}
+        body = None
+        if form is not None:
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+            body = urllib.parse.urlencode(form)
+        if session:
+            headers["Cookie"] = f"session={session}"
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
+        try:
+            connection.request(method, path, body, headers)
+            answer = connection.getresponse()
+            return answer.status, answer.headers, answer.read().decode(errors="replace")
+        finally:
+            connection.close()
+
+    def sends_right_wasm(self):
+        """Whether the browser code arrives exactly as it was built."""
+        with contextlib.closing(http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)) as c:
+            c.request("GET", "/pkg/bocka.wasm")
+            return c.getresponse().read() == (self.site / "pkg" / "bocka.wasm").read_bytes()
+
+    def login(self, password):
+        """Logs in over HTTP like another device; returns its session token."""
+        page = self.request("GET", "/login")[2]
+        action = re.search(r'action="(/api/login\w*)"', page)
+        if not action:
+            raise CheckFailed("no login form in /login")
+        form = {"username": "owner", "password": password}
+        _, headers, _ = self.request("POST", action[1], form)
+        for cookie in headers.get_all("Set-Cookie") or []:
+            found = re.match(r"session=([^;]+)", cookie)
+            if found:
+                return found[1]
+        raise CheckFailed("the login over HTTP gave no session cookie")
+
+    def call(self, function, session, **fields):
+        """Calls a server function like a page on another device would."""
+        # The address ends in a number made by the build; the browser code has it.
+        wasm = (self.site / "pkg" / "bocka.wasm").read_bytes()
+        path = re.search(rb"/api/%s\d+" % function.encode(), wasm)
+        if not path:
+            raise CheckFailed(f"no address of {function} in the browser code")
+        status, _, body = self.request("POST", path[0].decode(), fields, session, "application/json")
+        if status != 200:
+            raise CheckFailed(f"{function} over HTTP gave {status}: {body[:200]}")
+        return json.loads(body)
+
+    def logged_in(self, session):
+        """Whether `session` still opens the home page."""
+        status, headers, _ = self.request("GET", "/", session=session)
+        if status == 200:
+            return True
+        if headers.get("Location", "").startswith("/login"):
+            return False
+        raise CheckFailed(f"unexpected answer to GET /: {status}")
+
+
+class Gate:
+    """Passes connections on to the app, but holds back its WebAssembly file until
+    `open` is called: a slow network, as far as the page can tell."""
+
+    def __init__(self, app):
+        self.target = ("127.0.0.1", app.port)
+        self.opened = threading.Event()
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.base = f"http://localhost:{self.listener.getsockname()[1]}"
+
+    def __enter__(self):
+        threading.Thread(target=self._accept, daemon=True).start()
+        return self
+
+    def __exit__(self, *_):
+        self.opened.set()
+        self.listener.close()
+
+    def open(self):
+        self.opened.set()
+
+    def _accept(self):
+        with contextlib.suppress(OSError):  # closed at the end
+            while True:
+                connection = self.listener.accept()[0]
+                threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
+
+    def _serve(self, browser):
+        """One request per connection: passes it on, then the answer back."""
+        with contextlib.suppress(OSError), browser, browser.makefile("rb") as request:
+            lines = []
+            while (line := request.readline()) not in (b"\r\n", b""):
+                lines.append(line)
+            if not lines:
+                return
+            if lines[0].split()[1] == b"/pkg/bocka.wasm":
+                self.opened.wait()
+            names = {line.split(b":")[0].lower(): line.split(b":", 1)[1] for line in lines[1:]}
+            body = request.read(int(names.get(b"content-length", 0)))
+            lines = [line for line in lines if not line.lower().startswith(b"connection:")]
+            with socket.create_connection(self.target) as app:
+                app.sendall(b"".join(lines) + b"Connection: close\r\n\r\n" + body)
+                while data := app.recv(1 << 16):
+                    browser.sendall(data)
+
+
+# The look-up functions available to every piece of JavaScript the test runs.
+PRELUDE = r"""
+const [a, b] = arguments;
+// Whether the page's code runs (hydrated), for pages without `data-js`. The router
+// then looks at every click that reaches the window. This one is on a link that is
+// only made for it: the router reads its target, which is noted, and leaves a link
+// with a target alone. The link has no address, so the browser does nothing either.
+const codeRuns = () => {
+  let read = false;
+  const link = document.createElement('a');
+  Object.defineProperty(link, 'target', {get: () => { read = true; return '_blank'; }});
+  document.body.append(link);
+  link.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+  link.remove();
+  return read;
+};
+const value = (id) => document.getElementById(id)?.value;
+const all = (css, root = document) => root ? [...root.querySelectorAll(css)] : [];
+const seen = (el) => !!el && el.checkVisibility({visibilityProperty: true});
+const text = (el) => el ? el.textContent.trim() : '';
+// A visible button or link with exactly this text.
+const button = (label, root = document) =>
+  all('button, a', root).find((el) => seen(el) && text(el) === label);
+const dialog = () => document.querySelector('dialog[open]');
+// A task row: its own title (not a nested subtask's), its own checkbox.
+const titleOf = (li) => li.querySelector(':scope > form button.task-title');
+const boxOf = (li) => li?.querySelector(':scope > form input[type=checkbox]');
+const rowsIn = (css) => all(css).filter((li) => titleOf(li));
+const activeRows = () => rowsIn('.task-list li').filter((li) => !li.closest('.completed-area'));
+const doneRows = () => rowsIn('.completed-area li');
+const named = (rows, name) => rows.find((li) => text(titleOf(li)) === name);
+const active = (name) => named(activeRows(), name);
+const done = (name) => named(doneRows(), name);
+const names = (rows) => rows.map((li) => text(titleOf(li)));
+const parentName = (name) => {
+  const up = active(name)?.parentElement.closest('li');
+  return up ? text(titleOf(up)) : '';
+};
+const menuItems = () => all('.context-menu [role=menuitem]');
+const menuItem = (label) => menuItems().find((el) => text(el) === label);
+const paneLink = (label) => all('#left-pane .pane-list a').find((el) => text(el) === label);
+// The same for an event, whose link also holds its dates.
+const paneEvent = (label) => all('#left-pane .pane-list a').find((el) => text(el).startsWith(label));
+const paneHeading = (label) => text(paneLink(label)?.closest('ul').previousElementSibling);
+const options = (id) => {
+  const list = document.getElementById(id);
+  return seen(list) ? all('[role=option]', list).map(text) : [];
+};
+"""
+
+
+class Browser:
+    """A headless Firefox with a new profile, driven over Marionette."""
+
+    def __init__(self, work, app):
+        self.app = app
+        self.base = app.base
+        self.errors = []
+        self.compile_faults = 0
+        self.socket = None
+        self.buffer = b""
+        self.last_id = 0
+        self.profile = work / "profile"
+        home = work / "home"
+        self.profile.mkdir()
+        home.mkdir()
+        preferences = {
+            # Port 0: Firefox picks a free one and writes it to a file in the profile.
+            "marionette.port": 0,
+            # Uncaught errors and console messages of pages go to Firefox's output.
+            "browser.dom.window.dump.enabled": True,
+            "devtools.console.stdout.content": True,
+            # ... but not those of Firefox itself.
+            "devtools.console.stdout.chrome": False,
+            # Nothing but the page under test: no start page, updates or telemetry.
+            "browser.startup.page": 0,
+            "browser.startup.homepage_override.mstone": "ignore",
+            "browser.shell.checkDefaultBrowser": False,
+            "browser.aboutwelcome.enabled": False,
+            "app.normandy.enabled": False,
+            "app.update.disabledForTesting": True,
+            "datareporting.policy.dataSubmissionEnabled": False,
+            "toolkit.telemetry.server": "",
+            "extensions.update.enabled": False,
+            "extensions.getAddons.cache.enabled": False,
+            "network.captive-portal-service.enabled": False,
+            "network.connectivity-service.enabled": False,
+            "services.settings.server": "data:,#remote-settings-dummy/v1",
+            "browser.safebrowsing.update.enabled": False,
+            "signon.rememberSignons": False,
+            "ui.prefersReducedMotion": 1,
+        }
+        (self.profile / "user.js").write_text(
+            "".join(f'user_pref("{k}", {json.dumps(v)});\n' for k, v in preferences.items())
+        )
+        # A time zone where it is about noon now, so "today" can't change during a run.
+        ahead = 12 - datetime.datetime.now(datetime.timezone.utc).hour
+        zone = f"Etc/GMT{-ahead:+d}" if ahead else "Etc/UTC"
+        environment = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": str(home),
+            "TMPDIR": str(home),
+            "LANG": "C.UTF-8",
+            "TZ": zone,
+            "MOZ_CRASHREPORTER_DISABLE": "1",
+        }
+        self.log_path = work / "firefox.log"
+        self.log_read = 0
+        command = ["firefox", "--headless", "--marionette", "--no-remote"]
+        with open(self.log_path, "wb") as log:
+            self.process = subprocess.Popen(
+                [*command, "--profile", str(self.profile)], cwd=home, env=environment,
+                start_new_session=True, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            )
+
+    # -- protocol: "<length>:<JSON>", commands [0, id, name, parameters],
+    #    answers [1, id, error, result]
+
+    def connect(self):
+        """Connects to Firefox once it is up, and opens a session."""
+        port_file = self.profile / "MarionetteActivePort"
+        deadline = time.monotonic() + 40
+        while self.socket is None:
+            if self.process.poll() is not None or time.monotonic() > deadline:
+                log = self.log_path.read_text(errors="replace")[-1500:]
+                raise CannotRun("Firefox did not start:\n" + log)
+            with contextlib.suppress(OSError, ValueError):
+                port = int(port_file.read_text())
+                self.socket = socket.create_connection(("127.0.0.1", port), timeout=60)
+            time.sleep(POLL)
+        self._receive()  # the greeting
+        self.command("WebDriver:NewSession", {"strictFileInteractability": False})
+        self.command("WebDriver:SetTimeouts", {"implicit": 0, "pageLoad": 30000, "script": 10000})
+        self.resize(1200, 900)
+
+    def _receive(self):
+        while True:
+            length, colon, rest = self.buffer.partition(b":")
+            if colon and len(rest) >= int(length):
+                self.buffer = rest[int(length):]
+                return json.loads(rest[: int(length)])
+            data = self.socket.recv(1 << 16)
+            if not data:
+                raise CannotRun("Firefox closed the connection")
+            self.buffer += data
+
+    def command(self, name, parameters=None):
+        """Sends one command and returns its result."""
+        self.last_id += 1
+        message = json.dumps([0, self.last_id, name, parameters or {}]).encode()
+        self.socket.sendall(b"%d:%s" % (len(message), message))
+        while True:
+            _, number, error, result = self._receive()
+            if number == self.last_id:
+                break
+        if error:
+            raise MarionetteError(error["error"], error["message"])
+        return result["value"] if isinstance(result, dict) and "value" in result else result
+
+    # -- looking at the page
+
+    def js(self, expression, *args):
+        """The value of a JavaScript expression (with the PRELUDE's functions)."""
+        script = f"{PRELUDE}\nreturn ({expression});"
+        return self.command("WebDriver:ExecuteScript", {"script": script, "args": list(args)})
+
+    def wait(self, what, expression, *args, timeout=TIMEOUT):
+        """Waits until the expression is true; returns its value."""
+        deadline = time.monotonic() + timeout
+        while True:
+            last = None
+            try:
+                value = self.js(expression, *args)
+                if value:
+                    return value
+            except MarionetteError as error:
+                # A page that is being replaced; a mistake in the test shows in `last`.
+                last = str(error).splitlines()[0]
+            if time.monotonic() > deadline:
+                raise CheckFailed(f"not within {timeout:g} s: {what}" + (f" ({last})" if last else ""))
+            time.sleep(POLL)
+
+    def wait_equal(self, what, expected, expression, *args, timeout=TIMEOUT):
+        """Waits until the expression equals `expected`; a failure shows its value."""
+        try:
+            self.wait(what, f"JSON.stringify({expression}) === JSON.stringify(b)",
+                      args[0] if args else None, expected, timeout=timeout)
+        except CheckFailed as error:
+            found = self.js(expression, *args)
+            raise CheckFailed(f"{error}: expected {expected!r}, found {found!r}") from None
+
+    def settle(self):
+        """Gives the page time to draw what the last input changed, before a check that
+        something did not happen."""
+        self.js("new Promise((done) => setTimeout(() => requestAnimationFrame(() => setTimeout(() => done(true))), 50))")
+
+    def expect(self, what, expression, *args):
+        """Checks now, without waiting."""
+        if not self.js(expression, *args):
+            raise CheckFailed(what)
+
+    def wait_path(self, pattern):
+        """Waits until path and query of the address match the pattern completely."""
+        self.wait(f"the address matches {pattern}",
+                  "new RegExp('^(?:' + a + ')$').test(location.pathname + location.search)", pattern)
+
+    # -- input
+
+    def _on_element(self, what, expression, args, act):
+        """Waits for an element and acts on it; again if it was replaced meanwhile.
+
+        The list is drawn anew after every save. These errors all come before any
+        input was sent, so trying again never clicks twice.
+        """
+        deadline = time.monotonic() + TIMEOUT
+        again = {"stale element reference", "element click intercepted", "no such element",
+                 "element not interactable", "move target out of bounds"}
+        while True:
+            element = self.wait(what, expression, *args)
+            try:
+                return act(element)
+            except MarionetteError as error:
+                if error.kind not in again or time.monotonic() > deadline:
+                    raise CheckFailed(f"{what}: {str(error).splitlines()[0]}") from None
+            time.sleep(POLL)
+
+    def click(self, what, expression, *args):
+        """A left click of the mouse on the element the expression gives."""
+        self._on_element(what, expression, args, lambda element: self.command(
+            "WebDriver:ElementClick", {"id": element[ELEMENT]}))
+
+    def type(self, what, expression, keys):
+        """Focuses the field and types at its end."""
+        self._on_element(what, expression, (), lambda element: self.command(
+            "WebDriver:ElementSendKeys", {"id": element[ELEMENT], "text": keys}))
+
+    def press(self, *keys):
+        """Presses keys together (Shift, F10) wherever the focus is."""
+        actions = [{"type": "keyDown", "value": key} for key in keys]
+        actions += [{"type": "keyUp", "value": key} for key in reversed(keys)]
+        self.command("WebDriver:PerformActions",
+                     {"actions": [{"type": "key", "id": "keyboard", "actions": actions}]})
+
+    def pointer(self, actions, kind="mouse"):
+        """Sends pointer input (moves, presses, pauses)."""
+        source = {"type": "pointer", "id": kind, "parameters": {"pointerType": kind}}
+        self.command("WebDriver:PerformActions", {"actions": [{**source, "actions": actions}]})
+
+    def right_click(self, what, expression, *args):
+        """A right click on the element; waits until the context menu has focus."""
+        def act(element):
+            self.command("WebDriver:ExecuteScript", {
+                "script": "arguments[0].scrollIntoView({block: 'nearest'})", "args": [element]})
+            self.pointer([
+                {"type": "pointerMove", "origin": element, "x": 0, "y": 0, "duration": 0},
+                {"type": "pointerDown", "button": 2},
+                {"type": "pointerUp", "button": 2},
+            ])
+        self._on_element(what, expression, args, act)
+        self.wait("the context menu is open", "menuItems().includes(document.activeElement)")
+
+    def choose(self, label):
+        """Clicks an item of the open context menu."""
+        self.click(f"menu item {label}", "menuItem(a)", label)
+
+    # -- pages
+
+    def go(self, path="/?view=all"):
+        """Loads a page of the app and waits until its code runs (hydration)."""
+        self.command("WebDriver:Navigate", {"url": self.base + path})
+        self.hydrated()
+
+    def reload(self):
+        """Reloads: what is shown now comes from the database."""
+        self.command("WebDriver:Refresh")
+        self.hydrated()
+
+    def hydrated(self):
+        """Waits until the page's code runs; loads it again after a compile fault."""
+        here = "document.querySelector('.home-layout[data-js]')"
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            with contextlib.suppress(CheckFailed):
+                return self.wait("the page is hydrated", here, timeout=0.5)
+            if self.compile_fault():
+                self.command("WebDriver:Refresh")
+                deadline = time.monotonic() + TIMEOUT
+        raise CheckFailed(f"not within {TIMEOUT:g} s: the page is hydrated")
+
+    def resize(self, width, height):
+        self.command("WebDriver:SetWindowRect", {"width": width, "height": height})
+
+    def screenshot(self, name):
+        """Saves a screenshot of the window; returns its path."""
+        SHOTS.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        path = SHOTS / f"{stamp}-{re.sub(r'[^a-z0-9]+', '-', name.lower())[:60].strip('-')}.png"
+        image = self.command("WebDriver:TakeScreenshot", {"full": False})
+        path.write_bytes(base64.b64decode(image))
+        return path
+
+    def read_errors(self):
+        """Adds the new uncaught errors and console errors of pages to `errors`."""
+        log = self.log_path.read_bytes()[self.log_read:]
+        # Only whole lines; the rest of the last one comes with the next look.
+        log = log[: log.rfind(b"\n") + 1]
+        self.log_read += len(log)
+        # Errors in Firefox's own code have resource:, chrome: or moz- addresses.
+        own = re.compile(r"JavaScript error: (resource:|chrome:|moz-|,)")
+        wanted = re.compile(r"JavaScript error: |console\.(error|assert): ")
+        # A panic's stack of bare WebAssembly addresses is left out.
+        self.errors += [
+            line.split("\\n\\nStack:")[0][:400]
+            for line in log.decode(errors="replace").splitlines()
+            if wanted.match(line) and not own.match(line)
+        ]
+
+    def compile_fault(self):
+        """Whether Firefox just failed to compile code that is known to be good.
+
+        About once in 1000 page loads (seen with Firefox 162 and a debug build of
+        32 MB) Firefox calls the WebAssembly file invalid, each time at another place,
+        although it compiled the same file before and after. The cause is not known (a
+        bug in Firefox, or faulty memory in the computer). If the server still sends
+        exactly the built file, the app is not to blame: that is printed as a WARNING
+        and the page may be loaded again. It is forgiven once per run, so a build that
+        is really broken fails.
+        """
+        self.read_errors()
+        faults = [e for e in self.errors if "CompileError: wasm validation error" in e]
+        if not faults or self.compile_faults or not self.app.sends_right_wasm():
+            return False
+        self.compile_faults += 1
+        self.errors.remove(faults[0])
+        print(f"WARNING: Firefox could not compile the app's code, page loaded again  [{faults[0]}]")
+        return True
+
+    def page_errors(self):
+        """Uncaught errors and console errors of pages since the last call."""
+        self.compile_fault()
+        errors, self.errors = self.errors, []
+        return errors
+
+
+# ---- running steps and scenarios ----------------------------------------------
+
+
+class Run:
+    """The state of one run: the app, the browser, the results."""
+
+    def __init__(self, app, browser, database):
+        self.app = app
+        self.database = database
+        self.b = browser
+        self.password = secrets.token_hex(16)
+        self.scenario = ""
+        self.failures = 0
+        self.known = 0
+        self.passed = 0
+
+    def result(self, word, text):
+        print(f"{word:<9} {self.scenario:<13} {text}", flush=True)
+
+    def fail(self, text, reason):
+        self.failures += 1
+        self.result("FAIL", f"{text}  [{reason}]")
+
+    @contextlib.contextmanager
+    def step(self, text, known_bug=None):
+        """One checked step. `known_bug` is the description of a bug in the app that
+        makes it fail: it is then reported as KNOWN BUG and the scenario goes on."""
+        try:
+            yield
+        except (CheckFailed, MarionetteError) as error:
+            reason = " ".join(str(error).split())[:400]
+            if known_bug:
+                self.known += 1
+                self.result("KNOWN BUG", f"{text}  [{known_bug}: {reason}]")
+                return
+            self.fail(text, reason)
+            with contextlib.suppress(MarionetteError):
+                print(f"          screenshot: {self.b.screenshot(f'{self.scenario} {text}')}")
+            raise StopScenario from None
+        self.passed += 1
+        self.result("PASS", text + ("  (known bug not seen this time: once it is fixed, remove its mark)" if known_bug else ""))
+
+    def run(self, name, scenario):
+        """Runs one scenario; returns whether it got to its end."""
+        self.scenario = name
+        complete = True
+        try:
+            self.database.age_records()
+            scenario(self)
+        except StopScenario:
+            complete = False
+            print(f"          the rest of {name} was left out")
+        except (CheckFailed, MarionetteError) as error:
+            # Between two steps: preparing the data for the next one.
+            complete = False
+            self.fail("preparing a step", " ".join(str(error).split())[:400])
+            with contextlib.suppress(MarionetteError):
+                print(f"          screenshot: {self.b.screenshot(name)}")
+        # An error can be the reason for a failed step, so it is always looked at.
+        self.look_for_errors()
+        return complete
+
+    def look_for_errors(self):
+        """Fails if pages had uncaught or console errors since the last look."""
+        errors = self.b.page_errors()
+        if errors:
+            self.fail("no errors in the browser console", " | ".join(errors[:3]))
+
+    # -- what several scenarios do
+
+    def add_task(self, title):
+        """Types a task into the create form and presses Enter; waits for its row
+        and the emptied field. Tags (`#word`) are not part of the shown title."""
+        shown = re.sub(r"\s*#\S+", "", title)
+        self.b.type("the create field", "document.getElementById('title')", title)
+        if "#" in title:
+            # Enter before the tag list is there is a step of its own in `tags`.
+            self.b.wait("the tag list", "options('title-tag-list').length")
+        self.b.press(ENTER)
+        self.b.wait(f"a row for {shown!r}", "active(a)", shown)
+        self.b.wait_equal("the create field is empty", "", "document.getElementById('title').value")
+
+    def in_new_tag(self, tag, *titles):
+        """Opens the view of a new tag with these tasks in it, so the scenario sees
+        only its own tasks."""
+        self.b.go()
+        self.add_task(f"{titles[0]} #{tag}")
+        self.b.click(f"the tag #{tag} in the pane", "paneLink(a)", f"#{tag}")
+        self.b.wait_path("/[?]view=tag:[0-9a-f-]{36}")
+        self.b.wait_equal("only the first task is listed", [titles[0]], "names(activeRows())")
+        for title in titles[1:]:
+            self.add_task(title)
+
+    def open_task(self, title):
+        """Clicks a title and waits for the loaded dialog, its title field focused."""
+        self.b.click(f"the title {title!r}", "titleOf(active(a) || done(a))", title)
+        self.b.wait_equal("the dialog shows the task", title,
+                          "document.activeElement.id === 'detail-title' && document.activeElement.value")
+
+    def saved(self):
+        """Waits until the open dialog says that the last change is saved."""
+        self.b.wait_equal("the status line says Saved", "Saved", "text(dialog()?.querySelector('.status-line'))")
+
+    def close_dialog(self):
+        """Presses Escape and waits until no dialog is open."""
+        self.b.press(ESCAPE)
+        self.b.wait("the dialog is closed", "!dialog()")
+
+    def tag_handle(self, tag):
+        """The handle of a tag in the pane, for requests over HTTP."""
+        return self.b.wait(f"the tag #{tag} in the pane", "paneLink(a)?.href.split('tag:')[1]", f"#{tag}")
+
+    def add_view(self, session, name, tag_handles, **conditions):
+        """Creates a custom view over HTTP."""
+        self.database.age_records()
+        fields = dict.fromkeys(["start_from", "start_to", "due_from", "due_to", "window_basis", "window_days"], "")
+        fields |= {"name": name, "tags": tag_handles, "match_mode": "any"} | conditions
+        return self.app.call("create_view", session, **fields)["id"]
+
+    def add_event(self, session, name, tag_handles):
+        """Creates an event over HTTP."""
+        self.database.age_records()
+        self.app.call("create_event", session, name=name, tags=tag_handles, pauses="",
+                      start_date="2031-05-01", end_date="2031-05-04")
+
+    def replace_text(self, what, field_id, new):
+        """Selects all text of a field and types over it."""
+        field = f"document.getElementById('{field_id}')"
+        self.b.click(what, field)
+        self.b.press(CONTROL, "a")
+        self.b.type(what, field, new)
+
+    def fill_password(self, *fields, password=None):
+        """Types the owner's password (or `password`) into the fields, once the code
+        of the page runs."""
+        self.b.wait("the code of the page runs", "codeRuns()")
+        for field in fields:
+            self.replace_text(f"the field {field}", field, password or self.password)
+
+    def refused(self, error, *fields, timeout=TIMEOUT):
+        """Presses Enter; the page must show the error and empty the fields."""
+        self.b.press(ENTER)
+        self.b.wait_equal("the error text", error, "text(document.querySelector('.error-banner'))")
+        self.b.wait_equal("the fields", [""] * len(fields), "a.map(value)", fields, timeout=timeout)
+
+
+# ---- scenarios ----------------------------------------------------------------
+
+
+def setup(t):
+    """First-run setup and login (AU006, AU002)."""
+    b = t.b
+    with t.step("the error collector sees an uncaught error and a console error"):
+        page = "<script>console.error('probe-console');throw new Error('probe-uncaught')</script>"
+        b.command("WebDriver:Navigate", {"url": "data:text/html," + urllib.parse.quote(page)})
+        found, deadline = "", time.monotonic() + TIMEOUT
+        while not ("probe-console" in found and "probe-uncaught" in found):
+            if time.monotonic() > deadline:
+                raise CheckFailed(f"Firefox did not report them: {found!r}")
+            found += "\n".join(b.page_errors())
+            time.sleep(POLL)
+    with t.step("a new instance asks for a password, and Enter opens the home page"):
+        b.command("WebDriver:Navigate", {"url": t.app.base + "/"})
+        b.wait_path("/setup")
+        t.fill_password("password", "repeat")
+        b.press(ENTER)
+        b.wait_path("/")
+        b.hydrated()
+    with t.step("without the session the login page opens; a wrong password is refused and the field emptied"):
+        b.command("WebDriver:DeleteAllCookies")
+        b.command("WebDriver:Navigate", {"url": t.app.base + "/"})
+        b.wait_path("/login.*")
+        t.fill_password("password", password="not the password")
+        t.refused("Invalid password.", "password")
+    with t.step("a second wrong password in a row empties the field too"):
+        t.fill_password("password", password="also not the password")
+        t.refused("Invalid password.", "password", timeout=3)
+    with t.step("the right password logs in, also after a reload"):
+        t.fill_password("password")
+        b.press(ENTER)
+        b.wait_path("/")
+        b.reload()
+        b.wait_path("/")
+    with t.step("a password typed before the page's code runs is kept and logs in"):
+        b.command("WebDriver:DeleteAllCookies")
+        with Gate(t.app) as gate:
+            # Not Navigate, which waits for the file that is held back.
+            b.js("void (location.href = a)", gate.base + "/login")
+            b.wait("the login page", "location.origin === a && document.getElementById('password')", gate.base)
+            b.type("the password", "document.getElementById('password')", t.password)
+            b.expect("the code does not run yet", "!codeRuns()")
+            gate.open()
+            b.wait("the code of the page runs", "codeRuns()")
+            b.expect("the typed password is still there", "value('password') === a", t.password)
+            b.press(ENTER)
+            b.wait_path("/")
+            b.hydrated()
+            b.go()  # the app itself again; the cookie is valid there too
+
+
+def create(t):
+    """Creating tasks (TK001)."""
+    b = t.b
+    b.go()
+    with t.step("Enter creates a task and empties the field"):
+        t.add_task("Plain task")
+        b.reload()
+        b.wait_equal("exactly one row", 1, "activeRows().filter((li) => text(titleOf(li)) === 'Plain task').length")
+        b.expect("the new task has no due date", "!active('Plain task').querySelector('.task-due')")
+    with t.step("a date picked in the calendar is saved with the task"):
+        b.type("the create field", "document.getElementById('title')", "Task with a date")
+        b.click("the calendar button", "document.getElementById('date-popover-button')")
+        b.click("the due date field", "document.getElementById('due_date_button')")
+        today = b.wait("today in the calendar", "document.querySelector('.calendar-day.today')?.ariaLabel")
+        # The 15th of next month: exists in every month, and tests the month buttons.
+        b.click("the next month", "document.querySelector('.calendar [aria-label=\"Next month\"]')")
+        year, month = int(today[:4]), int(today[5:7])
+        year, month = (year, month + 1) if month < 12 else (year + 1, 1)
+        date = f"{year}-{month:02}-15"
+        shown = date if date[:4] != today[:4] else date[5:]
+        b.click(f"the day {date}", "document.querySelector(`.calendar-day[aria-label=\"${a}\"]`)", date)
+        b.wait_equal("the field shows the date", shown, "text(document.getElementById('due_date_button'))")
+        b.wait("the calendar is closed", "!document.querySelector('.calendar')")
+        b.type("the create field", "document.getElementById('title')", ENTER)
+        b.wait("the new row", "active('Task with a date')")
+        b.reload()
+        b.wait_equal("the row shows the date", shown, "text(active('Task with a date').querySelector('.task-due'))")
+
+
+def check(t):
+    """Checking tasks (TK003) and checkbox versus title (TK004)."""
+    b = t.b
+    t.in_new_tag("checking", "First", "Second", "Third")
+    b.reload()
+    first, *rest = b.js("names(activeRows())")
+    state = "[names(activeRows()), names(doneRows()), activeRows().some((li) => boxOf(li).checked)]"
+    with t.step("checking the first task completes it; the next one is not shown checked"):
+        # Regression: the next task took over the row and its ticked checkbox.
+        b.click("the first checkbox", "boxOf(active(a))", first)
+        b.wait("the task is under Completed today", "done(a)", first)
+        b.wait_equal("[active, completed, an active row is ticked]", [rest, [first], False], state)
+        b.expect("the completed task is ticked", "boxOf(done(a)).checked", first)
+        b.reload()
+        b.wait_equal("the same after a reload", [rest, [first], False], state)
+    with t.step("clicking a checkbox does not open the dialog"):
+        b.expect("no dialog is open", "!dialog()")
+    with t.step("unchecking brings the task back, not ticked"):
+        b.click("the completed checkbox", "boxOf(done(a))", first)
+        b.wait("the task is active again", "active(a)", first)
+        b.wait_equal("[active, completed, an active row is ticked]", [[first, *rest], [], False], state)
+        b.reload()
+        b.wait_equal("the same after a reload", [[first, *rest], [], False], state)
+    with t.step("clicking a title opens the dialog and does not check the task"):
+        t.open_task(first)
+        t.close_dialog()
+        b.reload()
+        b.wait_equal("nothing is checked", [[first, *rest], [], False], state)
+
+
+def repeat(t):
+    """A repeating task, "Forever" or "Until" a last day (TK001, TK003, TK004)."""
+    b = t.b
+    # The "Forever"/"Until" part of a Repeat section, and the calendar in it.
+    create_end = "document.querySelector('#date-popover .repeat-end')"
+    detail_end = "dialog()?.querySelector('.repeat-end')"
+    row_text = "text(active(a)?.querySelector('.task-repeat-text'))"
+
+    def choose(what, select, label):
+        b.click(f"{what}: {label}", f"all('option', {select}).find((el) => text(el) === a)", label)
+
+    def chosen(select):
+        return f"text({select}?.selectedOptions[0])"
+
+    def day(end, date):
+        """Picks a day in the open calendar of `end`, next month if it is not in this one."""
+        in_calendar = f"{end}?.querySelector(`.calendar-day[aria-label=\"${{a}}\"]`)"
+        if not b.js(in_calendar, date):
+            b.click("the next month", f"{end}?.querySelector('.calendar [aria-label=\"Next month\"]')")
+        b.click(f"the day {date}", in_calendar, date)
+
+    def start(title):
+        """Types a title and gives it today as the due date and a weekly rule."""
+        b.type("the create field", "document.getElementById('title')", title)
+        b.click("the calendar button", "document.getElementById('date-popover-button')")
+        b.click("the due date field", "document.getElementById('due_date_button')")
+        today = b.wait("today in the calendar", "document.querySelector('.calendar-day.today')?.ariaLabel")
+        b.click("today", "document.querySelector('.calendar-day.today')")
+        b.wait("the calendar is closed", "!document.querySelector('.calendar')")
+        choose("Repeat", "document.getElementById('due_date_repeat_kind')", "Weekly")
+        return datetime.date.fromisoformat(today)
+
+    def short(date, today):
+        return date.isoformat() if date.year != today.year else date.isoformat()[5:]
+
+    hint = "text(document.querySelector('#date-popover .repeat-hint'))"
+    complete = "Checking it will complete the task."
+    b.go()
+    with t.step("weekly starts as Forever; Until starts with the due date and opens a calendar"):
+        today = start("Until a day")
+        week = today + datetime.timedelta(days=7)
+        # The 15th of next month is always more than a week away.
+        last = (today.replace(day=1) + datetime.timedelta(days=32)).replace(day=15)
+        b.wait_equal("the second list", "Forever", chosen(f"{create_end}?.querySelector('select')"))
+        b.wait_equal("the hint", f"Next after checking: {short(week, today)}", hint)
+        choose("How long", f"{create_end}.querySelector('select')", "Until")
+        b.wait("the calendar is open", f"seen({create_end}?.querySelector('.calendar'))")
+        b.wait_equal("the last day", f"Last day: {today}", f"{create_end}?.querySelector('.date-value')?.ariaLabel")
+        b.wait_equal("the hint", complete, hint)
+    with t.step("a picked last day closes the calendar and is in the button and the hint"):
+        day(create_end, last.isoformat())
+        b.wait("the calendar is closed", "!document.querySelector('.calendar')")
+        b.wait_equal("the button", short(last, today), f"text({create_end}?.querySelector('.date-value'))")
+        b.wait_equal("the hint", f"Next after checking: {short(week, today)}", hint)
+    with t.step("the created task shows its last day, and the form is back at Does not repeat"):
+        b.type("the create field", "document.getElementById('title')", ENTER)
+        b.wait("the new row", "active('Until a day')")
+        shown = f"Every {today:%A} until {last}"
+        b.wait_equal("the row text", shown, row_text, "Until a day")
+        reset = (f"[{chosen('document.getElementById(`due_date_repeat_kind`)')}, !!{create_end},"
+                 " document.querySelector('#date-popover [name=recur_until]').value]")
+        b.wait_equal("[Repeat, the second list, the last day] of the form", ["Does not repeat", False, ""], reset)
+        b.reload()
+        b.wait_equal("the row text after a reload", shown, row_text, "Until a day")
+        b.wait_equal("the form after a reload", ["Does not repeat", False, ""], reset)
+    in_detail = (f"[{chosen(f'{detail_end}?.querySelector(`select`)')},"
+                 f" {detail_end}?.querySelector('.date-value')?.ariaLabel ?? null]")
+    with t.step("the dialog shows the last day"):
+        t.open_task("Until a day")
+        b.wait_equal("[the list, the day]", ["Until", f"Last day: {last}"], in_detail)
+    with t.step("Forever in the dialog removes the last day, also after a reload"):
+        choose("How long", f"{detail_end}.querySelector('select')", "Forever")
+        t.saved()
+        b.wait_equal("[the list, the day]", ["Forever", None], in_detail)
+        t.close_dialog()
+        b.wait_equal("the row text", f"Every {today:%A}", row_text, "Until a day")
+        b.reload()
+        b.wait_equal("the row text after a reload", f"Every {today:%A}", row_text, "Until a day")
+        t.open_task("Until a day")
+        b.wait_equal("[the list, the day]", ["Forever", None], in_detail)
+    with t.step("Until in the dialog keeps its calendar open after the save"):
+        choose("How long", f"{detail_end}.querySelector('select')", "Until")
+        t.saved()
+        # The answer of the save fills the fields again; give it time to do so.
+        time.sleep(0.5)
+        b.expect("the calendar is open", f"seen({detail_end}?.querySelector('.calendar'))")
+    with t.step("Escape closes only the calendar of Until, the next Escape the dialog"):
+        now = (f"[!!dialog(), !!document.querySelector('.calendar'),"
+               f" document.activeElement === {detail_end}?.querySelector('.date-value')]")
+        if not b.js(f"!!{detail_end}?.querySelector('.calendar')"):
+            b.click("the last day", f"{detail_end}?.querySelector('.date-value')")
+            b.wait("the calendar", f"{detail_end}?.querySelector('.calendar')")
+        b.press(ESCAPE)
+        b.settle()
+        b.wait_equal("[dialog, calendar, focus on the date button]", [True, False, True], now)
+        t.close_dialog()
+        t.open_task("Until a day")
+        b.wait_equal("the list", "Until", f"({in_detail})[0]")
+    with t.step("a last day picked in the dialog is saved"):
+        if not b.js(f"!!{detail_end}?.querySelector('.calendar')"):
+            b.click("the last day", f"{detail_end}?.querySelector('.date-value')")
+        day(detail_end, last.isoformat())
+        b.wait_equal("[the list, the day]", ["Until", f"Last day: {last}"], in_detail)
+        t.saved()
+        t.close_dialog()
+        b.reload()
+        b.wait_equal("the row text", shown, row_text, "Until a day")
+    with t.step("with the due date as the last day, checking completes the task for good"):
+        start("Only once")
+        choose("How long", f"{create_end}.querySelector('select')", "Until")
+        day(create_end, today.isoformat())
+        b.wait_equal("the hint", complete, hint)
+        b.type("the create field", "document.getElementById('title')", ENTER)
+        b.click("its checkbox", "boxOf(active(a))", "Only once")
+        state = "[!!active('Only once'), !!done('Only once')]"
+        b.wait_equal("[active, completed]", [False, True], state)
+        b.reload()
+        b.wait_equal("the same after a reload", [False, True], state)
+    with t.step("a check before the last day moves the task on"):
+        b.click("its checkbox", "boxOf(active(a))", "Until a day")
+        b.wait_equal("the new due date", short(week, today), "text(active(a)?.querySelector('.task-due'))", "Until a day")
+        b.wait_equal("the row text", shown, row_text, "Until a day")
+
+
+def calendar(t):
+    """Closing a month calendar: Escape and a click on the label (TK001)."""
+    b = t.b
+    b.go()
+    popover = "seen(document.getElementById('date-popover'))"
+    month = "document.querySelector('.calendar')"
+    due_label = "document.querySelector('#date-popover label[for=due_date_button]')"
+
+    def open_popover():
+        b.click("the calendar button", "document.getElementById('date-popover-button')")
+        b.wait("the popover", popover)
+
+    def open_calendar(button):
+        b.click(f"the button {button}", "document.getElementById(a)", button)
+        b.wait("the calendar", month)
+
+    def escape(state, *expected):
+        """Presses Escape; afterwards, and once everything is drawn, this is the state."""
+        b.press(ESCAPE)
+        b.settle()
+        b.wait_equal("the state after Escape", list(expected), state)
+
+    def new_event():
+        b.click("Create new Event", "button('Create new Event')")
+        # Typed over: a dialog closed without creating keeps what was typed in it.
+        t.replace_text("the name", "event-name", "Typed name")
+
+    in_form = f"[{popover}, !!{month}, document.activeElement.id]"
+    in_event = f"[!!dialog(), value('event-name'), !!{month}, document.activeElement.id]"
+    with t.step("Escape closes the calendar in the create form first, the next Escape the dates"):
+        open_popover()
+        open_calendar("due_date_button")
+        escape(in_form, True, False, "due_date_button")
+        escape(in_form, False, False, "date-popover-button")
+    with t.step("a click on the words Due date opens the calendar, a second click closes it for good"):
+        open_popover()
+        b.click("the words Due date", due_label)
+        b.wait("the calendar", month)
+        b.click("the words Due date", due_label)
+        b.settle()
+        b.wait_equal("[the popover, the calendar]", [True, False], f"[{popover}, !!{month}]")
+    both = f"[{popover}, !!{month}]"
+
+    def open_dates_before_the_list():
+        """Closes a task dialog, which fetches the list again, and opens the dates and
+        the calendar while the answer is held back. Then the list is drawn anew."""
+        b.reload()
+        b.js("""void (() => {
+            const real = window.fetch, held = new Promise((done) => { window.__release = done; });
+            window.fetch = (...args) => {
+                const answer = real(...args);
+                if (!(args[0].url ?? String(args[0])).includes('/list_tasks')) return answer;
+                window.__asked = true;
+                return answer.then((found) => held.then(() => found));
+            };
+        })()""")
+        t.open_task("In the list")
+        t.close_dialog()
+        b.wait("the list is fetched", "window.__asked")
+        open_popover()
+        open_calendar("due_date_button")
+        b.js("void (active('In the list').__old = true, window.__release())")
+        b.wait("the list is drawn anew", "active('In the list') && !active('In the list').__old")
+        b.settle()
+        b.wait_equal("[the dates, the calendar]", [True, True], both, timeout=1)
+
+    def open_again():
+        """The dates open again, with no calendar, and the calendar after it."""
+        open_popover()
+        b.expect("the calendar is not open with them", f"!{month}")
+        open_calendar("due_date_button")
+        escape(in_form, True, False, "due_date_button")
+        escape(in_form, False, False, "date-popover-button")
+
+    with t.step("dates and calendar opened before the list answer arrives stay open, and Escape closes them"):
+        b.go()
+        t.add_task("In the list")
+        open_dates_before_the_list()
+        escape(in_form, True, False, "due_date_button")
+        escape(in_form, False, False, "date-popover-button")
+    with t.step("the same with a press outside, which closes the calendar first; a press inside closes nothing"):
+        open_dates_before_the_list()
+        b.click("the name of the month", "document.querySelector('.calendar-header strong')")
+        b.settle()
+        b.wait_equal("[the dates, the calendar] after a press in the calendar", [True, True], both)
+        x, y = b.js("((box) => [Math.round(box.x) + 3, Math.round(box.y) + 3])"
+                    "(document.getElementById('date-popover').getBoundingClientRect())")
+        b.pointer([{"type": "pointerMove", "x": x, "y": y, "duration": 0},
+                   {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0}])
+        b.settle()
+        b.wait_equal("[the dates, the calendar] after a press beside the calendar", [True, False], both)
+        b.click("the heading Views", "paneLink('All').closest('ul').previousElementSibling")
+        b.settle()
+        b.wait_equal("[the dates, the calendar] after a press outside", [False, False], both)
+    with t.step("creating a task closes the dates and the calendar, and they open again"):
+        open_popover()
+        open_calendar("due_date_button")
+        # Like Tab: typing focuses the field without a press, which would close them.
+        b.type("the create field", "document.getElementById('title')", "Made with open dates")
+        b.expect("they are open at Enter", f"{popover} && !!{month}")
+        b.press(ENTER)
+        b.wait("the new row", "active('Made with open dates')")
+        b.settle()
+        b.wait_equal("[the dates, the calendar]", [False, False], both)
+        open_again()
+    with t.step("switching to another view closes the dates and the calendar, and they open again"):
+        open_popover()
+        open_calendar("due_date_button")
+        # With the keyboard: a press on the link would close them by itself.
+        b.js("paneLink('Tomorrow').focus()")
+        b.expect("they are open at Enter", f"{popover} && !!{month}")
+        b.press(ENTER)
+        b.wait("the other view", "paneLink('Tomorrow').ariaCurrent === 'page'")
+        b.settle()
+        b.wait_equal("[the dates, the calendar]", [False, False], both)
+        open_again()
+    with t.step("Escape in the event dialog closes only the calendar and keeps the name"):
+        b.go()
+        new_event()
+        open_calendar("event_start_button")
+        escape(in_event, True, "Typed name", False, "event_start_button")
+    with t.step("the same after a press on an empty part of the calendar"):
+        open_calendar("event_start_button")
+        b.click("the name of the month", "document.querySelector('.calendar-header strong')")
+        b.expect("the focus is not on the date button", "document.activeElement.id !== 'event_start_button'")
+        b.expect("the calendar is still open", f"!!{month}")
+        escape(in_event, True, "Typed name", False, "event_start_button")
+    with t.step("the same with the focus on another field; the next Escape closes the dialog"):
+        open_calendar("event_end_button")
+        b.press(SHIFT, TAB)
+        b.wait_equal("the focus", "event_start_button", "document.activeElement.id")
+        b.expect("the calendar is still open", f"!!{month}")
+        escape(in_event, True, "Typed name", False, "event_end_button")
+        t.close_dialog()
+    with t.step("task dialogs opened again and again leave no key listener behind, and Escape still works without errors"):
+        b.go()
+        t.add_task("Has date fields")
+        t.look_for_errors()
+        # The date fields of this dialog are made anew each time. Counts the key
+        # listeners of the window that are there.
+        b.js("""void (() => {
+            window.__keys = 0;
+            for (const [name, step] of [['addEventListener', 1], ['removeEventListener', -1]]) {
+                const real = window[name];
+                window[name] = function (kind, ...rest) {
+                    if (kind === 'keydown') window.__keys += step;
+                    return real.call(window, kind, ...rest);
+                };
+            }
+        })()""")
+        counts = []
+        for _ in range(4):
+            t.open_task("Has date fields")
+            open_calendar("detail_due_button")
+            escape(f"[!!dialog(), !!{month}, document.activeElement.id]", True, False, "detail_due_button")
+            counts.append(b.js("window.__keys"))
+            t.close_dialog()
+        # A listener left behind by a closed dialog would fail at this key.
+        b.press(ESCAPE)
+        open_popover()
+        open_calendar("due_date_button")
+        escape(in_form, True, False, "due_date_button")
+        escape(in_form, False, False, "date-popover-button")
+        if counts[0] < 1 or len(set(counts)) != 1:
+            raise CheckFailed(f"key listeners while the dialog was open, each time: {counts}")
+        b.settle()
+        errors = b.page_errors()
+        if errors:
+            raise CheckFailed(errors[0])
+
+
+def edit(t):
+    """The detail dialog with auto-save (TK004) and Markdown (TK005)."""
+    b = t.b
+    t.in_new_tag("editing", "Old title")
+    with t.step("a changed title is saved when the field loses focus"):
+        t.open_task("Old title")
+        b.press(CONTROL, "a")
+        b.type("the title field", "document.getElementById('detail-title')", "New title")
+        b.press(TAB)
+        t.saved()
+    rendered = ("dialog()?.querySelector('.description-rendered strong')?.textContent === 'bold'"
+                " && all('.description-rendered li', dialog()).map(text).join() === 'one,two'")
+    with t.step("the description is saved on blur and shown as Markdown"):
+        b.click("the description", "document.getElementById('detail-description')")
+        b.type("the description", "document.getElementById('detail-description')",
+               f"Some **bold** text{ENTER}{ENTER}- one{ENTER}- two")
+        b.press(TAB)
+        b.wait("the rendered description", rendered)
+        b.expect("the text area is gone", "!document.getElementById('detail-description')")
+    with t.step("Escape closes the dialog; title and description are still there after a reload"):
+        t.close_dialog()
+        b.wait_equal("the row has the new title", ["New title"], "names(activeRows())")
+        b.reload()
+        t.open_task("New title")
+        b.wait("the rendered description", rendered)
+    with t.step("Escape in a changed field saves it too"):
+        b.press(END)
+        b.type("the title field", "document.getElementById('detail-title')", " again")
+        t.close_dialog()
+        b.wait_equal("the row has the new title", ["New title again"], "names(activeRows())")
+        b.reload()
+        b.wait_equal("the same after a reload", ["New title again"], "names(activeRows())")
+
+
+def description(t):
+    """Switching between the rendered description and its text (TK005)."""
+    b = t.b
+    t.in_new_tag("describing", "Described")
+    area = "document.getElementById('detail-description')"
+    # What the block shows: the bold word, or null while the text area is there.
+    bold = "(dialog()?.querySelector('.description-rendered strong')?.textContent ?? null)"
+    link = "dialog()?.querySelector('.description-rendered a')"
+    source = f"Some **bold** text\n\n[A link]({b.base}/healthz)"
+    t.open_task("Described")
+    b.type("the description", area, source.replace("\n", ENTER))
+    b.press(TAB)
+    b.wait_equal("the rendered description", "bold", bold)
+
+    def editing(text):
+        """The text area is there with this text and has the focus, caret at the end."""
+        b.wait_equal("[the text, the caret]", [text, len(text)],
+                     f"document.activeElement === {area} && [{area}.value, {area}.selectionStart]")
+        b.expect("the rendered block is gone", "!dialog().querySelector('.description-rendered')")
+
+    with t.step("Edit opens the text area with the source and the cursor at its end"):
+        b.click("Edit", "button('Edit', dialog())")
+        editing(source)
+        b.press(TAB)
+        b.wait_equal("the rendered description", "bold", bold)
+    with t.step("a click on a link in the rendered text does not start editing"):
+        # The link would open a new tab; the app still gets the click.
+        b.js("""void window.addEventListener('click', (ev) => {
+            window.__link = ev.target.closest('a')?.href;
+            if (window.__link) ev.preventDefault();
+        }, true)""")
+        b.click("the link", link)
+        b.wait_equal("the click was on the link", f"{b.base}/healthz", "window.__link")
+        b.settle()
+        b.expect("the text area did not open", f"!{area} && !!{link}")
+    with t.step("a click on the rendered text opens the text area"):
+        b.click("the bold word", "dialog()?.querySelector('.description-rendered strong')")
+        editing(source)
+    with t.step("after a failed save the text area stays open with the typed text"):
+        t.replace_text("the description", "detail-description", "Now **stronger**")
+        # Requests go to an address the browser refuses: a real failure of `fetch`.
+        b.js("void (window.__fetch = window.fetch, window.fetch = () => window.__fetch('http://127.0.0.1:1/'))")
+        b.press(TAB)
+        b.wait_equal("[the error, marked as wrong, the text]",
+                     ["Not saved: Something went wrong. Try again.", "true", "Now **stronger**"],
+                     f"[text(dialog().querySelector('.status-line')), {area}?.ariaInvalid, {area}?.value]")
+        b.expect("the text area is shown, nothing rendered", f"seen({area}) && {bold} === null")
+    with t.step("once requests work again, leaving the text area saves it, also after a reload"):
+        b.js("void (window.fetch = window.__fetch)")
+        b.click("the description", area)
+        b.press(TAB)
+        b.wait_equal("the rendered description", "stronger", bold)
+        t.saved()
+        b.reload()
+        t.open_task("Described")
+        b.wait_equal("the same after a reload", "stronger", bold)
+
+
+def tags(t):
+    """Tag autocomplete by keyboard (TA001)."""
+    b = t.b
+    t.in_new_tag("zebra", "Has the tag")
+    b.go()
+    field = "document.getElementById('title')"
+    with t.step("the list offers a new tag only when no tag matches"):
+        b.type("the create field", field, "Use #zeq")
+        b.wait_equal("the offer", ["Create new tag zeq"], "options('title-tag-list')")
+        b.expect("the list is a listbox", "document.getElementById('title-tag-list').role === 'listbox'")
+        b.press(BACKSPACE)
+        b.wait_equal("the matching tag", ["#zebra"], "options('title-tag-list')")
+    with t.step("arrow and Enter take the tag, the next Enter creates the task with it"):
+        b.press(DOWN)
+        b.wait("the tag is marked for assistive technology",
+               "text(document.getElementById(document.getElementById('title').getAttribute("
+               "'aria-activedescendant'))) === '#zebra'")
+        b.press(ENTER)
+        b.wait_equal("the completed text", "Use #zebra", field + ".value.trim()")
+        b.wait_equal("the list is closed", [], "options('title-tag-list')")
+        b.expect("the task is not created yet", "!active('Use')")
+        b.press(ENTER)
+        b.wait_equal("the row has the tag", ["#zebra"], "all('.task-tag', active('Use')).map(text)")
+        b.reload()
+        b.wait_equal("the same after a reload", ["#zebra"], "all('.task-tag', active('Use')).map(text)")
+    with t.step("in the dialog, Escape closes the list first and the dialog second"):
+        t.open_task("Use")
+        b.press(END)
+        b.type("the title field", "document.getElementById('detail-title')", " #zeb")
+        b.wait_equal("the list", ["#zebra"], "options('detail-title-list')")
+        b.press(ESCAPE)
+        b.wait_equal("the list is closed", [], "options('detail-title-list')")
+        b.expect("the dialog is still open", "!!dialog()")
+        t.close_dialog()
+    b.go()
+    t.look_for_errors()
+    with t.step("Enter right after typing a tag causes no error"):
+        b.type("the create field", field, "Fast #zebra" + ENTER)
+        b.wait("the new row", "active('Fast')")
+        # The error comes 150 ms after the last key, if it comes.
+        with contextlib.suppress(CheckFailed):
+            b.wait("", "false", timeout=0.5)
+        errors = b.page_errors()
+        if errors:
+            raise CheckFailed(errors[0])
+
+
+def menu(t):
+    """The context menu: delete, delay, pin (TK007, TK011, VL004) and its keys."""
+    b = t.b
+    t.in_new_tag("menus", "Keep me", "Remove me", "Delay me")
+    with t.step("right-click, Delete removes the task and Undo brings it back"):
+        b.right_click("the row", "titleOf(active('Keep me'))")
+        b.choose("Delete")
+        b.wait("the task is gone", "!active('Keep me')")
+        b.click("Undo", "button('Undo')")
+        b.wait("the task is back", "active('Keep me')")
+        b.reload()
+        b.wait("the same after a reload", "active('Keep me')")
+    with t.step("a deleted task stays deleted after a reload"):
+        b.right_click("the row", "titleOf(active('Remove me'))")
+        b.choose("Delete")
+        b.wait("the undo banner", "button('Undo')")
+        b.reload()
+        b.wait("the list", "active('Keep me')")
+        b.expect("the task is gone", "!active('Remove me') && !done('Remove me')")
+    with t.step("Delay to tomorrow moves the due date"):
+        b.right_click("the row", "titleOf(active('Delay me'))")
+        b.choose("Delay to tomorrow")
+        b.wait("the banner", "all('.notice-banner').some((el) => text(el).startsWith('Delayed to '))")
+        b.go("/?view=tomorrow")
+        b.wait("the task is in Tomorrow", "active('Delay me')?.querySelector('.task-due')")
+        b.expect("the other task is not", "!active('Keep me')")
+    with t.step("Pin moves a tag to Pinned Views, Unpin back"):
+        for item, heading in (("Pin", "Pinned Views"), ("Unpin", "Tags")):
+            b.right_click("the tag in the pane", "paneLink('#menus')")
+            b.choose(item)
+            b.wait_equal(f"the heading after {item}", heading, "paneHeading('#menus')")
+            b.reload()
+            b.wait_equal("the same after a reload", heading, "paneHeading('#menus')")
+    with t.step("Shift+F10 opens the menu, arrows move in it, Escape returns the focus"):
+        b.go()
+        # A click on the title would open the dialog, so the focus starts on the
+        # checkbox before it, and Tab moves on to the title.
+        b.js("boxOf(active('Keep me')).focus()")
+        b.press(TAB)
+        b.expect("the title has focus", "document.activeElement === titleOf(active('Keep me'))")
+        b.press(SHIFT, F10)
+        at = "menuItems().indexOf(document.activeElement)"
+        b.wait_equal("the first item has focus", 0, at)
+        b.press(DOWN)
+        b.wait_equal("arrow down", 1, at)
+        b.press(UP)
+        b.press(UP)
+        b.wait("arrow up from the first goes to the last", f"{at} === menuItems().length - 1")
+        b.press(ESCAPE)
+        b.wait("the menu is closed", "!document.querySelector('.context-menu')")
+        b.expect("the title has focus again", "document.activeElement === titleOf(active('Keep me'))")
+
+
+def delay(t):
+    """The "Delay to…" dialog and its banner (TK011)."""
+    b = t.b
+    t.in_new_tag("delaying", "Later")
+    due = "text(active('Later')?.querySelector('.task-due'))"
+    days = "all('.calendar-day', dialog()).map((el) => [el.ariaLabel, el.disabled])"
+
+    def open_delay():
+        b.right_click("the row", "titleOf(active('Later'))")
+        b.choose("Delay to…")
+        b.wait("the calendar", "dialog()?.querySelector('.calendar')")
+
+    def days_are_right(month, after):
+        """The calendar shows `month`; only its days later than `after` can be chosen."""
+        count = ((month.replace(day=28) + datetime.timedelta(days=4)).replace(day=1) - month).days
+        dates = [month + datetime.timedelta(days=n) for n in range(count)]
+        b.wait_equal("the days, and whether each is disabled",
+                     [[date.isoformat(), date <= after] for date in dates], days)
+
+    def turn(label):
+        b.click(label, "dialog().querySelector(`.calendar [aria-label=\"${a}\"]`)", label)
+
+    def pick(date):
+        """Picks a day; the banner and the row must have it, the row also after a reload."""
+        shown = date.isoformat() if date.year != today.year else date.isoformat()[5:]
+        b.click(f"the day {date}", "dialog().querySelector(`.calendar-day[aria-label=\"${a}\"]`)", date.isoformat())
+        b.wait("the dialog is closed", "!dialog()")
+        b.wait_equal("the banner", f"Delayed to {shown}.", "text(document.querySelector('.move-banner span'))")
+        b.wait_equal("the due date in the row", shown, due)
+        return shown
+
+    with t.step("Delay to… for a task without a due date: only days after today can be chosen"):
+        open_delay()
+        today = datetime.date.fromisoformat(b.wait("today", "dialog().querySelector('.today')?.ariaLabel"))
+        month = today.replace(day=1)
+        following = (month + datetime.timedelta(days=32)).replace(day=1)
+        days_are_right(month, today)
+        turn("Previous month")
+        days_are_right((month - datetime.timedelta(days=1)).replace(day=1), today)
+        turn("Next month")
+        turn("Next month")
+        days_are_right(following, today)
+    with t.step("a picked day moves the task and is in the banner, also after a reload"):
+        shown = pick(following.replace(day=15))
+        b.reload()
+        b.wait_equal("the due date after a reload", shown, due)
+    with t.step("the next time only days after the due date can be chosen, and tomorrow is not offered"):
+        b.right_click("the row", "titleOf(active('Later'))")
+        b.expect("Delay to tomorrow is not in the menu", "menuItem('Delay to…') && !menuItem('Delay to tomorrow')")
+        b.press(ESCAPE)
+        b.wait("the menu is closed", "!document.querySelector('.context-menu')")
+        open_delay()
+        days_are_right(following, following.replace(day=15))
+    with t.step("the banner has no Undo, and its Open task opens the task"):
+        pick(following.replace(day=16))
+        b.wait_equal("the buttons", ["Open task"], "all('.move-banner button').map(text)")
+        b.click("Open task", "button('Open task')")
+        b.wait_equal("the dialog shows the task", "Later", "dialog() && value('detail-title')")
+        b.wait("the banner is gone", "!document.querySelector('.move-banner')")
+        t.close_dialog()
+    with t.step("a completed task can't be delayed"):
+        b.click("its checkbox", "boxOf(active('Later'))")
+        b.right_click("the completed row", "titleOf(done('Later'))")
+        b.expect("there is a menu without Delay",
+                 "menuItem('Delete') && !menuItems().some((el) => text(el).startsWith('Delay'))")
+        b.press(ESCAPE)
+
+
+def views(t):
+    """The create-view dialog (VL002)."""
+    b = t.b
+    t.in_new_tag("viewing", "Seen in the view")
+    with t.step("the create-view dialog creates a view and opens it"):
+        b.click("Create new View", "button('Create new View')")
+        b.type("the name", "document.getElementById('view-name')", "My view")
+        b.click("the + button", "dialog().querySelector('.tag-add')")
+        b.type("the tag field", "document.getElementById('view-tag-input')", "viewi")
+        b.wait_equal("the tags to choose", ["#viewing"], "options('view-tag-list')")
+        b.press(DOWN)
+        b.press(ENTER)
+        b.wait_equal("the chosen tag", 1, "all('.chip', dialog()).length")
+        b.click("Create", "button('Create', dialog())")
+        b.wait_path("/[?]view=custom:[0-9a-f-]{36}")
+        b.wait("the dialog is closed", "!dialog()")
+    with t.step("the view is in the pane and shows only matching tasks, also after a reload"):
+        for _ in range(2):
+            b.wait_equal("the current entry", "page", "paneLink('My view')?.getAttribute('aria-current')")
+            b.wait_equal("its tasks", ["Seen in the view"], "names(activeRows())")
+            b.reload()
+
+
+# What the dialog of a custom view shows, in the order of VIEW_EMPTY below.
+VIEW_FIELDS = """dialog() && [
+    text(dialog().querySelector('h2')),
+    document.getElementById('view-name').value,
+    all('.chip', dialog()).map((chip) => text(chip.querySelector('span'))),
+    ...['view_start_from', 'view_start_to', 'view_due_from', 'view_due_to', 'window_basis', 'window_days']
+        .map((name) => dialog().querySelector(`[name=${name}]`).value),
+    dialog().querySelector('[name=match_mode]:checked')?.value,
+]"""
+VIEW_EMPTY = ["Create new View", "", [], "", "", "", "", "", "", "all"]
+
+
+def edit_view(t):
+    """Editing a custom view (VL005)."""
+    b = t.b
+    t.in_new_tag("vone", "Task one")
+    t.in_new_tag("vtwo", "Task two")
+    other = t.app.login(t.password)
+    one, two = t.tag_handle("vone"), t.tag_handle("vtwo")
+    stored = {"start_from": "2031-01-02", "start_to": "2031-01-03", "due_from": "2031-02-04",
+              "due_to": "2031-02-05", "window_basis": "start", "window_days": "30"}
+    view = t.add_view(other, "Before", one, **stored)
+    t.add_view(other, "Taken", two)
+    t.add_event(other, "Some event", one)
+    path = f"/?view=custom:{view}"
+    b.go(path)
+    b.wait_equal("the tasks of the view", ["Task one"], "names(activeRows())")
+
+    def open_edit(name):
+        b.right_click(f"the view {name} in the pane", "paneLink(a)", name)
+        b.choose("Edit")
+        b.wait("the dialog has loaded", "button('Save', dialog()) && !button('Save', dialog()).disabled")
+
+    with t.step("Edit is in the menu of custom views and events only"):
+        targets = {"view": "paneLink('Before')", "event": "paneEvent('Some event')",
+                   "tag": "paneLink('#vone')", "task": "titleOf(active('Task one'))"}
+        for kind, target in targets.items():
+            b.right_click(f"the {kind}", target)
+            if b.js("!!menuItem('Edit')") != (kind in ("view", "event")):
+                raise CheckFailed(f"the menu of a {kind}: {b.js('menuItems().map(text)')}")
+            b.press(ESCAPE)
+            b.wait("the menu is closed", "!document.querySelector('.context-menu')")
+    with t.step("Edit opens the dialog with everything that is stored"):
+        open_edit("Before")
+        b.wait_equal("the fields", ["Edit View", "Before", ["#vone"], *stored.values(), "any"], VIEW_FIELDS)
+    with t.step("Save changes name and conditions; pane and list follow, also after a reload"):
+        t.replace_text("the name", "view-name", "After")
+        t.replace_text("the days", "view-window-days", "45")
+        b.click("the x of the tag", "dialog().querySelector('.chip-remove')")
+        b.click("the + button", "dialog().querySelector('.tag-add')")
+        b.type("the tag field", "document.getElementById('view-tag-input')", "vtw")
+        b.wait_equal("the tags to choose", ["#vtwo"], "options('view-tag-list')")
+        b.press(DOWN)
+        b.press(ENTER)
+        b.wait_equal("the chosen tag", ["#vtwo"], f"({VIEW_FIELDS})[2]")
+        b.click("Save", "button('Save', dialog())")
+        b.wait("the dialog is closed", "!dialog()")
+        for _ in range(2):
+            b.wait_equal("the tasks of the view", ["Task two"], "names(activeRows())")
+            b.wait("the new name is the current entry", "paneLink('After')?.ariaCurrent === 'page'")
+            b.expect("the old name is gone", "!paneLink('Before')")
+            b.expect("the address is the same", "location.pathname + location.search === a", path)
+            b.reload()
+    changed = ["Edit View", "After", ["#vtwo"], *(stored | {"window_days": "45"}).values(), "any"]
+    with t.step("a taken name shows the error and keeps the input"):
+        open_edit("After")
+        b.wait_equal("the fields", changed, VIEW_FIELDS)
+        t.replace_text("the name", "view-name", "taken")
+        b.click("Save", "button('Save', dialog())")
+        b.wait_equal("the error", "You already have a view with that name.",
+                     "text(all('.error-banner', dialog()).find(seen))")
+        b.wait_equal("the fields", ["Edit View", "taken", *changed[2:]], VIEW_FIELDS)
+        t.close_dialog()
+        b.reload()
+        b.wait("both names are unchanged", "paneLink('After') && paneLink('Taken') && !paneLink('taken')")
+    with t.step("Create new View is empty after an edit"):
+        open_edit("After")
+        t.close_dialog()
+        b.click("Create new View", "button('Create new View')")
+        b.wait_equal("the fields", VIEW_EMPTY, VIEW_FIELDS)
+        b.expect("there is no error", "!all('.error-banner', dialog()).some(seen)")
+        t.close_dialog()
+
+
+# What the event dialog shows: heading, name, tags, dates, the ticked tasks, whether
+# the Template select is there, and the button.
+EVENT_FIELDS = """dialog() && [
+    text(dialog().querySelector('h2')),
+    document.getElementById('event-name').value,
+    all('.chip', dialog()).map((chip) => text(chip.querySelector('span'))),
+    ...['event_start', 'event_end'].map((name) => dialog().querySelector(`[name=${name}]`).value),
+    all('.event-pauses label', dialog()).filter((el) => el.querySelector('input').checked)
+        .map((el) => text(el.querySelector('span'))),
+    seen(document.getElementById('event-template')),
+    text(dialog().querySelector('[type=submit]')),
+]"""
+EVENT_EMPTY = ["Create new Event", "", [], "", "", [], True, "Create"]
+
+
+def event(t):
+    """Creating and editing an event, and its paused task moving out and back (EV001, EV003)."""
+    b = t.b
+    t.in_new_tag("away", "Not repeating")
+    tag_view = b.js("location.search")
+    due = "text(active('Take out the trash')?.querySelector('.task-due'))"
+
+    def pick(field, date):
+        """Picks a day in the calendar of the open dialog."""
+        b.click(f"the {field} button", f"document.getElementById('{field}_button')")
+        day = "dialog().querySelector(`.calendar-day[aria-label=\"${a}\"]`)"
+        b.wait("the calendar", "dialog().querySelector('.calendar')")
+        if not b.js(day, date.isoformat()):
+            b.click("the next month", "dialog().querySelector('.calendar [aria-label=\"Next month\"]')")
+        b.click(f"the day {date}", day, date.isoformat())
+        b.wait("the calendar is closed", "!dialog().querySelector('.calendar')")
+
+    def tick():
+        b.click("the paused task", "all('.event-pauses label', dialog())"
+                ".find((el) => text(el).startsWith('Take out the trash')).querySelector('input')")
+
+    def open_edit(name):
+        b.right_click(f"the event {name} in the pane", "paneEvent(a)", name)
+        b.choose("Edit")
+        b.wait("the dialog has loaded", "button('Save', dialog()) && !button('Save', dialog()).disabled")
+
+    def save():
+        b.click("Save", "button('Save', dialog())")
+        b.wait("the dialog is closed", "!dialog()")
+
+    def due_is(date, what):
+        """The date in the row now, and after a reload."""
+        for _ in range(2):
+            b.wait_equal(what, date, due)
+            b.reload()
+
+    b.type("the create field", "document.getElementById('title')", "Take out the trash")
+    b.click("the calendar button", "document.getElementById('date-popover-button')")
+    b.click("the due date field", "document.getElementById('due_date_button')")
+    today = datetime.date.fromisoformat(
+        b.wait("today in the calendar", "document.querySelector('.calendar-day.today')?.ariaLabel"))
+    b.click("today", "document.querySelector('.calendar-day.today')")
+    b.wait("the calendar is closed", "!document.querySelector('.calendar')")
+    b.click("Weekly", "all('option', document.getElementById('due_date_repeat_kind')).find((el) => text(el) === 'Weekly')")
+    b.type("the create field", "document.getElementById('title')", ENTER)
+    old = b.wait("the due date of the new row", due)
+    end, week = today + datetime.timedelta(days=2), today + datetime.timedelta(days=7)
+    moved = week.isoformat() if week.year != today.year else week.isoformat()[5:]
+    stored = ["Edit Event", "Trip", ["#away"], today.isoformat(), end.isoformat(),
+              ["Take out the trash"], False, "Save"]
+
+    with t.step("creating an event moves the paused task to its first date after it"):
+        b.click("Create new Event", "button('Create new Event')")
+        b.wait_equal("the fields", EVENT_EMPTY, EVENT_FIELDS)
+        b.type("the name", "document.getElementById('event-name')", "Trip")
+        pick("event_start", today)
+        pick("event_end", end)
+        b.click("the + button", "dialog().querySelector('.tag-add')")
+        b.type("the tag field", "document.getElementById('event-tag-input')", "awa")
+        b.wait_equal("the tags to choose", ["#away"], "options('event-tag-list')")
+        b.press(DOWN)
+        b.press(ENTER)
+        b.wait_equal("the chosen tag", 1, "all('.chip', dialog()).length")
+        tick()
+        b.click("Create", "button('Create', dialog())")
+        b.wait_path("/[?]view=event:[0-9a-f-]{36}")
+        b.go("/" + tag_view)
+        due_is(moved, "the moved due date")
+    with t.step("Edit opens the dialog with everything that is stored and no Template"):
+        open_edit("Trip")
+        b.wait_equal("the fields", stored, EVENT_FIELDS)
+    with t.step("an event that starts later lets the task go back to its old date"):
+        t.replace_text("the name", "event-name", "Short trip")
+        pick("event_start", today + datetime.timedelta(days=1))
+        save()
+        b.wait("the new name is in the pane", "paneEvent('Short trip') && !paneEvent('Trip')")
+        b.expect("the address is the same", "location.search === a", tag_view)
+        due_is(old, "the old due date")
+    stored[1], stored[3] = "Short trip", (today + datetime.timedelta(days=1)).isoformat()
+    with t.step("a wrong date shows the error and keeps the input; nothing is saved"):
+        open_edit("Short trip")
+        pick("event_start", today + datetime.timedelta(days=3))
+        b.click("Save", "button('Save', dialog())")
+        b.wait("the error", "all('.error-banner', dialog()).some((el) => seen(el) && text(el))")
+        wrong = [*stored[:3], (today + datetime.timedelta(days=3)).isoformat(), *stored[4:]]
+        b.wait_equal("the fields", wrong, EVENT_FIELDS)
+        t.close_dialog()
+        open_edit("Short trip")
+        b.wait_equal("the stored fields", stored, EVENT_FIELDS)
+        b.expect("there is no error", "!all('.error-banner', dialog()).some(seen)")
+    with t.step("starting today again it moves the task out, without the pause the task is back"):
+        pick("event_start", today)
+        save()
+        due_is(moved, "the moved due date")
+        open_edit("Short trip")
+        tick()
+        save()
+        due_is(old, "the old due date")
+    stored[3] = today.isoformat()
+    with t.step("Create new Event is empty after an edit, with the Template select"):
+        open_edit("Short trip")
+        b.wait_equal("the fields", [*stored[:5], [], *stored[6:]], EVENT_FIELDS)
+        t.close_dialog()
+        b.click("Create new Event", "button('Create new Event')")
+        b.wait_equal("the fields", EVENT_EMPTY, EVENT_FIELDS)
+        b.expect("there is no error", "!all('.error-banner', dialog()).some(seen)")
+        t.close_dialog()
+    with t.step("a chosen template does not get into an edit, nor the edit into a new event"):
+        b.right_click("the event in the pane", "paneEvent('Short trip')")
+        b.choose("Save as template")
+        b.wait("the banner", "text(document.querySelector('.template-banner')).startsWith('Saved as template')")
+        b.click("Create new Event", "button('Create new Event')")
+        b.click("the template", "all('option', document.getElementById('event-template')).find((el) => text(el) === 'Short trip')")
+        b.wait_equal("the name of the template", "Short trip", "value('event-name')")
+        t.replace_text("the name", "event-name", "Another")
+        t.close_dialog()
+        open_edit("Short trip")
+        tick()
+        b.wait_equal("the fields", stored, EVENT_FIELDS)
+        save()
+        due_is(moved, "the moved due date")
+        b.click("Create new Event", "button('Create new Event')")
+        b.wait_equal("the fields", EVENT_EMPTY, EVENT_FIELDS)
+        # The templates load after the dialog opened; nothing may be filled in then.
+        b.wait("the templates", "all('option', document.getElementById('event-template')).length === 2")
+        b.expect("the fields are still empty", f"JSON.stringify({EVENT_FIELDS}) === JSON.stringify(a)", EVENT_EMPTY)
+        t.close_dialog()
+    with t.step("deleting the event lets its moved task go back"):
+        b.right_click("the event in the pane", "paneEvent('Short trip')")
+        b.choose("Delete")
+        b.click("Delete", "button('Delete', dialog())")
+        b.wait("the event is gone", "!dialog() && !paneEvent('Short trip')")
+        due_is(old, "the old due date")
+
+
+def pauses(t):
+    """Select all in the list of repeating tasks to pause, in events and templates (EV001, EV002)."""
+    b = t.b
+    b.go()
+    other = t.app.login(t.password)
+    # Repeating tasks of other scenarios would be in the list too.
+    for task in t.app.call("list_recurring_tasks", other):
+        t.app.call("delete_task", other, task=task["id"])
+    t.in_new_tag("pausing", "Not repeating")
+    # The button, and the title and tick of every task in the list.
+    listed = """[text(dialog()?.querySelector('.pause-all')),
+        all('.event-pauses label', dialog()).map((el) => [text(el.querySelector('span')), el.querySelector('input').checked])]"""
+    tasks = ["Water the plants", "Feed the cat", "Vacuum"]
+
+    def shows(button, *ticked):
+        """The button reads `button`, and only the tasks `ticked` are ticked."""
+        b.wait(f"all {len(tasks)} tasks are listed", "all('.event-pauses label', dialog()).length === a", len(tasks))
+        order = b.js("all('.event-pauses label span:not(.muted)', dialog()).map(text)")
+        b.wait_equal("the button and the ticked tasks", [button, [[name, name in ticked] for name in order]], listed)
+
+    def press(label):
+        b.click(label, "button(a, dialog())", label)
+
+    def tick(title):
+        b.click(f"the checkbox of {title}", "all('.event-pauses label', dialog())"
+                ".find((el) => text(el.querySelector('span')) === a).querySelector('input')", title)
+
+    def add_tag(prefix):
+        b.click("the + button", "dialog().querySelector('.tag-add')")
+        b.type("the tag field", f"document.getElementById('{prefix}-tag-input')", "pausi")
+        b.wait_equal("the tags to choose", ["#pausing"], f"options('{prefix}-tag-list')")
+        b.press(DOWN)
+        b.press(ENTER)
+        b.wait_equal("the chosen tag", 1, "all('.chip', dialog()).length")
+
+    def select(field, name):
+        """Select all, untick one, Select all, Select none: the dialog stays as it is."""
+        shows("Select all")
+        press("Select all")
+        shows("Select none", *tasks)
+        tick("Feed the cat")
+        shows("Select all", "Water the plants", "Vacuum")
+        press("Select all")
+        shows("Select none", *tasks)
+        press("Select none")
+        shows("Select all")
+        b.settle()
+        b.expect("the form was not sent", "!!dialog() && !all('.error-banner', dialog()).some(seen)")
+        b.expect("the typed name is still there", f"value('{field}') === a", name)
+
+    def open_edit():
+        b.right_click("the event in the pane", "paneEvent('All paused')")
+        b.choose("Edit")
+        b.wait("the dialog has loaded", "button('Save', dialog()) && !button('Save', dialog()).disabled")
+
+    with t.step("without repeating tasks there is no Select all, only No recurring tasks."):
+        press_new = "button('Create new Event')"
+        b.click("Create new Event", press_new)
+        b.wait_equal("the list", ["", [], "No recurring tasks."],
+                     f"[...{listed}, text(dialog()?.querySelector('.event-pauses p'))]")
+        t.close_dialog()
+    for title in tasks:
+        t.app.call("create_task", other, title=title, due_date="2031-03-03", start_date="", view="all", recur="weekly", recur_weekday="1")
+    b.reload()
+    with t.step("Select all ticks every repeating task, Select none unticks them, and the form is not sent"):
+        b.click("Create new Event", press_new)
+        t.replace_text("the name", "event-name", "All paused")
+        select("event-name", "All paused")
+    with t.step("an event created with Select all pauses all of them"):
+        for field in ("event_start", "event_end"):
+            b.click(f"the {field} button", f"document.getElementById('{field}_button')")
+            b.click("today", "dialog().querySelector('.calendar-day.today')")
+            b.wait("the calendar is closed", "!dialog().querySelector('.calendar')")
+        add_tag("event")
+        press("Select all")
+        press("Create")
+        b.wait_path("/[?]view=event:[0-9a-f-]{36}")
+        paused = "all('main p.muted').map(text).find((line) => line.endsWith(' paused'))?.split(' · ').pop()"
+        b.wait_equal("the event page", "3 tasks paused", paused)
+        b.reload()
+        b.wait_equal("the same after a reload", "3 tasks paused", paused)
+    with t.step("Edit shows them ticked, and without one of them the event pauses the others"):
+        open_edit()
+        shows("Select none", *tasks)
+        tick("Vacuum")
+        press("Save")
+        b.wait("the dialog is closed", "!dialog()")
+        b.wait_equal("the event page", "2 tasks paused", paused)
+        open_edit()
+        shows("Select all", "Water the plants", "Feed the cat")
+        t.close_dialog()
+    with t.step("Select all in an event template does the same and is saved"):
+        b.command("WebDriver:Navigate", {"url": b.base + "/templates"})
+        b.wait("the code of the page runs", "codeRuns()")
+        b.click("the button for a new event template",
+                "document.getElementById('event-templates-heading').parentElement.querySelector(':scope > button')")
+        t.replace_text("the name", "event-template-name", "Pauses all")
+        t.replace_text("the length", "event-template-length", "3")
+        select("event-template-name", "Pauses all")
+        add_tag("event-template")
+        press("Select all")
+        press("Save")
+        b.wait("the dialog is closed", "!dialog()")
+        b.command("WebDriver:Refresh")
+        b.wait("the code of the page runs", "codeRuns()")
+        b.click("Edit", "button('Edit', all('.template-item').find((el) => text(el).startsWith('Pauses all')))")
+        b.wait_equal("the name", "Pauses all", "value('event-template-name')")
+        shows("Select none", *tasks)
+        t.close_dialog()
+
+
+def rename_tag(t):
+    """Renaming a tag (TA004)."""
+    b = t.b
+    b.go()
+    t.add_task("Under the sub tag #renaming/mail")
+    t.add_task("Under the main tag #renaming")
+    b.click("the tag in the pane", "paneLink('#renaming')")
+    b.wait_path("/[?]view=tag:[0-9a-f-]{36}")
+    address = b.js("location.search")
+    b.wait("both tasks", "activeRows().length === 2")
+
+    def all_follow(main, sub):
+        """The pane, the rows and the open tag view have the new names, saved too."""
+        for _ in range(2):
+            b.wait("the pane has the name", "paneLink(a)?.ariaCurrent === 'page'", f"#{main}")
+            b.wait_equal("the tags of the rows", [[f"#{main}"], [f"#{main}/{sub}"]],
+                         "['main', 'sub'].map((k) => all('.task-tag', active(`Under the ${k} tag`)).map(text))")
+            b.wait_equal("the sub tags line", [f"#{main}/{sub}"], "all('.sub-tags a').map(text)")
+            b.expect("the old name is nowhere", "!document.querySelector('main').innerText.includes('#renaming')")
+            b.expect("the address is the same", "location.search === a", address)
+            b.reload()
+
+    with t.step("a main tag typed with # is renamed, its sub tag follows"):
+        b.right_click("the tag in the pane", "paneLink('#renaming')")
+        b.choose("Rename")
+        b.wait_equal("the heading", "Rename tag #renaming", "text(dialog()?.querySelector('h2'))")
+        b.wait_equal("the old name in the field", "renaming", "document.getElementById('tag-new-name').value")
+        t.replace_text("the new name", "tag-new-name", "#renamed")
+        b.click("Save", "button('Save', dialog())")
+        b.wait("the dialog is closed", "!dialog()")
+        all_follow("renamed", "mail")
+    with t.step("a sub tag is renamed under its parent"):
+        b.right_click("the sub tag", "document.querySelector('.sub-tags a')")
+        b.choose("Rename")
+        b.wait_equal("the old name in the field", "mail", "document.getElementById('tag-new-name')?.value")
+        b.wait("its parent is shown", "text(dialog()).includes('Sub tag of #renamed')")
+        t.replace_text("the new name", "tag-new-name", "post" + ENTER)
+        b.wait("the dialog is closed", "!dialog()")
+        all_follow("renamed", "post")
+
+
+def delete_tag(t):
+    """Deleting a tag and what depends on it (TA004)."""
+    b = t.b
+    b.go()
+    t.add_task("Keeps the other tag #staying")
+    t.add_task("Stays without its sub tag #leaving/mail")
+    t.add_task("Stays without its tag #leaving")
+    other = t.app.login(t.password)
+    leaving, staying = t.tag_handle("leaving"), t.tag_handle("staying")
+    hostile = "<img src=x onerror=document.title='X'>"
+    shown = t.add_view(other, "Only leaving", leaving)
+    t.add_view(other, hostile, leaving)
+    t.add_view(other, "Both tags", f"{leaving} {staying}")
+    t.add_event(other, "Leaving event", leaving)
+    t.add_event(other, "Staying event", f"{leaving} {staying}")
+    b.go(f"/?view=custom:{shown}")
+    # The lists of the dialog, by their headings.
+    lists = ("dialog() && Object.fromEntries(all('ul', dialog()).map((ul) =>"
+             " [text(ul.previousElementSibling), all('li', ul).map(text).sort()]))")
+    subs = "These sub tags are deleted too:"
+    gone = "These have no other rule or tag, so they are deleted too:"
+    kept = "These also use the tag. They are kept, without it:"
+    expected = {
+        subs: ["#leaving/mail"],
+        gone: sorted(["View Only leaving", f"View {hostile}", "Event Leaving event"]),
+        kept: ["Event Staying event", "View Both tags"],
+    }
+    pane = ("[paneLink('#leaving'), paneLink('Only leaving'), paneLink(a), paneEvent('Leaving event'),"
+            " paneLink('#staying'), paneLink('Both tags'), paneEvent('Staying event')].map(Boolean)")
+
+    def open_delete():
+        b.right_click("the tag in the pane", "paneLink('#leaving')")
+        b.choose("Delete")
+        b.wait_equal("the heading", "Delete tag #leaving?", "text(dialog()?.querySelector('h2'))")
+
+    with t.step("the dialog lists the sub tags, what is deleted too and what is kept"):
+        open_delete()
+        b.wait_equal("the lists", expected, lists)
+        b.expect("it counts the tasks", "text(dialog()).includes('It is taken off 2 tasks. The tasks are kept.')")
+    with t.step("a view name with markup is shown as text"):
+        b.expect("no image was made of it", "!dialog().querySelector('img') && !document.querySelector('#left-pane img')")
+        b.expect("the name is in the pane", "!!paneLink(a)", hostile)
+        b.expect("its script did not run", "document.title !== 'X'")
+    with t.step("Cancel changes nothing"):
+        b.click("Cancel", "button('Cancel', dialog())")
+        b.wait("the dialog is closed", "!dialog()")
+        b.reload()
+        b.wait_equal("everything is in the pane", [True] * 7, pane, hostile)
+    with t.step("a view made on another device meanwhile: nothing is deleted, the list is new"):
+        open_delete()
+        b.wait_equal("the lists", expected, lists)
+        t.add_view(other, "Made meanwhile", leaving)
+        b.click("Delete", "button('Delete', dialog())")
+        b.wait_equal("the message", "What uses the tag has changed. Check the list and confirm again.",
+                     "text(dialog()?.querySelector('.error-banner'))")
+        more = expected | {gone: sorted([*expected[gone], "View Made meanwhile"])}
+        b.wait_equal("the new lists", more, lists)
+        b.wait("the new view is in the pane", "paneLink('Made meanwhile')")
+        b.wait_equal("everything is in the pane", [True] * 7, pane, hostile)
+    with t.step("Delete removes the listed ones and leaves the deleted view for Today"):
+        b.click("Delete", "button('Delete', dialog())")
+        b.wait_path("/[?]view=today")
+        b.wait("the dialog is closed", "!dialog()")
+        for _ in range(2):
+            b.wait_equal("the pane", [False] * 4 + [True] * 3, pane, hostile)
+            b.expect("the new view is gone", "!paneLink('Made meanwhile')")
+            b.reload()
+    with t.step("the tasks stay, without the tag"):
+        b.go()
+        tasks = {"Keeps the other tag": ["#staying"], "Stays without its tag": [], "Stays without its sub tag": []}
+        for task, left in tasks.items():
+            b.wait_equal(f"the tags of {task!r}", left, "active(a) ? all('.task-tag', active(a)).map(text) : null", task)
+
+
+def handle_of(t, title):
+    """The drag handle of a row."""
+    return t.b.wait(f"the handle of {title!r}", "active(a)?.querySelector('.drag-handle')", title)
+
+
+# The place that makes a subtask independent: there only while one is dragged.
+ZONE = "document.querySelector('.drop-zone')"
+
+
+def drop_place(t, source, target):
+    """Where to point at, once `source` is being dragged: the row `target`, or the
+    zone without a target. The zone must be there for a subtask only."""
+    b = t.b
+    if b.js("parentName(a)", source):
+        b.wait_equal("the zone", "Drop here to make it a task of its own", f"seen({ZONE}) && text({ZONE})")
+    else:
+        b.expect("there is no zone for a task that is no subtask", f"!{ZONE}")
+    if target is None:
+        return b.wait("the zone", ZONE)
+    return b.wait(f"the row {target!r}", "titleOf(active(a))", target)
+
+
+def drag_with_finger(t, source, target=None):
+    """A long press on the handle of one row, then a move onto another row (or the
+    zone). Touch dragging is the app's own code on pointer events, so all of this is
+    real input."""
+    try:
+        t.b.pointer([
+            {"type": "pointerMove", "origin": handle_of(t, source), "x": 0, "y": 0, "duration": 0},
+            {"type": "pointerDown", "button": 0},
+            {"type": "pause", "duration": 600},  # the app's long press is 500 ms
+        ], kind="touch")
+        place = drop_place(t, source, target)
+        t.b.pointer([{"type": "pointerMove", "origin": place, "x": 0, "y": 0, "duration": 100}], kind="touch")
+    finally:
+        t.b.pointer([{"type": "pointerUp", "button": 0}], kind="touch")
+
+
+def drag_with_mouse(t, source, target=None):
+    """Drags the handle of one row onto another row, or onto the zone, with the mouse
+    (HTML drag and drop).
+
+    Press and moves are real input: Firefox itself starts the drag and sends the
+    trusted `dragstart` and `dragover` events. Marionette can't drop, though: on
+    release it ends the drag without a `drop` event. So only that last event is made
+    in JavaScript, under the same condition as in a browser: the page must have
+    accepted the last real `dragover` on the target.
+    """
+    b = t.b
+    # The row stops the event on its way up, so it is watched on its way down.
+    b.js("""void (window.__over = null, window.__watching ||= (
+        document.addEventListener('dragover', (ev) => { window.__over = ev; }, true), true))""")
+    handle = handle_of(t, source)
+    accepts = "active(a)" if target else ZONE
+
+    def move(origin, x, y, duration):
+        return {"type": "pointerMove", "origin": origin, "x": x, "y": y, "duration": duration}
+
+    try:
+        b.pointer([
+            move(handle, 0, 0, 0), {"type": "pointerDown", "button": 0},
+            move(handle, 6, 6, 40), move(handle, 12, 12, 40),
+        ])
+        b.wait("the page knows about the drag", f"document.querySelector('.drop-target') || {ZONE}")
+        place = drop_place(t, source, target)
+        b.pointer([move(place, 0, 0, 100), move(place, 5, 0, 40)])
+        if target:
+            b.expect("the target row is marked as a place to drop",
+                     "active(a).classList.contains('drop-target')", target)
+        b.wait("the page accepts a drop there",
+               f"__over?.isTrusted && __over.defaultPrevented && {accepts}.contains(__over.target)", target)
+        b.js("""void __over.target.dispatchEvent(new DragEvent('drop', {
+            bubbles: true, cancelable: true, clientX: __over.clientX, clientY: __over.clientY}))""")
+    finally:
+        b.pointer([{"type": "pointerUp", "button": 0}])
+
+
+def subtasks(t):
+    """Subtasks: dragging (TK010) and completing the parent (TK009)."""
+    b = t.b
+    t.in_new_tag("nesting", "Parent", "Touched", "Dragged")
+    moved = "all('.move-banner span').map(text)[0]"
+    with t.step("a long press on the handle and a move with the finger make a subtask"):
+        drag_with_finger(t, "Touched", "Parent")
+        b.wait_equal("the banner", "Moved to subtasks of Parent.", moved)
+        b.wait_equal("its parent", "Parent", "parentName('Touched')")
+        b.reload()
+        b.wait_equal("the same after a reload", "Parent", "parentName('Touched')")
+    with t.step("dragging with the mouse makes a subtask, Undo takes it back"):
+        drag_with_mouse(t, "Dragged", "Parent")
+        b.wait_equal("the banner", "Moved to subtasks of Parent.", moved)
+        b.wait_equal("its parent", "Parent", "parentName('Dragged')")
+        b.click("Undo", "button('Undo')")
+        b.wait_equal("its parent after Undo", "", "active('Dragged') ? parentName('Dragged') : null")
+        b.reload()
+        b.wait_equal("the same after a reload", "", "active('Dragged') ? parentName('Dragged') : null")
+    own = "active(a) ? parentName(a) : null"
+    with t.step("a subtask dropped with the mouse on the zone becomes a task of its own, also after a reload"):
+        b.expect("the zone is not there before", f"!{ZONE}")
+        drag_with_mouse(t, "Touched")
+        b.wait_equal("the banner", "Now a task of its own.", moved)
+        b.wait_equal("it has no parent", "", own, "Touched")
+        b.expect("the zone is gone", f"!{ZONE}")
+        b.reload()
+        b.wait_equal("the same after a reload", "", own, "Touched")
+    with t.step("Make subtask of… lists the possible parents only, and a chosen one gets the task"):
+        b.right_click("the row", "titleOf(active('Dragged'))")
+        b.expect("Make independent is not offered", "!menuItem('Make independent')")
+        b.press(ESCAPE)
+        for name in ("Touched", "Dragged"):
+            b.right_click("the row", "titleOf(active(a))", name)
+            b.choose("Make subtask of…")
+            choices = "all('.parent-choices button', dialog()).map(text)"
+            b.wait("the choices", f"{choices}.includes('Parent')")
+            # The task itself, and the second time also a task that is a subtask by then.
+            hidden = ["Touched"] if name == "Touched" else ["Touched", "Dragged"]
+            b.expect("no impossible parent is listed", f"!{choices}.some((el) => a.includes(el))", hidden)
+            b.type("the filter", "document.getElementById('parent-filter')", "pAREN")
+            b.wait_equal("the filtered choices", ["Parent"], choices)
+            b.click("Parent", "button('Parent', dialog())")
+            b.wait("the dialog is closed", "!dialog()")
+            b.wait_equal("the banner", "Moved to subtasks of Parent.", moved)
+            b.wait_equal("its parent", "Parent", "parentName(a)", name)
+        b.reload()
+        b.wait_equal("the same after a reload", ["Parent"] * 2, "['Touched', 'Dragged'].map(parentName)")
+    # Regression: the subtask's row is inside its parent's, whose menu opened instead.
+    with t.step("a right click on a subtask offers Make independent"):
+        b.right_click("the subtask", "titleOf(active('Dragged'))")
+        b.expect("it is not in the menu", "!!menuItem('Make independent')")
+    b.press(ESCAPE)
+    b.wait("the menu is closed", "!document.querySelector('.context-menu')")
+    with t.step("a right click on a subtask and Delete deletes the subtask only"):
+        b.right_click("the subtask", "titleOf(active('Dragged'))")
+        b.choose("Delete")
+        b.wait("the subtask is gone", "!active('Dragged')")
+        b.wait_equal("the tasks left", ["Parent", "Touched"], "names(activeRows())", timeout=1)
+    b.click("Undo", "button('Undo')")
+    b.wait("all tasks are back", "active('Parent') && parentName('Touched') && parentName('Dragged')")
+    with t.step("Make independent in the menu opened with the keyboard does what it says, also after a reload"):
+        b.js("boxOf(active('Dragged')).focus()")
+        b.press(TAB)
+        b.expect("the title has focus", "document.activeElement === titleOf(active('Dragged'))")
+        b.press(SHIFT, F10)
+        b.choose("Make independent")
+        b.wait_equal("the banner", "Now a task of its own.", moved)
+        b.wait_equal("it has no parent", "", own, "Dragged")
+        b.reload()
+        b.wait_equal("the same after a reload", "", own, "Dragged")
+    with t.step("a finger can drop a subtask on the zone too, and Undo gives it its parent back"):
+        drag_with_finger(t, "Touched")
+        b.wait_equal("the banner", "Now a task of its own.", moved)
+        b.wait_equal("it has no parent", "", own, "Touched")
+        b.click("Undo", "button('Undo')")
+        b.wait_equal("its parent after Undo", "Parent", "parentName('Touched')")
+        b.reload()
+        b.wait_equal("the same after a reload", "Parent", "parentName('Touched')")
+    question = "text(dialog()?.querySelector('h2')) === 'Are all subtasks done?'"
+    with t.step("checking the parent asks about its open subtasks; No leaves all open"):
+        b.click("the parent's checkbox", "boxOf(active('Parent'))")
+        b.wait("the question", question)
+        b.click("No", "button('No', dialog())")
+        b.wait("the question is closed", "!dialog()")
+        b.expect("the parent is open and not ticked", "boxOf(active('Parent')).checked === false")
+        b.reload()
+        b.wait("the same after a reload", "active('Parent') && active('Touched')")
+    with t.step("Yes completes the parent and its subtasks, and no other task"):
+        b.click("the parent's checkbox", "boxOf(active('Parent'))")
+        b.wait("the question", question)
+        b.click("Yes", "button('Yes, complete all', dialog())")
+        b.wait("both are completed", "done('Parent') && done('Touched')")
+        b.reload()
+        b.wait("the same after a reload", "done('Parent') && done('Touched')")
+        b.wait_equal("the open tasks", ["Dragged"], "names(activeRows())")
+
+
+def offline(t):
+    """The service worker and the offline page (APP008)."""
+    b = t.b
+    t.in_new_tag("travelling", "Only on the server")
+    view = b.js("location.pathname + location.search")
+    page = "[text(document.querySelector('h1')), location.pathname + location.search]"
+    with t.step("the service worker runs and has stored the two offline files, nothing else"):
+        b.wait("the worker is active and serves this page", """navigator.serviceWorker.getRegistration('/').then(
+            (found) => found?.active?.state === 'activated' && found.scope === location.origin + '/'
+                && found.active.scriptURL === location.origin + '/sw.js' && !!navigator.serviceWorker.controller)""")
+        b.reload()  # a view with a task in it, loaded through the worker
+        b.wait("the task", "active('Only on the server')")
+        stored = b.js("""(async () => {
+            const found = {};
+            for (const name of await caches.keys()) {
+                const cache = await caches.open(name);
+                for (const request of await cache.keys()) {
+                    found[new URL(request.url).pathname] = await (await cache.match(request)).text();
+                }
+            }
+            return found;
+        })()""")
+        files = {f"/{name}": (t.app.site / name).read_text() for name in ("offline.html", "offline.css")}
+        if stored != files:
+            raise CheckFailed(f"stored are {sorted(stored)}, or their text is not that of the files")
+    with t.app.stopped():
+        with t.step("with the server stopped a view shows the offline page, without any task"):
+            b.command("WebDriver:Navigate", {"url": b.base + view})
+            b.wait_equal("[the heading, the address]", ["You are offline", view], page)
+            b.expect("its stylesheet is used", "document.styleSheets[0]?.cssRules.length > 0")
+            b.expect("no task is in it", "!document.documentElement.textContent.includes('Only on the server')")
+        with t.step("Try again with the server still stopped shows the offline page again"):
+            b.js("void (window.__before = true)")
+            b.click("Try again", "button('Try again')")
+            b.wait("a new page", "!window.__before && document.readyState === 'complete'")
+            b.wait_equal("[the heading, the address]", ["You are offline", view], page)
+        with t.step("the address of the backup gives an error of the browser, not the offline page"):
+            try:
+                b.command("WebDriver:Navigate", {"url": b.base + "/settings/backup.json"})
+            except MarionetteError as error:
+                if "connectionFailure" not in str(error):
+                    raise
+            else:
+                raise CheckFailed(f"a page was shown: {b.js('text(document.body)')[:100]!r}")
+            b.command("WebDriver:Navigate", {"url": b.base + view})
+            b.wait_equal("[the heading, the address]", ["You are offline", view], page)
+        with t.step("once the server runs again, Try again leads back to the same view"):
+            t.app.start()
+            t.app.wait_ready()
+            b.click("Try again", "button('Try again')")
+            b.hydrated()
+            b.wait_equal("its tasks", ["Only on the server"], "names(activeRows())")
+            b.expect("the address is the same", "location.pathname + location.search === a", view)
+
+
+def mobile(t):
+    """The narrow layout."""
+    b = t.b
+    try:
+        b.resize(500, 800)
+        b.go()
+        pane = "seen(document.getElementById('left-pane'))"
+        with t.step("the hamburger opens the pane, a link in it navigates and closes it"):
+            b.wait("the window is narrow", "innerWidth <= 700")
+            b.expect("the pane is hidden", f"!{pane}")
+            b.click("the hamburger", "document.getElementById('menu-button')")
+            b.wait("the pane is shown", pane)
+            b.click("Tomorrow", "paneLink('Tomorrow')")
+            b.wait_path("/[?]view=tomorrow")
+            b.wait("the pane is hidden again", f"!{pane}")
+        with t.step("the + button shows the create form with the cursor in it"):
+            b.go()
+            b.expect("the form is hidden", "!seen(document.getElementById('title'))")
+            b.click("the + button", "document.getElementById('create-toggle')")
+            b.wait("the field has focus",
+                   "seen(document.getElementById('title')) && document.activeElement.id === 'title'")
+            t.add_task("Made on a phone")
+            b.reload()
+            b.wait("the same after a reload", "active('Made on a phone')")
+    finally:
+        b.resize(1200, 900)
+
+
+def theme(t):
+    """The theme switch (APP007)."""
+    b = t.b
+    b.go("/settings")
+    with t.step("the chosen theme is used at once and after a reload"):
+        look = "[document.documentElement.dataset.theme, getComputedStyle(document.body).backgroundColor]"
+        for value, colour in (("dark", "rgb(19, 19, 22)"), ("light", "rgb(245, 245, 247)")):
+            b.click(f"the choice {value}", "document.querySelector(`input[name=theme][value=${a}]`)", value)
+            b.wait_equal("theme and background", [value, colour], look)
+            b.reload()
+            b.wait_equal("the same after a reload", [value, colour], look)
+            b.wait_equal("the chosen option", value, "document.querySelector('input[name=theme]:checked')?.value")
+
+
+def password(t):
+    """Changing the password with a wrong current one (AU007)."""
+    b = t.b
+    b.go("/settings")
+    fields = ("current", "password", "repeat")
+    def attempt(timeout=TIMEOUT):
+        t.fill_password("current", password="not the password")
+        t.fill_password("password", "repeat", password="a new password")
+        t.refused("Current password is wrong.", *fields, timeout=timeout)
+
+    with t.step("a wrong current password shows the error and empties all three fields"):
+        attempt()
+    with t.step("the same a second time in a row"):
+        attempt(timeout=3)
+    with t.step("the password is unchanged"):
+        t.app.login(t.password)
+
+
+def logout(t):
+    """Logging out (AU003, APP004). Last: it ends the session."""
+    b = t.b
+    b.go("/settings")
+    with t.step("Log out on all other devices ends a second session, not this one"):
+        other = t.app.login(t.password)
+        if not t.app.logged_in(other):
+            raise CheckFailed("the second session did not work before")
+        b.click("the button", "button('Log out on all other devices')")
+        b.wait_equal("the notice", "Logged out on all other devices.", "text(document.querySelector('.notice-banner'))")
+        if t.app.logged_in(other):
+            raise CheckFailed("the second session still works")
+        b.go("/settings")
+    with t.step("Log out ends the session, also for a copy of its cookie"):
+        token = b.command("WebDriver:GetCookies")
+        token = next(cookie["value"] for cookie in token if cookie["name"] == "session")
+        if not t.app.logged_in(token):
+            raise CheckFailed("the copied cookie did not work before")
+        b.click("the button", "button('Log out')")
+        b.wait_path("/login.*")
+        b.command("WebDriver:Navigate", {"url": t.app.base + "/"})
+        b.wait_path("/login.*")
+        if t.app.logged_in(token):
+            raise CheckFailed("the copied cookie still works")
+
+
+SCENARIOS = [create, check, repeat, calendar, edit, description, tags, menu, delay, views, edit_view, event, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
+
+
+# ---- main ---------------------------------------------------------------------
+
+
+def arguments():
+    parser = argparse.ArgumentParser(
+        description="Browser regression test of the built app (see the top of this file)."
+    )
+    parser.add_argument("--build", action="store_true", help="run `cargo leptos build` first")
+    parser.add_argument("--only", default="", metavar="NAMES", help="scenarios to run, separated by commas")
+    parser.add_argument("--list", action="store_true", help="list the scenarios and exit")
+    options = parser.parse_args()
+    if options.list:
+        for scenario in SCENARIOS:
+            print(f"{scenario.__name__:<11} {scenario.__doc__.splitlines()[0]}")
+        sys.exit(0)
+    wanted = [name for name in options.only.split(",") if name]
+    unknown = set(wanted) - {scenario.__name__ for scenario in SCENARIOS}
+    if unknown:
+        parser.error(f"unknown scenario: {', '.join(sorted(unknown))} (see --list)")
+    options.scenarios = [s for s in SCENARIOS if not wanted or s.__name__ in wanted]
+    return options
+
+
+def test(options, undo):
+    """Starts everything and runs the scenarios. Each started thing first puts its
+    clean-up on `undo`."""
+    if options.build:
+        if subprocess.run(["cargo", "leptos", "build"], cwd=ROOT).returncode != 0:
+            raise CannotRun("`cargo leptos build` failed")
+    for tool in ("firefox", "podman"):
+        if not shutil.which(tool):
+            raise CannotRun(f"{tool} is not installed")
+    binary, site = newest_build()
+    print(f"testing {binary.relative_to(ROOT)}")
+    started = time.monotonic()
+    # Not in /tmp, which is often in memory: a debug build alone is 400 MB.
+    work = pathlib.Path(tempfile.mkdtemp(prefix="bocka-browser-test-", dir=ROOT / "target"))
+    undo.append(lambda: shutil.rmtree(work, ignore_errors=True))
+    database = Database()
+    undo.append(database.drop)
+    database.create()
+    app = App(work, binary, site, database)
+    undo.append(app.stop)
+    browser = Browser(work, app)
+    undo.append(lambda: stop_group(browser.process))
+    app.wait_ready()
+    browser.connect()
+
+    t = Run(app, browser, database)
+    if t.run("setup", setup):
+        for scenario in options.scenarios:
+            t.run(scenario.__name__, scenario)
+    else:
+        print("          nothing else can be tested without a login")
+    t.scenario = "server"
+    panics = [line for line in app.log_path.read_text(errors="replace").splitlines() if "panicked" in line]
+    if panics or not app.process or app.process.poll() is not None:
+        t.fail("the server ran without a panic", " | ".join(panics[:3]) or "it stopped")
+    print(
+        f"{t.passed} passed, {t.failures} failed, {t.known} known bug(s), "
+        f"{browser.compile_faults} compile fault(s) "
+        f"in {time.monotonic() - started:.0f} s"
+    )
+    return 1 if t.failures else 0
+
+
+def stop(signum, _frame):
+    """Ctrl-C, SIGTERM and SIGHUP end the run, with the clean-up."""
+    raise KeyboardInterrupt
+
+
+def main():
+    options = arguments()
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, stop)
+    undo = []
+    try:
+        code = test(options, undo)
+    except (CannotRun, OSError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        code = 2
+    except KeyboardInterrupt:
+        print("stopped; cleaning up", file=sys.stderr)
+        code = 130
+    finally:
+        # A second Ctrl-C must not leave anything behind.
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        for action in reversed(undo):
+            try:
+                action()
+            except Exception as error:  # the other clean-ups must still run
+                print(f"WARNING: clean-up: {error}", file=sys.stderr)
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

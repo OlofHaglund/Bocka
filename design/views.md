@@ -21,6 +21,8 @@ Dates below are days in the time zone of the `tz` cookie. Order inside every vie
 | Tag | `tag:<uuid>` | every active task that has this tag or one of its sub tags (all dates, no start-date rule; TA003, tags.md) |
 | Custom | `custom:<uuid>` | every active task that matches the view's conditions (below) |
 
+There are no pages: up to 500 active and 500 completed tasks (about 800 KB at most) come in one response. Accepted; add "load more" if the limit is ever raised.
+
 A task with no due date is shown only in All, in tag views, and in custom views whose conditions it meets.
 
 ## Tag views (TA002)
@@ -42,7 +44,7 @@ A custom view has a **name** and up to four kinds of **condition**; at least one
 
 The start date and the due date conditions are **ranges**: each has an optional *from* date and an optional *to* date, both inclusive. Only *from* means on or after that day, only *to* means on or before it, and both the same day means exactly that day. A range is a condition when at least one of its two dates is set, and a task without that date never matches it. Within one range *from* must not be after *to* (`date_order`). Dates follow the date rules of the task model (format, range 2000-01-01 to 2100-12-31). The rolling window ("Date into the future") stays a separate condition.
 
-A view also has **one combination setting**: `all` (match all conditions, AND) or `any` (match any condition, OR). It applies to the conditions that are present: with `all` the task must meet every present condition (so every selected tag); with `any` it must meet at least one (so any selected tag). The setting is stored, with `all` the default in the form. (Inferred, AS-37.)
+A view also has **one combination setting**: `all` (match all conditions, AND) or `any` (match any condition, OR). It applies to the conditions that are present: with `all` the task must meet every present condition (so every selected tag); with `any` it must meet at least one (so any selected tag). The setting is stored, with `all` the default in the form. The two date ranges are checked each on its own, not against each other.
 
 A custom view adds **no implicit rules**: no hiding of tasks with a future start date, no overdue rule. What is not a condition does not filter.
 
@@ -60,8 +62,8 @@ One fixed SQL text per list query (active and completed), joined to the view row
 
 ### Name, limits, creation
 
-- Name: trimmed, 1 to 50 characters, no control (Cc) or format (Cf) characters; unique ignoring case (`name_key` = Unicode lowercase). Errors: `view_name_empty`, `view_name_long`, `view_name_chars`, `view_name_taken`.
-- At most **20 custom views** per instance (`view_limit`) and at most **5 created per rolling minute** (`view_rate`). Deleting a view or event (VL003) frees room; there is no edit yet (GAP-53).
+- Name: trimmed, 1 to 50 characters, no control (Cc) or format (Cf) characters except [joining characters](task-model.md#joining-characters); unique ignoring case (`name_key` = Unicode lowercase). Errors: `view_name_empty`, `view_name_long`, `view_name_chars`, `view_name_taken`.
+- At most **20 custom views** per instance (`view_limit`) and at most **5 created per rolling minute** (`view_rate`). Events have a limit of their own ([events.md](events.md)), but count towards the rate. Deleting a view (VL003) frees room; editing one (VL005) does not count towards either limit.
 - Other errors: `view_empty` (no condition), `view_mode` (not `all` or `any`), `view_window` (basis not `due`/`start`, days not an integer 1 to 365, or one of the two missing), `view_tags` (more than 10 tags), `tag_gone` (a tag handle that is malformed or unknown: the whole call fails and nothing is written), plus `date_invalid`, `date_range`, `date_order`.
 - Creation runs in the `instance`-locked transaction (conventions): limit, rate, insert view, insert links. The unique index on `name_key` decides a name race: the loser gets `view_name_taken`.
 - Server function `create_view`, see [VL002](../user-stories/VL002-Create-View.md).
@@ -115,4 +117,25 @@ Prefilled tags are sent as tag handles in the extra field `tags` of `create_task
 - **Views** lists the three default views and then the custom views (oldest first), as links to `/?view=<value>`; the current one is marked (`aria-current="page"`). View names are text nodes.
 - **Tags** lists one link per tag (`/?view=tag:<uuid>`), also tags with no active task, sorted by name ignoring case; the current tag view is marked. Unused tags do not exist: the orphan cleanup removes them ([tags.md](tags.md)).
 - **Create new View** is a button that opens the create-view dialog (VL002). It is the only active control that creates something.
-- **Pinned Views** is rendered with its heading and no entries. It is inactive: no click handler, no form, no server function, no route behind it, because no user story covers pinning (GAP-47).
+- **Pinned Views** comes first and lists what the owner pinned. The heading is left out when nothing is pinned.
+
+## Editing a custom view
+
+VL005. "Edit" in the context menu of a custom view in the pane ([deleting.md](deleting.md)) opens the create dialog with the heading "Edit View", the stored values and a Save button. No auto-save: a view is changed as a whole, and saving part of it could leave it without a condition.
+
+- `get_view(view)` (read-only) returns the name, the conditions as field values and the tags with their names. Save is disabled until they have loaded. Each opening reads the stored view again.
+- `update_view(view, …)` takes the fields of `create_view` and has the same rules and error codes, except the limits on creating (`view_limit`, `view_rate`). It replaces the name, all conditions and the tags in one transaction under the instance lock; the last save wins as a whole. The view's own name is not "taken", also in another case.
+- The handle, creation time and pin stay, so links, the pin and the place in the pane do too. Tags that nothing uses any more are deleted ([tags.md](tags.md)).
+- After saving, the dialog closes and the page stays where it is and fetches again.
+
+## Pinning
+
+VL004. Owner decisions: a pinned entry **moves** to Pinned Views (it is listed only there until it is unpinned), and sub tags can be pinned too.
+
+- Custom views, events, main tags and sub tags can be pinned; the default views cannot (they always come first under Views).
+- "Pin" or "Unpin" is the first entry of the context menu ([deleting.md](deleting.md)) on the entries of the pane and on the links of the "Sub tags" line of a tag view. A tag's menu has nothing else. No confirmation and no success banner: the entry moves. A failure shows a banner.
+- Stored as `pinned_at` on `views`, `events` and `tags` (NULL: not pinned). Order: first pinned first; pinning again keeps the place, unpinning and pinning puts it last.
+- The pin goes with its row. A tag is deleted when nothing uses it ([tags.md](tags.md)), pinned or not; undoing the deletion of its last task brings back the pin.
+- `set_pinned(view, pinned)` takes a view value. There is no limit of its own: views, events and tags are limited already.
+- The server sends `pinned` next to the full lists; the pane leaves pinned entries out of their own list.
+- Backup: the optional field `pinned_at` ([backup-format.md](backup-format.md)).

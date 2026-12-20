@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::validation::{CalDate, DATE_MAX, days_in_month};
+use super::validation::{CalDate, DATE_MAX, days_in_month, parse_date};
 
 /// Longest `n` of an `interval` or `after_done` rule.
 pub const N_MAX: u32 = 365;
@@ -179,7 +179,7 @@ pub enum RecurError {
     NeedsDue,
 }
 
-/// The six request fields of a rule, as borrowed text. All empty means no rule.
+/// The request fields of a rule, as borrowed text. All empty means no rule.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RecurFields<'a> {
     /// The kind name, or empty.
@@ -194,9 +194,11 @@ pub struct RecurFields<'a> {
     pub month: &'a str,
     /// Day of the month for `monthly_day` and `yearly`.
     pub day: &'a str,
+    /// The last day the task may be due (`YYYY-MM-DD`); empty repeats forever.
+    pub until: &'a str,
 }
 
-/// The same six fields as owned text: the state of the pickers in the browser.
+/// The same fields as owned text: the state of the pickers in the browser.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecurText {
     /// The kind name, or empty.
@@ -211,6 +213,8 @@ pub struct RecurText {
     pub month: String,
     /// Day of the month.
     pub day: String,
+    /// The last day (`YYYY-MM-DD`), or empty for forever.
+    pub until: String,
 }
 
 impl RecurText {
@@ -222,6 +226,7 @@ impl RecurText {
         weekday: Option<String>,
         month: Option<String>,
         day: Option<String>,
+        until: Option<String>,
     ) -> Self {
         Self {
             recur: recur.unwrap_or_default(),
@@ -230,6 +235,7 @@ impl RecurText {
             weekday: weekday.unwrap_or_default(),
             month: month.unwrap_or_default(),
             day: day.unwrap_or_default(),
+            until: until.unwrap_or_default(),
         }
     }
 
@@ -242,10 +248,11 @@ impl RecurText {
             weekday: &self.weekday,
             month: &self.month,
             day: &self.day,
+            until: &self.until,
         }
     }
 
-    /// The text fields of `rule`: only the parameters the kind uses are filled.
+    /// The text fields of `rule`, forever: only the parameters the kind uses are filled.
     pub fn of_rule(rule: Option<Rule>) -> Self {
         let Some(rule) = rule else {
             return Self::default();
@@ -259,7 +266,27 @@ impl RecurText {
             weekday: spec.weekday.unwrap_or_default(),
             month: text(spec.month),
             day: text(spec.day),
+            until: String::new(),
         }
+    }
+
+    /// The text fields of a stored rule with its last day (all empty for none).
+    pub fn of_spec(spec: Option<&RecurSpec>) -> Self {
+        let Some((spec, rule)) = spec.and_then(|s| Some((s, Rule::from_spec(s)?))) else {
+            return Self::default();
+        };
+        Self {
+            until: spec.until.clone().unwrap_or_default(),
+            ..Self::of_rule(Some(rule))
+        }
+    }
+
+    /// The fields as a [`RecurSpec`]; `None` for no rule or fields that are not valid.
+    pub fn to_spec(&self) -> Option<RecurSpec> {
+        let fields = self.as_fields();
+        let rule = parse_fields(&fields).ok().flatten()?;
+        let until = parse_until(&fields).ok()?;
+        Some(RecurSpec::new(rule, until))
     }
 
     /// The text fields for a rule of `kind` with defaults taken from the due
@@ -306,13 +333,28 @@ pub struct RecurSpec {
     pub month: Option<u32>,
     /// Day of the month.
     pub day: Option<u32>,
+    /// The last day (`YYYY-MM-DD`); `None` repeats forever.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
 }
 
 impl RecurSpec {
-    /// The short description of the rule ("Every Monday"), or `None` for a spec
-    /// that is not a valid rule.
+    /// The spec of `rule` with its last day.
+    pub fn new(rule: Rule, until: Option<CalDate>) -> Self {
+        Self {
+            until: until.map(|day| day.to_string()),
+            ..rule.to_spec()
+        }
+    }
+
+    /// The short description of the rule ("Every Monday", "Every Monday until
+    /// 2027-06-30"), or `None` for a spec that is not a valid rule.
     pub fn describe(&self) -> Option<String> {
-        Rule::from_spec(self).map(Rule::describe)
+        let text = Rule::from_spec(self)?.describe();
+        Some(match &self.until {
+            Some(until) => format!("{text} until {until}"),
+            None => text,
+        })
     }
 }
 
@@ -348,7 +390,7 @@ pub fn parse_fields(fields: &RecurFields<'_>) -> Result<Option<Rule>, RecurError
     let (n, month, day) = numbers;
     if kind.is_empty() {
         let none = n.is_none() && weekday.is_empty() && month.is_none() && day.is_none();
-        return if none && unit.is_empty() {
+        return if none && unit.is_empty() && trim(fields.until).is_empty() {
             Ok(None)
         } else {
             Err(RecurError::Invalid)
@@ -359,6 +401,13 @@ pub fn parse_fields(fields: &RecurFields<'_>) -> Result<Option<Rule>, RecurError
     Rule::build(&kind, n, unit.as_deref(), weekday.as_deref(), month, day)
         .map(Some)
         .ok_or(RecurError::Invalid)
+}
+
+/// Parses the last day of a rule: empty is `None` (forever), anything but a date of
+/// the date rules is [`RecurError::Invalid`]. It may be before the due date: the
+/// task then does not repeat any more.
+pub fn parse_until(fields: &RecurFields<'_>) -> Result<Option<CalDate>, RecurError> {
+    parse_date(fields.until).map_err(|_| RecurError::Invalid)
 }
 
 /// Parses the request fields and requires a due date for a rule: the check of
@@ -429,7 +478,7 @@ impl Rule {
         )
     }
 
-    /// The rule as a [`RecurSpec`].
+    /// The rule as a [`RecurSpec`] that repeats forever.
     pub fn to_spec(self) -> RecurSpec {
         let mut spec = RecurSpec {
             kind: self.kind_name().to_owned(),
@@ -438,6 +487,7 @@ impl Rule {
             weekday: None,
             month: None,
             day: None,
+            until: None,
         };
         match self {
             Self::Weekly { weekdays } => spec.weekday = Some(weekdays.to_string()),
@@ -678,6 +728,19 @@ pub fn next_due(
     skip_pauses(rule, anchor, next, pauses)
 }
 
+/// [`next_due`] for a rule with a last day: `None` also when the date would be after
+/// `until`.
+pub fn next_due_until(
+    rule: Rule,
+    until: Option<CalDate>,
+    anchor: CalDate,
+    due: CalDate,
+    today: CalDate,
+    pauses: &[Pause],
+) -> Option<CalDate> {
+    next_due(rule, anchor, due, today, pauses).filter(|next| until.is_none_or(|last| *next <= last))
+}
+
 /// The first date of the rule after a pause that ends on `end`: the next
 /// occurrence after `end` (for `AfterDone` the day after it). `None`: no such
 /// date.
@@ -708,6 +771,38 @@ pub fn skip_pauses(
         }
     }
     (next <= DATE_MAX).then_some(next)
+}
+
+/// The due date of a repeating task after the events that pause it changed (EV003).
+///
+/// `due` is its due date now and `unpaused` the date it would have without pauses, when
+/// a pause moved it here. Without `unpaused` the task only moves if it is due inside one
+/// of the `pauses`: to its first date after it. With it the task goes back to `unpaused`,
+/// or, when that day has passed, to its first date from `today` on; again skipping the
+/// `pauses`, and never to a later date than `due` unless `due` is paused. `None`: there
+/// is no date after the pause (2100-12-31).
+pub fn settled_due(
+    rule: Rule,
+    anchor: CalDate,
+    due: CalDate,
+    unpaused: Option<CalDate>,
+    today: CalDate,
+    pauses: &[Pause],
+) -> Option<CalDate> {
+    let Some(unpaused) = unpaused else {
+        return skip_pauses(rule, anchor, due, pauses);
+    };
+    let from = match rule {
+        _ if unpaused >= today => Some(unpaused),
+        Rule::AfterDone { .. } => Some(today),
+        _ => add_days(today, -1).and_then(|day| occurrence_after(rule, anchor, day)),
+    };
+    let paused = pauses.iter().any(|p| p.from <= due && due <= p.to);
+    match from.and_then(|from| skip_pauses(rule, anchor, from, pauses)) {
+        Some(next) if next < due || paused => Some(next),
+        None if paused => None,
+        _ => Some(due),
+    }
 }
 
 /// The start date that goes with a new due date: the same number of days before

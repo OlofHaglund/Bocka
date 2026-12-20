@@ -112,10 +112,19 @@ cycle), the subtask must have no subtasks of its own (`subtask_depth`) and no
 `recurrence` (`subtask_recur`), and a parent has at most 50 subtasks (the 51st is
 `subtask_limit`).
 
+The `pinned_at` of a tag, view or event (VL004, [views.md](views.md) "Pinning") is
+an optional instant added within version 1: when it was pinned. The export leaves
+it out for one that is not pinned; a file without it restores nothing as pinned. It
+may not be more than a day in the future (`backup_values`).
+
 `recurrence` is `null` for a task without a rule. A weekly rule on several
 weekdays also has `"weekdays": [1, 3, 5]` (ascending, 1 Monday to 7 Sunday), and
 `weekday` is its first day, so an app that doesn't know the list restores that
-day. A missing or empty list means `weekday` only. `app_version` is
+day. A missing or empty list means `weekday` only. `"until": "2027-06-30"` is an optional
+last day added within version 1; it is left out for a rule that repeats forever (an
+older app restores the rule as forever). `"unpaused_due_date"` and `"moved_due_date"`
+(both or neither, optional, added within version 1) are the dates of a task that an
+event moved ([events.md](events.md) "Pausing"). `app_version` is
 informational only. The top-level `time_zone` is informational (restore
 keeps the instance's zone).
 
@@ -127,7 +136,7 @@ UI: title, description, dates and their range and order, recurrence
 tags with `/` included, TA003) and case uniqueness, view and event names and their uniqueness, view conditions,
 event period, the limits (2000 tasks, 500 active, 100 tags counting the missing
 parents of sub tags that the restore creates (TA003), 10 tags per task
-or view, 20 views and events together, 50 pauses per event), and the template
+or view, 20 views, 100 events), and the template
 rules of the template dialogs (text, offsets 0–365, length 1–366, at most 50 task
 lines, event template names unique ignoring case, 100 task templates and 20 event
 templates; codes `template_*`). Also:
@@ -137,10 +146,18 @@ templates; codes `template_*`). Also:
   top (`backup_json`).
 - Every `id` is a UUID and unique within its list (`backup_ids`); every
   reference (`tags`, `pauses`, `parent`) names a record in the file (`backup_refs`);
-  pauses (of events and event templates) name tasks with an active rule.
+  pauses of event templates name tasks with an active rule. An event's pause of a
+  task without one is dropped: version 0.2.0 exported those, the app now leaves them out.
 - Instants are RFC 3339; `completed_at` and `created_at` may not be in the
   future by more than a day (`backup_values`).
 - A field with the wrong JSON type, or an unknown enum word: `backup_values`.
 - The redirect carries only the error code (conventions). The server log
   records the list, position and rule (for example `tasks[17] title_long`),
   never the content of a field.
+
+## Details
+
+- Times are UTC (RFC 3339) with up to six decimals, so they come back exactly.
+- A task listed twice in a tag or pause list counts once; twice in an event's `phases` is `backup_values`. An ended rule on an active task, or a tag name that is taken in another case, is also `backup_values`.
+- Missing parents of a sub tag get the spelling of the sub tag.
+- Pauses that no longer apply (the task is finished or does not repeat) are left out without an error.

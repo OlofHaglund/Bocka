@@ -42,6 +42,11 @@ pub fn task_error_message(code: &str) -> &'static str {
         "tag_limit" => "You have reached the limit of 100 tags.",
         "tag_rate" => "Too many new tags. Wait a minute and try again.",
         "tag_gone" => "That tag could not be found.",
+        "tag_taken" => "You already have a tag with that name.",
+        "tag_template" => {
+            "A template that uses the tag would be longer than 200 characters with the new name."
+        }
+        "tag_confirm" => "What uses the tag has changed. Check the list and confirm again.",
         "view_name_empty" => "Enter a name for the view.",
         "view_name_long" => "The view name must be at most 50 characters.",
         "view_name_chars" => "The view name must not contain control or invisible characters.",
@@ -51,9 +56,9 @@ pub fn task_error_message(code: &str) -> &'static str {
         "view_window" => "Choose due date or start date and a number of days from 1 to 365.",
         "view_tags" => "A view can have at most 10 tags.",
         "view_limit" => "You have reached the limit of 20 views.",
-        "view_rate" => "Too many new views. Wait a minute and try again.",
+        "view_rate" => "Too many new views or events. Wait a minute and try again.",
+        "event_limit" => "You have reached the limit of 100 events.",
         "event_tags" => "Choose at least one tag for the event.",
-        "event_pauses" => "An event can pause at most 50 tasks.",
         "event_gone" => "That event could not be found.",
         "event_not_member" => {
             "That task is not part of the event. Add one of the event's tags first."

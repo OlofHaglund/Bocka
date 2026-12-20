@@ -309,6 +309,7 @@ async fn round_trip_of_data_made_by_the_app(pool: PgPool) {
                 start: "",
                 tags: "",
                 recur: RecurFields {
+                    until: "",
                     recur: kind,
                     n,
                     unit,
@@ -390,7 +391,7 @@ async fn ids_and_view_links_survive_a_restore(pool: PgPool) {
     let mut f = rich();
     // Make the tag view and the views distinguishable by their tasks.
     f["tasks"][10]["title"] = "Unique untagged".into();
-    // GAP-94: the tagged task's fixture dates (2026-11) would become overdue and put
+    // The tagged task's fixture dates (2026-11) would become overdue and put
     // it in Today, the fallback of the unknown tag view below. Far-future dates keep
     // it out of Today for good, so that check is about the tag only.
     assert_eq!(f["tasks"][9]["title"], "Plain with everything");
@@ -539,4 +540,167 @@ async fn several_weekdays_round_trip(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(stored, ["1234567", "3", "357"]);
+}
+
+/// `design/backup-format.md`: a last day is exported as `until` (also of an ended
+/// rule), left out for a rule that repeats forever, and survives a restore.
+#[sqlx::test]
+async fn the_last_day_round_trips(pool: PgPool) {
+    use crate::tasks::{
+        recurrence::RecurFields,
+        service::{NewTask, create, set_completed},
+    };
+    let (router, token) = owner(&pool).await;
+    for (title, until) in [
+        ("forever", ""),
+        ("until", "2027-06-30"),
+        ("before due", "2026-12-01"),
+        ("ended", "2026-12-04"),
+    ] {
+        let new = NewTask {
+            title,
+            due: "2026-12-03",
+            recur: RecurFields {
+                recur: "weekly",
+                weekday: "4",
+                until,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        create(&pool, &new, None).await.unwrap();
+    }
+    let ended: String =
+        sqlx::query_scalar("SELECT public_id::text FROM tasks WHERE title = 'ended'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    set_completed(&pool, &ended, true, "2026-12-03", "UTC", None)
+        .await
+        .unwrap();
+    let first = exported(&router, &token).await;
+    let rule_of = |title: &str| {
+        let tasks = first["tasks"].as_array().unwrap();
+        let task = tasks.iter().find(|t| t["title"] == title).unwrap();
+        task["recurrence"].as_object().unwrap().clone()
+    };
+    assert!(!rule_of("forever").contains_key("until"));
+    assert_eq!(rule_of("until")["until"], "2027-06-30");
+    assert_eq!(rule_of("before due")["until"], "2026-12-01");
+    assert_eq!(rule_of("ended")["until"], "2026-12-04");
+    assert_eq!(rule_of("ended")["active"], false);
+
+    let reply = restore(&router, Restore::new(&token, bytes(&first))).await;
+    assert!(
+        reply.location().starts_with("/settings?notice=restored"),
+        "{}",
+        reply.location()
+    );
+    assert_eq!(exported(&router, &token).await, first);
+    let stored: Vec<Option<String>> = sqlx::query_scalar(
+        "SELECT r.until::text FROM task_recurrence r JOIN tasks t ON t.id = r.task_id
+          ORDER BY t.title",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let day = |text: &str| Some(text.to_owned());
+    assert_eq!(
+        stored,
+        [
+            day("2026-12-01"),
+            day("2026-12-04"),
+            None,
+            day("2027-06-30")
+        ]
+    );
+}
+
+/// task-model.md "Joining characters": a joined emoji in a task, a view and an event
+/// is stored byte for byte and survives export and restore.
+#[sqlx::test]
+async fn joined_emoji_round_trip(pool: PgPool) {
+    use crate::tasks::{
+        custom_views::ViewForm,
+        edit::update_description,
+        event_store::create_event,
+        events::EventForm,
+        recurrence::RecurFields,
+        service::{NewTask, create},
+        view_store::create_view,
+    };
+    /// The stored title, description, view name and event name.
+    async fn stored(pool: &PgPool) -> (String, String, String, String) {
+        sqlx::query_as(
+            "SELECT (SELECT title FROM tasks), (SELECT description FROM tasks),
+                    (SELECT name FROM views), (SELECT name FROM events)",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+    let (router, token) = owner(&pool).await;
+    let coder = "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}";
+    let persian = "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0645}";
+    let want = (
+        format!("Call {coder}"),
+        format!("{persian}\n{coder}"),
+        format!("View {coder}"),
+        format!("Event {coder}"),
+    );
+    create(
+        &pool,
+        &NewTask {
+            title: &format!("{} #Work", want.0),
+            due: "",
+            start: "",
+            tags: "",
+            recur: RecurFields::default(),
+            remind: "",
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    let task: String = sqlx::query_scalar("SELECT public_id::text FROM tasks")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    update_description(&pool, &task, &want.1).await.unwrap();
+    let tag: String = sqlx::query_scalar("SELECT public_id::text FROM tags")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let view = ViewForm {
+        name: &want.2,
+        match_mode: "all",
+        tags: &tag,
+        start_from: "",
+        start_to: "",
+        due_from: "",
+        due_to: "",
+        window_basis: "",
+        window_days: "",
+    };
+    create_view(&pool, &view, None).await.unwrap();
+    let event = EventForm {
+        name: &want.3,
+        start: "2026-12-10",
+        end: "2026-12-12",
+        tags: &tag,
+        pauses: "",
+    };
+    create_event(&pool, &event, None).await.unwrap();
+    assert_eq!(stored(&pool).await, want);
+
+    let before = exported(&router, &token).await;
+    let raw = download(&router, Some(&token)).await.body;
+    let reply = restore(&router, Restore::new(&token, raw.into_bytes())).await;
+    assert!(
+        reply.location().starts_with("/settings?notice=restored"),
+        "{}",
+        reply.location()
+    );
+    assert_eq!(stored(&pool).await, want);
+    assert_eq!(exported(&router, &token).await, before);
 }

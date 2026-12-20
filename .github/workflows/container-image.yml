@@ -1,4 +1,4 @@
-# Build, smoke test and publish the app image (PB001, design/release.md).
+# Test, build, smoke test and publish the app image (PB001, design/release.md).
 #
 # - Push to main: tags `main` and `main-<7-char sha>` (release candidate).
 # - Push of tag vX.Y.Z: tags `vX.Y.Z` and `latest`; vX.Y.Z-<pre>: that tag only.
@@ -18,7 +18,12 @@ permissions:
   contents: read
 
 jobs:
+  checks:
+    # Formatting, clippy and the test suite; nothing is published if they fail.
+    uses: ./.github/workflows/checks.yml
+
   image:
+    needs: checks
     # One job: the image that is smoke tested is the image that is pushed.
     runs-on: ubuntu-24.04
     environment: release

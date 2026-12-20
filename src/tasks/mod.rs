@@ -20,10 +20,15 @@ pub mod delete_api;
 pub mod event_api;
 pub mod messages;
 pub mod phases;
+pub mod pin_api;
+#[cfg(feature = "ssr")]
+pub mod pin_store;
 pub mod recurrence;
 pub mod subtask_api;
 pub mod subtasks;
 pub mod tag_api;
+#[cfg(feature = "ssr")]
+pub mod tag_edit;
 pub mod tags;
 pub mod template_api;
 pub mod validation;
@@ -40,6 +45,8 @@ pub mod delete;
 pub mod edit;
 #[cfg(feature = "ssr")]
 pub mod error;
+#[cfg(feature = "ssr")]
+pub mod event_pause;
 #[cfg(feature = "ssr")]
 pub mod event_store;
 #[cfg(feature = "ssr")]

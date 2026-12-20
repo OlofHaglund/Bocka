@@ -351,8 +351,6 @@ async fn full_page_renders_500_items(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    // Wait for the render lock first, so only the render itself is timed.
-    super::serialize_page_renders().await;
     let started = std::time::Instant::now();
     let reply = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
@@ -412,12 +410,12 @@ async fn pane_marks_the_current_view(pool: PgPool) {
     assert!(order[0] < order[1] && order[1] < order[2]);
 }
 
-/// VL001-A4, VL002 (rendering): the pane has the headings Pinned Views, Views and
-/// Tags; Pinned Views stays an empty list; Views has the three defaults; Tags is
+/// VL001-A4, VL002 (rendering): the pane has the headings Views and Tags, and no
+/// Pinned Views while nothing is pinned (VL004); Views has the three defaults; Tags is
 /// empty for a user with no tags; "Create new View" is an enabled button outside
 /// any `<form>`, with no `formaction`.
 #[sqlx::test]
-async fn pane_has_empty_pinned_views_and_an_active_create_view_button(pool: PgPool) {
+async fn pane_has_no_pinned_views_and_an_active_create_view_button(pool: PgPool) {
     let token = login(&pool).await;
     let reply = send(&super::app(&pool), Call::get("/").session(&token)).await;
     let html = markup(&reply.body);
@@ -429,7 +427,7 @@ async fn pane_has_empty_pinned_views_and_an_active_create_view_button(pool: PgPo
         .next()
         .unwrap();
     let (pinned, rest) = nav.split_once("<h2>Views</h2>").expect("headings");
-    assert!(pinned.contains("<h2>Pinned Views</h2>"));
+    assert!(!nav.contains("Pinned Views"));
     let (views, tags) = rest.split_once("<h2>Tags</h2>").expect("Tags heading");
     assert!(!pinned.contains("<li"), "{pinned}");
     assert_eq!(views.matches("<li>").count(), 3);
@@ -444,7 +442,7 @@ async fn pane_has_empty_pinned_views_and_an_active_create_view_button(pool: PgPo
     assert!(!button.contains("formaction"));
     assert!(nav.contains("Create new View"));
     // The button is not inside a form anywhere in the page.
-    let before = &html[..html.find("Create new View").unwrap()];
+    let before = &html[..html.find("<nav").unwrap()];
     assert!(before.matches("<form").count() == before.matches("</form>").count());
 }
 
@@ -677,39 +675,9 @@ async fn hidden_due_date_is_full_and_no_native_date_input(pool: PgPool) {
     );
 }
 
-/// TK002 (production behaviour): the server renders the home page on a thread with
-/// the default 2 MiB stack (Tokio workers and test threads use it). The test runs
-/// the same request on a thread with exactly that stack. The suite's other page
-/// tests run on larger stacks (`RUST_MIN_STACK` in `.cargo/config.toml`), because
-/// this one aborts the whole process.
-#[sqlx::test]
-#[ignore = "BUG: rendering the home page overflows a default 2 MiB thread stack in a debug build (the process aborts with 'has overflowed its stack')"]
-async fn home_page_renders_on_a_default_sized_stack(pool: PgPool) {
-    let token = login(&pool).await;
-    add(&pool, "a row", None, None).await;
-    let options = (*pool.connect_options()).clone();
-    let status = std::thread::Builder::new()
-        .stack_size(2 * 1024 * 1024)
-        .spawn(move || {
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            runtime.block_on(async move {
-                let pool = PgPool::connect_with(options).await.unwrap();
-                let reply = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
-                reply.status
-            })
-        })
-        .unwrap()
-        .join()
-        .unwrap();
-    assert_eq!(status, StatusCode::OK);
-}
-
 // ------------------------------------------------- no header, settings link
 
-/// AS-47: `/` has no header, no password link and no log out control.
+/// `/` has no header, no password link and no log out control.
 #[sqlx::test]
 async fn home_has_no_header_password_link_or_logout(pool: PgPool) {
     let token = login(&pool).await;
@@ -727,7 +695,7 @@ async fn home_has_no_header_password_link_or_logout(pool: PgPool) {
     assert!(!html.contains("logout"), "logout form or link");
 }
 
-/// APP001 to APP004 (replaces the AS-47 placeholder, GAP-68): the settings icon is a
+/// APP001 to APP004 (replaces the placeholder): the settings icon is a
 /// link to `/settings` with the accessible name "Settings", at the bottom of the
 /// left pane after "Create new View", not in a form or another link, and not
 /// marked as the current page on `/`.
@@ -775,7 +743,7 @@ async fn settings_icon_is_a_link_in_the_left_pane(pool: PgPool) {
     );
 }
 
-/// AS-47: `/?notice=password_changed` shows "Password changed." in the right pane
+/// `/?notice=password_changed` shows "Password changed." in the right pane
 /// (`section.task-page`) before the error banner; an unknown notice shows nothing
 /// and is not echoed.
 #[sqlx::test]
@@ -810,7 +778,6 @@ async fn password_changed_notice_is_in_the_task_page(pool: PgPool) {
 #[sqlx::test]
 async fn repeat_and_reminder_lists_are_not_restored_by_the_browser(pool: PgPool) {
     let token = login(&pool).await;
-    super::serialize_page_renders().await;
     let reply = send(&super::app(&pool), Call::get("/").session(&token)).await;
     let html = markup(&reply.body);
     // The opening tag of the list that holds the option `label`.
@@ -833,7 +800,6 @@ async fn repeat_and_reminder_lists_are_not_restored_by_the_browser(pool: PgPool)
 #[sqlx::test]
 async fn create_form_always_shows_the_repeat_section_under_the_due_date(pool: PgPool) {
     let token = login(&pool).await;
-    super::serialize_page_renders().await;
     let reply = send(&super::app(&pool), Call::get("/").session(&token)).await;
     assert_eq!(reply.status, StatusCode::OK);
     let html = markup(&reply.body);

@@ -72,14 +72,15 @@ impl Phase {
 
     /// The due date of a task line of an event template in this phase, with `days`
     /// its number of days, for an event from `start` to `end`: `before` start − N,
-    /// `start_day` the start (its N is 0), `during` start + N, `after` end + 1 + N.
+    /// `start_day` the start (its N is 0), `during` start + N but at most the end
+    /// (the event may be shorter than its template), `after` end + 1 + N.
     /// `None` without a number (no due date) or past the calendar's arithmetic.
     pub fn line_due(self, days: Option<i32>, start: CalDate, end: CalDate) -> Option<CalDate> {
         let n = i64::from(days?);
         match self {
             Phase::Before => add_days(start, -n),
             Phase::StartDay => Some(start),
-            Phase::During => add_days(start, n),
+            Phase::During => add_days(start, n).map(|due| due.min(end)),
             Phase::After => add_days(end, n + 1),
         }
     }

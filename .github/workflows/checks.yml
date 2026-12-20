@@ -1,0 +1,84 @@
+# The tests and code checks (PB001-A4, design/release.md "Checks").
+#
+# - Pull requests run it on their own.
+# - The release workflow (container-image.yml) calls it and publishes nothing
+#   unless it passes.
+#
+# It runs code from pull requests, so it gets no secrets and only a read token.
+# Rules: the same as in container-image.yml.
+name: checks
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request replaces its older run; a release run has a
+  # group of its own and is never cancelled.
+  group: checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  # Smaller and faster builds: nobody debugs or rebuilds on the runner.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        # Reads rust-toolchain.toml.
+        run: rustup toolchain install
+
+      - name: Formatting
+        run: cargo fmt --check
+
+      - name: Clippy (server)
+        run: cargo clippy --locked --features ssr --all-targets -- -D warnings
+
+      - name: Clippy (browser)
+        run: cargo clippy --locked --lib --features hydrate --target wasm32-unknown-unknown -- -D warnings
+
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # The same version as in the Containerfile.
+      CARGO_LEPTOS_VERSION: 0.3.11
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      - name: Restore cargo-leptos
+        id: cargo-leptos
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-leptos
+          key: cargo-leptos-${{ env.CARGO_LEPTOS_VERSION }}-${{ runner.os }}
+
+      - name: Install cargo-leptos
+        if: steps.cargo-leptos.outputs.cache-hit != 'true'
+        run: cargo install --locked cargo-leptos --version "$CARGO_LEPTOS_VERSION"
+
+      - name: Build the app
+        # Catches errors clippy misses, and some tests read target/site.
+        run: cargo leptos build
+
+      - name: Tests
+        run: scripts/db.sh test --locked

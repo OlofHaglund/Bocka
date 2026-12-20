@@ -14,6 +14,7 @@ use leptos::{prelude::*, task::spawn_local};
 use super::{
     date_picker::{RemindSection, RepeatSection, RepeatState},
     dialog::Modal,
+    pause_list::PauseList,
     tag_chips::TagChips,
     tag_suggest::{CreateEntry, Suggest, Suggestion, TagPicker, TagTitleInput},
     task_choice::TaskChoiceDialog,
@@ -315,38 +316,6 @@ pub fn EventTemplateDialog(
             }
         });
     };
-    let checklist = move || {
-        recurring.get().map(|tasks| {
-            if tasks.is_empty() {
-                return view! { <p class="muted">"No recurring tasks."</p> }.into_any();
-            }
-            tasks
-                .into_iter()
-                .map(|task| {
-                    let id = task.id.clone();
-                    let toggled = task.id.clone();
-                    view! {
-                        <label>
-                            <input type="checkbox"
-                                prop:checked=move || paused.get().contains(&id)
-                                on:change=move |ev| {
-                                    let on = event_target_checked(&ev);
-                                    paused.update(|list| {
-                                        list.retain(|h| *h != toggled);
-                                        if on {
-                                            list.push(toggled.clone());
-                                        }
-                                    });
-                                }/>
-                            <span>{task.title}</span>
-                            <span class="muted">{task.rule}</span>
-                        </label>
-                    }
-                })
-                .collect_view()
-                .into_any()
-        })
-    };
     let set_line = move |key: u32, change: fn(&mut Line, String), value: String| {
         lines.update(|list| {
             if let Some(line) = list.iter_mut().find(|l| l.key == key) {
@@ -429,12 +398,7 @@ pub fn EventTemplateDialog(
                     <TagPicker list_id="event-template-tag-list" input_id="event-template-tag-input"
                         create=CreateEntry::Never on_pick=pick_tag open=picker_open/>
                 </div>
-                <fieldset class="event-pauses">
-                    <legend>"Pause recurring tasks during the event"</legend>
-                    <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
-                        {checklist}
-                    </Suspense>
-                </fieldset>
+                <PauseList tasks=recurring paused=paused/>
                 <fieldset class="template-lines">
                     <legend>"Tasks"</legend>
                     <ol class="template-line-list">{line_rows}</ol>

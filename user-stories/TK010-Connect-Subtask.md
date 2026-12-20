@@ -5,7 +5,7 @@
 As a user I would like to be able to convert a task to a subtask by draging the task inline on another task.
 
 ### Decisions (the developer follows these)
-Design in [subtasks.md](../design/subtasks.md) ("Connecting by dragging"), rules in "Model". Owner decision: a task becomes a subtask by dragging it onto another task. Team decisions: AS-70 in [known-gaps.md](../known-gaps.md) (drag handle, long press on touch, drop zone to make a subtask independent, Undo in the banner, the context menu as the keyboard path).
+Design in [subtasks.md](../design/subtasks.md) ("Connecting by dragging"), rules in "Model". Owner decision: a task becomes a subtask by dragging it onto another task. Team decisions: in the design (drag handle, long press on touch, drop zone to make a subtask independent, Undo in the banner, the context menu as the keyboard path).
 
 - **New server function** `set_task_parent(task, parent)` (Origin guard, session, `instance` lock; empty `parent` makes the task independent). Returns the previous parent handle (for Undo) or an error code.
 - **UI:** drag handle in `task_rows.rs`, drag state and drop targets on the list, "Make subtask of…" dialog and "Make independent" in `context_menu.rs`.
@@ -67,7 +67,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - Malformed, numeric, unknown and deleted handles in either field: `task_gone`, identical.
 - Foreign Origin or no session: nothing written.
 - The context menu has "Make subtask of…" (dialog lists only valid parents, titles as text) and, on subtasks, "Make independent".
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

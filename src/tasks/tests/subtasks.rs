@@ -1,4 +1,4 @@
-//! Database tests for subtasks (TK009, `design/subtasks.md`, AS-69), against
+//! Database tests for subtasks (TK009, `design/subtasks.md`), against
 //! `subtask_store::create`, `service::set_completed_with`, `list::list`,
 //! `edit::get_detail` and `edit::update_dates`, `delete` and undo, and the
 //! migration's constraint and triggers. HTTP checks (Origin, session, status
@@ -38,6 +38,7 @@ const WEEKLY_MON: RecurFields<'static> = RecurFields {
     weekday: "1",
     month: "",
     day: "",
+    until: "",
 };
 
 /// No rule.
@@ -48,6 +49,7 @@ const NO_RULE: RecurFields<'static> = RecurFields {
     weekday: "",
     month: "",
     day: "",
+    until: "",
 };
 
 /// Inserts a subtask of `parent` directly, created an hour ago plus `n` seconds
@@ -556,7 +558,7 @@ async fn parent_with_only_completed_subtasks_is_checked_directly(pool: PgPool) {
 
 /// TK009: unchecking a parent restores only the parent; unchecking a subtask of a
 /// completed parent leaves the parent completed; checking that parent again
-/// needs the confirmation (AS-69).
+/// needs the confirmation.
 #[sqlx::test]
 async fn unchecking_changes_only_that_task(pool: PgPool) {
     let (pid, p) = add(&pool, "P", None, None).await;
@@ -663,7 +665,7 @@ async fn ended_rule_completes_the_subtasks(pool: PgPool) {
     assert_eq!(completed(&pool, a).await, t);
 }
 
-/// AS-69: reopening a recurring parent's subtasks respects the 500 active
+/// TK009: reopening a recurring parent's subtasks respects the 500 active
 /// tasks: `task_limit`, nothing written.
 #[sqlx::test]
 async fn reopening_subtasks_respects_the_active_limit(pool: PgPool) {
@@ -772,7 +774,7 @@ async fn undo_of_a_parent_counts_its_subtasks(pool: PgPool) {
     assert_eq!(active_count(&pool).await, 500);
 }
 
-/// TK009, AS-69: a subtask deleted alone deletes only it; undo links it to its
+/// TK009: a subtask deleted alone deletes only it; undo links it to its
 /// parent again; when the parent is gone meanwhile, or full, it comes back
 /// independent.
 #[sqlx::test]
@@ -973,4 +975,38 @@ async fn undo_with_a_taken_subtask_handle_is_undo_gone(pool: PgPool) {
         "undo_gone"
     );
     assert_eq!(dump(&pool).await, before);
+}
+
+/// TK001 "Forever or until", TK009: a check that ends a parent's rule on its last day
+/// still asks first, and then completes the open subtasks with the parent instead of
+/// making them active again. Unchecking brings back only the parent.
+#[sqlx::test]
+async fn a_rule_past_its_last_day_completes_the_subtasks(pool: PgPool) {
+    let new = NewTask {
+        title: "LAST",
+        due: "2026-11-09",
+        recur: RecurFields {
+            until: "2026-11-16",
+            ..WEEKLY_MON
+        },
+        ..Default::default()
+    };
+    let pid = create_task(&pool, &new, Some(NOW)).await.unwrap();
+    let p = handle_of(&pool, pid).await;
+    let (a, _) = sub(&pool, pid, "A", 1).await;
+    // Up to the last day the parent moves on and its subtasks are a new checklist.
+    set(&pool, &p, true, true, "2026-11-09", NOW).await.unwrap();
+    assert_eq!(due(&pool, pid).await.as_deref(), Some("2026-11-16"));
+    assert_eq!(completed(&pool, pid).await, None);
+    assert_eq!(completed(&pool, a).await, None);
+    let refused = set(&pool, &p, true, false, "2026-11-16", NOW).await;
+    assert_eq!(code(&refused), "subtask_open");
+    assert_eq!(completed(&pool, pid).await, None);
+    set(&pool, &p, true, true, "2026-11-16", NOW).await.unwrap();
+    let t = completed(&pool, pid).await;
+    assert!(t.is_some(), "rule ended, parent completed");
+    assert_eq!(completed(&pool, a).await, t);
+    set(&pool, &p, false, false, "", NOW).await.unwrap();
+    assert_eq!(completed(&pool, pid).await, None);
+    assert_eq!(completed(&pool, a).await, t);
 }

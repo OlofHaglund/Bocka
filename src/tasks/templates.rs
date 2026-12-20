@@ -292,7 +292,7 @@ pub fn check_line_lengths(lines: &[TemplateLine], length: i32) -> Result<(), Tem
 
 /// Validates an event template in this order: name (the view and event name
 /// rules), length (`template_length`), tags (format, at most 10, at least one:
-/// `event_tags`), pauses (format, at most 50), task lines (with their phase and
+/// `event_tags`), pauses (format), task lines (with their phase and
 /// the `during` limit of the length).
 pub fn validate_event_template(
     form: &EventTemplateForm<'_>,

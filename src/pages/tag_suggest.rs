@@ -87,18 +87,19 @@ impl Suggest {
 
     /// Asks the server for the tags starting with `prefix` (after the debounce
     /// delay, unless `now`) and shows them. `create` decides about the "Create new
-    /// tag" entry. An answer that arrives after a newer request is ignored.
+    /// tag" entry. An answer that arrives after a newer request is ignored,
+    /// and so is one whose form is gone (drawn anew after a create).
     pub fn request(&self, prefix: String, create: CreateEntry, now: bool) {
         self.seq.update_value(|n| *n += 1);
         let ticket = self.seq.get_value();
         let this = *self;
         let fetch = move || {
-            if this.seq.get_value() != ticket {
+            if this.seq.try_get_value() != Some(ticket) {
                 return;
             }
             spawn_local(async move {
                 let found = search_tags(prefix.clone()).await.unwrap_or_default();
-                if this.seq.get_value() != ticket {
+                if this.seq.try_get_value() != Some(ticket) {
                     return;
                 }
                 let entries = with_create_entry(found, &prefix, create);

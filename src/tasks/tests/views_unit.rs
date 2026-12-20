@@ -2,6 +2,7 @@
 //! and the `tag:` and `custom:` values of `View::parse` (TA002, VL002). No
 //! database.
 
+use super::validation::{JOINED, hidden_texts};
 use crate::tasks::{
     custom_views::{
         MatchMode, ViewError, ViewForm, WindowBasis, parse_mode, parse_range, parse_tag_handles,
@@ -79,6 +80,18 @@ fn view_names() {
         "../../login",
     ] {
         assert_eq!(validate_name(raw), Ok(raw.to_owned()));
+    }
+}
+
+/// task-model.md "Joining characters": names of views, events and templates follow
+/// the same rule as titles.
+#[test]
+fn names_allow_joiners_only_between_visible_non_ascii_characters() {
+    for raw in JOINED {
+        assert_eq!(validate_name(raw).as_deref(), Ok(raw), "{raw:?}");
+    }
+    for raw in hidden_texts() {
+        assert_eq!(validate_name(&raw), Err(ViewError::NameChars), "{raw:?}");
     }
 }
 
@@ -367,7 +380,7 @@ fn whole_form_validation() {
             assert_eq!(code(&f), want, "{text}");
         }
     }
-    // The two ranges are checked each on its own (AS-40): a start range after the
+    // The two ranges are checked each on its own: a start range after the
     // due range is allowed.
     assert_eq!(
         code(&ViewForm {

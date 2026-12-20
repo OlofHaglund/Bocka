@@ -29,7 +29,7 @@ fn read(path: &str, body: impl Into<String>, token: &str) -> Call<'static> {
 }
 
 /// A task with the tags `names` (sub tags allowed), added through the service.
-async fn tagged(pool: &PgPool, title: &str, names: &[&str]) -> String {
+pub(super) async fn tagged(pool: &PgPool, title: &str, names: &[&str]) -> String {
     let (_, h) = add(pool, title, None, None).await;
     for name in names {
         add_task_tag(pool, &h, name, None).await.unwrap();
@@ -39,21 +39,21 @@ async fn tagged(pool: &PgPool, title: &str, names: &[&str]) -> String {
 
 /// The markup between the first `<div class="tag-family"` and its `</div>`, or
 /// `None` when the page has no such block.
-fn family(html: &str) -> Option<&str> {
+pub(super) fn family(html: &str) -> Option<&str> {
     let start = html.find("<div class=\"tag-family\"")?;
     let end = html[start..].find("</div>")? + start;
     Some(&html[start..end])
 }
 
 /// The markup of the pane (`<nav ... class="left-pane"` to its `</nav>`).
-fn pane(html: &str) -> &str {
+pub(super) fn pane(html: &str) -> &str {
     let start = html.find("class=\"left-pane\"").expect("pane");
     let end = html[start..].find("</nav>").expect("pane end") + start;
     &html[start..end]
 }
 
 /// The text of each `<a ...>text</a>` in `html`, with its `href`.
-fn links(html: &str) -> Vec<(String, String)> {
+pub(super) fn links(html: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut rest = html;
     while let Some(start) = rest.find("<a ") {

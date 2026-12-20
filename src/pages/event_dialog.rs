@@ -1,11 +1,11 @@
-//! The create-event dialog (EV001, `design/events.md`): name, start date, end
+//! The event dialog, for creating (EV001) and editing (EV003) an event (`design/events.md`): name, start date, end
 //! date, tags (existing ones only, chosen like in the create-view dialog) and a
 //! checklist of the active recurring tasks to pause during the event (none
-//! selected by default), with a Create button. An event is created once, not
-//! auto-saved. On success the page goes to `/?view=event:<id>`; on failure the
-//! dialog shows the error next to the form and keeps the input.
+//! selected by default), with a Create or Save button (no auto-save). After a create
+//! the page goes to `/?view=event:<id>`; after an edit it stays where it is and
+//! fetches again. On failure the dialog shows the error next to the form and keeps the input.
 //!
-//! A **Template** select at the top (EV002, `design/templates.md`) lists the event
+//! When creating, a **Template** select at the top (EV002, `design/templates.md`) lists the event
 //! templates: choosing one fills the name, the tags and the paused tasks (only
 //! those still in the checklist) and shows the template's task lines read-only;
 //! picking a start date then sets the end date to start + length - 1. Every field
@@ -22,12 +22,13 @@ use leptos_router::hooks::use_navigate;
 use super::{
     date_picker::DateField,
     dialog::Modal,
+    pause_list::PauseList,
     tag_chips::TagChips,
     tag_suggest::{CreateEntry, Suggestion, TagPicker},
 };
 use crate::tasks::{
     api::{TagView, error_code},
-    event_api::{create_event, list_recurring_tasks},
+    event_api::{create_event, get_event, list_recurring_tasks, update_event},
     messages::task_error_message,
     phases::Phase,
     recurrence::add_days,
@@ -60,17 +61,63 @@ fn days_text(phase: &str, days: Option<i32>) -> String {
     }
 }
 
-/// The create-event dialog. `open` is set by the pane's button. `today` is today's
-/// date for the calendars. `template` is the chosen event template's handle (empty:
-/// none); the Templates page's Use button sets it before opening the dialog.
-#[component]
-pub fn EventDialog(
+/// The state of a page's event dialog. `Copy`, like the other page state.
+#[derive(Clone, Copy)]
+pub struct EventDialogState {
+    /// Whether the dialog is open.
     open: RwSignal<bool>,
-    #[prop(into)] today: Signal<String>,
-    #[prop(optional)] template: Option<RwSignal<String>>,
-) -> impl IntoView {
+    /// The handle of the event being edited; `None` while creating.
+    editing: RwSignal<Option<String>>,
+    /// The chosen event template's handle (empty: none).
+    template: RwSignal<String>,
+    /// The page's counter that makes its list (or pane) fetch again.
+    refresh: RwSignal<u32>,
+}
+
+impl EventDialogState {
+    /// A closed dialog. `refresh` is the page's refetch counter.
+    pub fn new(refresh: RwSignal<u32>) -> Self {
+        Self {
+            open: RwSignal::new(false),
+            editing: RwSignal::new(None),
+            template: RwSignal::new(String::new()),
+            refresh,
+        }
+    }
+
+    /// Opens it for a new event, with the template chosen last (if any).
+    pub fn create(self) {
+        self.editing.set(None);
+        self.open.set(true);
+    }
+
+    /// Opens it for a new event from the event template `handle` (empty: none).
+    pub fn create_from(self, handle: String) {
+        self.template.set(handle);
+        self.create();
+    }
+
+    /// Opens it for the event `handle`.
+    pub fn edit(self, handle: String) {
+        self.template.set(String::new());
+        self.editing.set(Some(handle));
+        self.open.set(true);
+    }
+}
+
+/// The event dialog. `state` is opened by the pane's button, the Templates page's Use
+/// button and the context menu's "Edit". `today` is today's date for the calendars.
+/// Input for a new event is kept when the dialog is closed; an edit always starts from
+/// the stored event.
+#[component]
+pub fn EventDialog(state: EventDialogState, #[prop(into)] today: Signal<String>) -> impl IntoView {
+    let EventDialogState {
+        open,
+        editing,
+        template,
+        refresh,
+    } = state;
     let navigate = use_navigate();
-    let template = template.unwrap_or_else(|| RwSignal::new(String::new()));
     let name = RwSignal::new(String::new());
     let start = RwSignal::new(String::new());
     let end = RwSignal::new(String::new());
@@ -79,6 +126,51 @@ pub fn EventDialog(
     let error = RwSignal::new(None::<String>);
     let pending = RwSignal::new(false);
     let picker_open = RwSignal::new(false);
+    // The fields hold an edited event, not input for a new one.
+    let filled = RwSignal::new(false);
+    let clear = move || {
+        for field in [name, start, end] {
+            field.set(String::new());
+        }
+        tags.set(Vec::new());
+        paused.set(Vec::new());
+        filled.set(false);
+    };
+    Effect::new(move |_| {
+        if !open.get() {
+            return;
+        }
+        error.set(None);
+        let Some(handle) = editing.get_untracked() else {
+            pending.set(false);
+            if filled.get_untracked() {
+                clear();
+            }
+            return;
+        };
+        clear();
+        filled.set(true);
+        pending.set(true);
+        spawn_local(async move {
+            let result = get_event(handle.clone()).await;
+            // Closed, or opened for something else, while it loaded.
+            if !open.get_untracked() || editing.get_untracked().as_ref() != Some(&handle) {
+                return;
+            }
+            match result {
+                Ok(event) => {
+                    name.set(event.name);
+                    start.set(event.start_date);
+                    end.set(event.end_date);
+                    tags.set(event.tags);
+                    paused.set(event.pauses);
+                    pending.set(false);
+                }
+                // Save stays disabled: there is nothing to save.
+                Err(e) => error.set(Some(error_code(&e))),
+            }
+        });
+    });
     // The checklist is read when the dialog opens (nothing while it is closed).
     let recurring = Resource::new(
         move || open.get(),
@@ -118,6 +210,10 @@ pub fn EventDialog(
     // chosen again. The effect's value is the template that was filled last.
     Effect::new(move |previous: Option<Option<EventTemplate>>| {
         let now = chosen.get();
+        // An edited event has no template, and must not be cleared as if one was unchosen.
+        if editing.get().is_some() {
+            return None;
+        }
         // Only while open and once both lists are there; until then nothing counts
         // as filled.
         let (Some(checklist), Some(_), true) = (recurring.get(), templates.get(), open.get())
@@ -182,67 +278,46 @@ pub fn EventDialog(
         let template_handle = chosen.get_untracked().map(|t| t.id);
         let navigate = navigate.clone();
         spawn_local(async move {
-            let result = create_event(
+            let edited = editing.get_untracked();
+            let (n, s, e) = (
                 name.get_untracked(),
                 start.get_untracked(),
                 end.get_untracked(),
-                tag_handles,
-                pause_handles,
-                template_handle,
-            )
-            .await;
-            pending.set(false);
+            );
+            let result = match edited.clone() {
+                Some(id) => update_event(id, n, s, e, tag_handles, pause_handles).await,
+                None => create_event(n, s, e, tag_handles, pause_handles, template_handle).await,
+            };
+            // Closed and opened for something else meanwhile: leave that alone.
+            let same = editing.get_untracked() == edited;
+            if same {
+                pending.set(false);
+            }
             match result {
-                Ok(event) => {
-                    for field in [name, start, end] {
-                        field.set(String::new());
+                Ok(_) if edited.is_some() => {
+                    if same {
+                        open.set(false);
                     }
-                    tags.set(Vec::new());
-                    paused.set(Vec::new());
-                    template.set(String::new());
-                    open.set(false);
+                    refresh.update(|n| *n += 1);
+                }
+                Ok(event) => {
+                    if same {
+                        clear();
+                        template.set(String::new());
+                        open.set(false);
+                    }
                     navigate(&format!("/?view=event:{}", event.id), Default::default());
                 }
-                Err(e) => error.set(Some(error_code(&e))),
+                Err(e) if same => error.set(Some(error_code(&e))),
+                Err(_) => {}
             }
         });
     };
-    let checklist = move || {
-        recurring.get().map(|tasks| {
-            if tasks.is_empty() {
-                return view! { <p class="muted">"No recurring tasks."</p> }.into_any();
-            }
-            tasks
-                .into_iter()
-                .map(|task| {
-                    let id = task.id.clone();
-                    let toggled = task.id.clone();
-                    view! {
-                        <label>
-                            <input type="checkbox"
-                                prop:checked=move || paused.get().contains(&id)
-                                on:change=move |ev| {
-                                    let on = event_target_checked(&ev);
-                                    paused.update(|list| {
-                                        list.retain(|h| *h != toggled);
-                                        if on {
-                                            list.push(toggled.clone());
-                                        }
-                                    });
-                                }/>
-                            <span>{task.title}</span>
-                            <span class="muted">{task.rule}</span>
-                        </label>
-                    }
-                })
-                .collect_view()
-                .into_any()
-        })
-    };
     view! {
-        <Modal open=open label="Create new Event" inner_open=picker_open>
+        <Modal open=open label="Event" inner_open=picker_open>
             <form class="view-form" on:submit=submit>
-                <h2>"Create new Event"</h2>
+                <h2>{move || if editing.get().is_some() { "Edit Event" } else { "Create new Event" }}</h2>
+                <div class="event-template-field" hidden=move || editing.get().is_some()>
                 <label for="event-template">"Template"</label>
                 <select id="event-template" name="event_template" autocomplete="off"
                     on:change=move |ev| template.set(event_target_value(&ev))>
@@ -254,6 +329,7 @@ pub fn EventDialog(
                         }
                     }).collect_view()}
                 </select>
+                </div>
                 {move || chosen.get().filter(|t| !t.tasks.is_empty()).map(|t| view! {
                     <div class="template-lines">
                         <p class="muted">"These tasks will be created:"</p>
@@ -281,16 +357,13 @@ pub fn EventDialog(
                     <TagPicker list_id="event-tag-list" input_id="event-tag-input"
                         create=CreateEntry::Never on_pick=pick_tag open=picker_open/>
                 </div>
-                <fieldset class="event-pauses">
-                    <legend>"Pause recurring tasks during the event"</legend>
-                    <Suspense fallback=|| view! { <p class="muted">"Loading…"</p> }>
-                        {checklist}
-                    </Suspense>
-                </fieldset>
+                <PauseList tasks=recurring paused=paused/>
                 <p class="error-banner" role="alert" hidden=move || error.get().is_none()>
                     {move || error.get().map(|code| task_error_message(&code))}
                 </p>
-                <button type="submit" disabled=move || pending.get()>"Create"</button>
+                <button type="submit" disabled=move || pending.get()>
+                    {move || if editing.get().is_some() { "Save" } else { "Create" }}
+                </button>
             </form>
         </Modal>
     }

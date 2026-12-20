@@ -31,7 +31,7 @@ Shared rules are in [task-model.md](../design/task-model.md) (title, dates, limi
 - **Atomicity:** total-limit check, active-limit check, rate check and insert run in one transaction that first takes `SELECT 1 FROM instance WHERE id = 1 FOR UPDATE`, so concurrent requests cannot exceed either limit.
 - **Result:** success redirects to `/?view=<view>`; failure redirects to `/?view=<view>&error=<code>` (codes: `title_empty`, `title_long`, `title_chars`, `date_invalid`, `date_range`, `date_order`, `task_limit`, `task_total`, `task_rate`, `origin`, `server`). The row is inserted with `completed_at` null.
 
-- **Recurrence** (rules, next-date arithmetic, check behaviour, storage, display): [recurrence.md](../design/recurrence.md). Owner decisions: a checked recurring task moves on to its next due date (no new task); missed occurrences are skipped (the next due date is in the future).
+- **Recurrence** (rules, next-date arithmetic, check behaviour, storage, display): [recurrence.md](../design/recurrence.md). Owner decisions: a checked recurring task moves on to its next due date (no new task); missed occurrences are skipped (the next due date is in the future). A rule repeats "Forever" or "Until" a last day (owner decision).
 
 ## Abuse Cases
 
@@ -62,7 +62,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Malicious website.
 - **Target asset:** The owner's list and cap.
 - **Goal:** Add attacker-chosen tasks (or fill the cap) in the owner's list.
-- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site form POST to `create_task`. 3) The browser attaches the session cookie (SameSite=Lax blocks most cross-site POSTs, but not same-site attackers, AS-3).
+- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site form POST to `create_task`. 3) The browser attaches the session cookie (SameSite=Lax blocks most cross-site POSTs, but not same-site attackers).
 - **Impact:** M. **Likelihood:** M.
 
 ### TK001-A5 SQL injection through the title
@@ -128,11 +128,11 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A1 | Leptos text-node escaping is the only output path for titles: never `inner_html`, never in an attribute, URL or `href`, never in a script or style. Control and format characters are rejected on input (defence in depth). Restrictive Content-Security-Policy (`design/conventions.md`, "Security headers"). | Test that a hostile title renders as escaped text; log rejected titles by length only. |
 | A2 | `create_task` has only the parameters listed above; every other column (`completed_at`, `public_id`, `id`, `created_at`) is set by the server or the database default; extra fields are ignored by the framework. | Test that extra form fields are ignored and the row has `completed_at` null and a generated `public_id`. |
 | A3 | Resolve the session in the function itself (not only in page middleware); no valid session means redirect to `/login` and no write. Any DB or lookup error is treated as logged out. | Log the count of rejected unauthenticated calls per IP; no 500 for malformed cookies. |
-| A4 | `guard()` runs first (`check_origin`, GAP-17); POST only; SameSite=Lax cookie. | Origin rejections already logged with the received Origin; alert on spikes. |
+| A4 | `guard()` runs first (`check_origin`); POST only; SameSite=Lax cookie. | Origin rejections already logged with the received Origin; alert on spikes. |
 | A5 | Bound parameters only (`sqlx::query(..).bind(..)`), no string-built SQL; DB role without DDL rights in production. | Review check: no `format!` in task SQL; DB error logs. |
-| A6 | Validation rules above (trim, non-empty, at most 200 characters, no Cc/Cf characters); the DB `CHECK (char_length(title) between 1 and 200)` as second layer; the axum body limit (`main.rs`) rejects huge bodies before parsing. | Log the validation error code; metric on `title_*` errors. |
+| A6 | Validation rules above (trim, non-empty, at most 200 characters, no Cc/Cf characters; joining characters only between two visible characters outside ASCII, [task-model.md](../design/task-model.md)); the DB `CHECK (char_length(title) between 1 and 200)` as second layer; the axum body limit (`main.rs`) rejects huge bodies before parsing. | Log the validation error code; metric on `title_*` errors. |
 | A7 | Cap of 500 active and 2000 total tasks per instance, enforced inside the locked transaction; at a cap the request fails with `task_limit` or `task_total` and nothing is changed. | Metric on task count and `tasks` table size; alert on thresholds and on `task_limit` events. |
-| A8 | At most 20 creations per rolling 60 s (`task_rate`); the `FOR UPDATE` lock on the `instance` row serialises the requests, so the limits are exact (unlike GAP-18). Submit button is not made unique: a double click creates two tasks (GAP-37). | Log `task_rate` rejections; alert when it is hit repeatedly. |
+| A8 | At most 20 creations per rolling 60 s (`task_rate`); the `FOR UPDATE` lock on the `instance` row serialises the requests, so the limits are exact (unlike the login throttle). Submit button is not made unique: a double click creates two tasks. | Log `task_rate` rejections; alert when it is hit repeatedly. |
 | A9 | Strict parser: trimmed ASCII text matching `YYYY-MM-DD` with ASCII digits, then a real-date check, then the range check; the dates are bound as parameters (`$n::date` from an already parsed value, never from text); the typed text is never stored, echoed or logged (the page shows the stored date re-formatted); only the first value of a repeated field is used by the framework, and an extra or missing field gives no write or a normal error code; the axum body limit bounds the size. DB `CHECK`s repeat the range. | Log the error code (`date_*`) and length only; metric on `date_*` errors. |
 | A10 | Range 2000-01-01 to 2100-12-31 (far from the Postgres `date` limits, so `+ 1 day` and comparisons cannot overflow), start not after due (`date_order`), DB `CHECK`s as second layer. A start date with no due date is valid and shown in All only (views.md). | Same as A9; a test that the list query succeeds for tasks at both range ends. |
 | A11 | Strict parser per [recurrence.md](../design/recurrence.md): fixed kind names, ASCII-digit numbers in range, unused parameters must be empty, `recur_needs_due` without a due date; error `recur_invalid` writes nothing; DB `CHECK`s per kind as second layer; the next-date function is total (never panics) and is unit-tested at all boundaries. | Log `recur_*` error codes only; property-style unit tests over many rules and dates. |
@@ -168,13 +168,12 @@ Database tests (like `src/auth/tests.rs`, in `src/tasks/tests.rs`):
 
 - Recurrence: every kind is stored with a valid due date and anchor; the hostile values of A11 each give `recur_invalid` or `recur_needs_due` and write nothing; a rule with parameters of another kind is refused; a daily rule anchored in 2000 checked with "today" in 2100 returns quickly and ends the rule instead of a date after 2100-12-31.
 - Weekdays: `135` is stored and moves to the nearest of its days; `1234567` is every day and `12345` skips the weekend; `0`, `8`, `31`, `11`, `1,3`, `1 3`, non-ASCII digits and a 1 MB string give `recur_invalid` and write nothing; a rule on several weekdays survives backup and restore, and delete and undo; a backup with a bad `weekdays` list is refused.
+- Last day (`recur_until`, [recurrence.md](../design/recurrence.md) "Forever or until"; A11, A12): stored, shown in the detail view and the row text, changed and removed; changing only it keeps the anchor, the undo dates and the completed-today state; a malformed or out-of-range date, or one without a kind, is `recur_invalid` and writes nothing; a check whose next date is the last day moves on, one day later completes the task; every kind; with a pause, a delay, the undo of a deleted task, templates (none) and backup and restore.
 - The Repeat and Remind me lists are not restored by the browser (`autocomplete="off"`).
 - Unit tests of the next-date function: weekly, monthly day 31 in February/April, first/last of month, yearly 29 February in non-leap years, interval months from 31 January (no drift), after completion, skipping missed occurrences, completing early (before the due date).
 
 Browser behaviour (rendering tests where the server HTML decides it; otherwise a review check):
+- Escape closes an open month calendar only, in the create form and in a dialog, whose input stays; the next Escape closes what is around it. A click on the label of a date field opens its calendar, the next one closes it (browser test).
+- When the list is loaded again, the open date popover and month calendar stay open; they are closed after a create and in another view (browser test).
 - The date popover is closed by a press outside it and by Escape, keeps the chosen dates, repeat and reminder, and submits nothing; a press inside an open month calendar does not close it (TK001-create-task.md).
 - Mobile (at most 700px): the page has the "+" button (`aria-label="Create new task"`, `aria-expanded="false"`) and the stylesheet hides the create form at that width until it is opened; above 700px the form is shown and the button hidden; without JavaScript the form is shown.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

@@ -148,7 +148,7 @@ pub fn done(view: &View) {
 
 /// Redirects to `/?view=<canonical>&error=<code>`; internal details are logged
 /// only. Request values (title, dates, handle, the raw view) are never part of
-/// the URL (GAP-22).
+/// the URL.
 pub fn fail(err: &TaskError, view: &View) {
     if let TaskError::Internal(detail) = err {
         warn!("task internal error: {detail}");

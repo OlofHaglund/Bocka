@@ -2,7 +2,6 @@
 
 How a task repeats (TK001). Applies to creating (TK001), editing (TK004),
 checking (TK003), listing (TK002, VL001) and pausing by events (EV001).
-Assumptions and gaps: AS-48, AS-50, AS-63, GAP-69 in [known-gaps.md](../known-gaps.md).
 
 ## Rules
 
@@ -24,6 +23,16 @@ The **anchor** is the due date when the rule was set (stored with the rule, so
 date the owner enters does not have to be an occurrence; the next due date
 after a check is always an occurrence.
 
+## Forever or until
+
+Owner decision: a rule repeats **forever** (default) or **until** a date. The date (`until`) is the last day the task may be due, included. When the next date of a check is later than `until`, the task is completed for good, like at the end of the calendar (step 5 below).
+
+- Only a check ends the rule; a date that passes does nothing by itself. Delaying the task (TK011) or an event that moves it can put the current occurrence after `until`: it stays, and the next check completes it.
+- `until` may be before the due date; the section then says "Checking it will complete the task."
+- Changing only `until` keeps the anchor and the undo dates.
+- Templates have no `until`: their dates are relative. "Save as template" leaves it out.
+- There is no "N times" and no list of earlier completions (owner decision: the choice is Forever or Until): only the latest completion is stored and can be undone.
+
 ## Checking a recurring task
 
 The same task moves on (owner decision); no row is added.
@@ -39,7 +48,7 @@ The same task moves on (owner decision); no row is added.
 4. Store the previous due and start dates and the completion time
    (`last_completed_at`), and set the new dates, in one statement inside the
    instance lock. `completed_at` stays null: the task stays active.
-5. If `next` is after 2100-12-31, the rule ends: the task is completed like a
+5. If `next` is after `until` or after 2100-12-31, the rule ends: the task is completed like a
    normal task (`completed_at` set) and the rule is kept but inactive.
 
 **Replays and double clicks:** the check request carries the due date that the
@@ -72,10 +81,12 @@ that completed row restores the previous due and start dates and clears
 - After a task is created the Repeat and Remind me lists go back to "Does not
   repeat" and "No reminder", also after a reload: what they show is always what
   is sent.
+- With a kind chosen, a second list has "Forever" (default) and "Until". "Until"
+  starts with the due date and opens a calendar for the last day.
 - The rule is sent with the dates: `create_task` and `update_task_dates` take
   the fields `recur` (kind or empty), `recur_n`, `recur_unit`, `recur_weekday`,
-  `recur_month`, `recur_day`. Empty `recur` removes the rule. Changing the
-  rule or the due date resets the anchor to the due date.
+  `recur_month`, `recur_day`, `recur_until` (empty: forever). Empty `recur` removes the rule. Changing the
+  rule (other than its last day) or the due date resets the anchor to the due date.
 - Clearing the due date of a task with a rule is `recur_needs_due` (the owner
   removes the rule first).
 
@@ -86,14 +97,14 @@ numbers are ASCII digits only, in their ranges; `recur_unit` is `day`, `week`
 or `month`; `recur_weekday` is the digits of the weekdays in ascending order
 without separators (1 Monday to 7 Sunday: `135` is Monday, Wednesday and Friday),
 at least one and none twice; parameters that the kind doesn't use must be empty; anything else
-is `recur_invalid`. Nothing is written on an error. Database `CHECK`s repeat
+is `recur_invalid`, and so is a `recur_until` that is not a date of the date rules or comes without a kind. Nothing is written on an error. Database `CHECK`s repeat
 the ranges and the per-kind parameter rules.
 
 ## Storage
 
 `task_recurrence(task_id bigint primary key references tasks(id) on delete
 cascade, kind text not null, n int, unit text, weekday text, month int, day
-int, anchor date not null, prev_due_date date, prev_start_date date)` with
+int, anchor date not null, prev_due_date date, prev_start_date date, until date, unpaused_due_date date, moved_due_date date)` with
 `CHECK`s per kind, and `tasks.last_completed_at timestamptz` (null for
 non-recurring tasks). Occurrence arithmetic is pure Rust (`chrono`) in a
 module shared with the browser (`tasks/recurrence.rs`), so the dialog can
@@ -103,5 +114,14 @@ show the next date; the server never trusts a date computed by the browser.
 
 A row of a recurring task shows a repeat icon next to its due date, inside an
 element whose text is a short description ("Every Monday and Friday", "Every
-workday", "Every day", "Monthly, last day", "3 days after completion"); the description is built from the stored
+workday", "Every day", "Monthly, last day", "3 days after completion"), with "until 2027-06-30" after it when the rule has a
+last day; the description is built from the stored
 rule (no user text).
+
+## Details
+
+- A rule whose next date is after 2100-12-31 has ended: it is kept with `active = false` and becomes active again when the task is unchecked.
+- Changing the rule or a date starts the rule afresh from the new due date (the anchor) and forgets the undo of the last check. Undo works only on the day of the check.
+- A check with a missing or different shown due date changes nothing and reports success, so a replay moves a task once.
+- Delaying a task after a check and then undoing that check gives back the dates from before the check, so the delay is lost.
+- The last chosen weekday can't be turned off. Every weekday is described as "Every day", Monday to Friday as "Every workday". "Next after checking: …" is computed in the browser, for display only.

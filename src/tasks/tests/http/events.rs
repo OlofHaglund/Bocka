@@ -15,9 +15,13 @@ use super::{
 use crate::tasks::{
     api::ListTasks,
     event_api::{CreateEvent, ListRecurringTasks},
+    messages::task_error_message,
     recurrence::RecurFields,
     service::{NewTask, create},
-    tests::{NOW, UNKNOWN, add, insert_tag, link},
+    tests::{
+        NOW, UNKNOWN, add, insert_tag, link,
+        views::{seed_events, seed_views},
+    },
 };
 
 const WEEKLY: RecurFields<'static> = RecurFields {
@@ -27,6 +31,7 @@ const WEEKLY: RecurFields<'static> = RecurFields {
     weekday: "1",
     month: "",
     day: "",
+    until: "",
 };
 
 /// The body of a `create_event` call.
@@ -163,10 +168,6 @@ async fn invalid_events_are_rejected_with_codes_and_write_nothing(pool: PgPool) 
         .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let fifty_one: String = (1..=51)
-        .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
-        .collect::<Vec<_>>()
-        .join(" ");
     let (s, e) = ("2026-12-01", "2026-12-05");
     let bad = StatusCode::BAD_REQUEST;
     let gone = StatusCode::NOT_FOUND;
@@ -192,7 +193,6 @@ async fn invalid_events_are_rejected_with_codes_and_write_nothing(pool: PgPool) 
         (body("v", "", e, &tag, ""), bad, "date_invalid"),
         (body("v", s, e, "", ""), bad, "event_tags"),
         (body("v", s, e, &eleven, ""), bad, "view_tags"),
-        (body("v", s, e, &tag, &fifty_one), bad, "event_pauses"),
         (body("v", s, e, UNKNOWN, ""), gone, "tag_gone"),
         (body("v", s, e, "1", ""), gone, "tag_gone"),
         (body("v", s, e, "zzz", ""), gone, "tag_gone"),
@@ -361,8 +361,8 @@ async fn list_recurring_tasks_returns_the_checklist(pool: PgPool) {
     assert!(!r.body.contains("user_id"));
 }
 
-/// EV001-A5: the 6th view-or-event within a minute is 400 `view_rate`; the 21st is
-/// 400 `view_limit`.
+/// EV001-A5: the 6th view-or-event within a minute is 400 `view_rate`; the 101st event
+/// is 400 `event_limit`, and its message names the number.
 #[sqlx::test]
 async fn limits_over_http(pool: PgPool) {
     let token = login(&pool).await;
@@ -393,27 +393,51 @@ async fn limits_over_http(pool: PgPool) {
         (r.status, r.body.as_str()),
         (StatusCode::BAD_REQUEST, "ServerError|view_rate")
     );
-    sqlx::query(
-        "INSERT INTO views (name, name_key, match_mode, due_from, created_at)
-         SELECT 'old' || g, 'old' || g, 'all', DATE '2026-01-01', now() - interval '1 hour'
-           FROM generate_series(1, 15) g",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    seed_events(&pool, 95).await;
+    let before = ev_world(&pool).await;
     let r = send(
         &router,
         api(
             CreateEvent::PATH,
-            body("21st", "2026-12-01", "2026-12-02", &tag, ""),
+            body("101st", "2026-12-01", "2026-12-02", &tag, ""),
             &token,
         ),
     )
     .await;
     assert_eq!(
         (r.status, r.body.as_str()),
-        (StatusCode::BAD_REQUEST, "ServerError|view_limit")
+        (StatusCode::BAD_REQUEST, "ServerError|event_limit")
     );
+    assert_eq!(ev_world(&pool).await, before);
+    let text = task_error_message("event_limit");
+    assert!(text.contains("100 events"), "{text}");
+    let page = send(&router, Call::get("/?error=event_limit").session(&token)).await;
+    assert!(page.body.contains(text), "message shown");
+}
+
+/// EV001-A5: the home page and an event page open with 100 events and 20 views, all of
+/// them in the pane.
+#[sqlx::test]
+async fn pages_render_with_100_events(pool: PgPool) {
+    let token = login(&pool).await;
+    seed_events(&pool, 100).await;
+    seed_views(&pool, 20).await;
+    let router = super::app(&pool);
+    let one: String = sqlx::query_scalar("SELECT public_id::text FROM events LIMIT 1")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    for path in ["/".to_owned(), format!("/?view=event:{one}")] {
+        let page = send(&router, Call::get(&path).session(&token)).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}");
+        let html = markup(&page.body);
+        let nav = html.split("<nav").nth(1).unwrap();
+        let nav = nav.split("</nav>").next().unwrap();
+        assert_eq!(nav.matches("href=\"/?view=event:").count(), 100, "{path}");
+        for name in ["event1<", "event100<", "old1<", "old20<"] {
+            assert!(nav.contains(name), "{path}: {name}");
+        }
+    }
 }
 
 /// EV001 (rendering): the pane lists custom views, then events (creation order) in
@@ -462,7 +486,7 @@ async fn pane_lists_events_after_custom_views(pool: PgPool) {
             .split_once("<h2>Tags</h2>")
             .unwrap()
             .0;
-        let order: Vec<usize> = ["All</a>", ">Custom one</a>", "First event", "Second event"]
+        let order: Vec<usize> = ["All</a>", ">Custom one<", "First event", "Second event"]
             .iter()
             .map(|s| views.find(s).unwrap_or_else(|| panic!("{path}: {s}")))
             .collect();
@@ -657,11 +681,10 @@ async fn create_event_dialog_has_its_controls(pool: PgPool) {
     let token = login(&pool).await;
     let page = send(&super::app(&pool), Call::get("/").session(&token)).await;
     let html = markup(&page.body);
-    let start = html
-        .find("<dialog aria-label=\"Create new Event\"")
-        .expect("dialog");
+    let start = html.find("<dialog aria-label=\"Event\"").expect("dialog");
     let dialog = html[start..].split("</dialog>").next().unwrap();
     for needle in [
+        "Create new Event",
         "name=\"event_name\"",
         "name=\"event_start\"",
         "name=\"event_end\"",

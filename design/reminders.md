@@ -1,8 +1,7 @@
 # Reminders
 
 Reminders for due tasks (TK006): a browser push notification and an in-app
-popup. Assumptions and gaps: AS-52, AS-53, GAP-74 to GAP-77 in
-[known-gaps.md](../known-gaps.md).
+popup.
 
 Owner decisions: real Web Push (arrives with no tab open); the time is set per
 task and fires on the task's due date; the notification shows the task title.
@@ -36,10 +35,14 @@ different valid value. The cookie rules are unchanged.
   `FOR UPDATE SKIP LOCKED`, at most 50 per run.
 - A fire time more than 24 hours old is only marked (`reminded_for = due_date`),
   not sent (server was down; no burst of stale notifications).
-- For each task: send one push to every subscription, then set
-  `reminded_for = due_date` in the same transaction as the selection, so a
-  reminder is sent at most once per due date (a crash between send and commit
-  may send it twice; accepted, GAP-76).
+- **Mark first, then send.** The selected tasks get `reminded_for = due_date` in
+  the same short transaction. Sending happens after it, without any lock, so
+  editing or checking a task never waits for a push service.
+- Right before a reminder is sent, the task is read again. Completed, deleted or
+  given another date or time meanwhile: nothing is sent. Otherwise one push goes
+  to every subscription that exists at that moment.
+- So a reminder is sent at most once per due date. If the server stops between
+  marking and sending, the push is lost; the in-app popup still shows it.
 - Changing the due date, the reminder time, or a recurring task moving on,
   makes it due again (because `reminded_for` no longer equals the due date).
 
@@ -97,3 +100,9 @@ different valid value. The cookie rules are unchanged.
   code), Origin guard, session.
 - `push_public_key()`: read only, session.
 - `due_reminders()`: read only, session.
+
+## Details
+
+- The VAPID token and the push live 23 hours, because push services refuse tokens of 24 hours or more. The endpoint is checked again before every send.
+- With no subscribed device a reminder is still marked as sent. The popup lists reminders by their fire time, whether or not the scheduler has sent them.
+- The owner's zone is stored only from `list_tasks` with a valid `tz` cookie.

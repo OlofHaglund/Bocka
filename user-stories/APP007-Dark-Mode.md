@@ -10,7 +10,7 @@ Design in [settings.md](../design/settings.md) "Theme". Owner decisions: light a
 ## Abuse Cases
 
 ### APP007-A1 Hostile theme cookie
-- **Actor:** Script on a sibling subdomain (AS-3), or the owner editing cookies.
+- **Actor:** Script on a sibling subdomain, or the owner editing cookies.
 - **Target asset:** The page markup.
 - **Goal:** Inject markup or CSS through the `theme` cookie that the server renders into `<html>`.
 - **Abuse path:** 1) Set `theme="><script>…` or a 1 MB value. 2) The server copies it into an attribute.
@@ -34,7 +34,3 @@ Design in [settings.md](../design/settings.md) "Theme". Owner decisions: light a
 - No cookie, `system`, `light`, `dark` render `data-theme` accordingly on `/`, `/settings`, `/login` and `/setup`; any other value (hostile, long, empty) renders `system`.
 - The settings page has the three theme choices with the current one selected.
 - The stylesheet defines the colour tokens for both themes.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

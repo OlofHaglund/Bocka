@@ -19,7 +19,7 @@ Nearly everything is shared and lives in [tags.md](../design/tags.md): the tag s
   - The three writing functions return the task's tags (as `TagView`s) or an error code and do not redirect.
 - **Order inside the writing functions:** `guard()`, session, validation, then the `instance`-locked transaction.
 - **Where autocomplete appears:** the create field and the title field of the detail view, while a tag-token prefix is under the caret; and the select list opened by "+" in the detail view. Entries are text nodes.
-- **`#` is typed but not yet converted:** nothing is written until the task is created or the title is saved; autocomplete only completes text. Conversion happens on the server, in one transaction with the task write (AS-26 to AS-30).
+- **`#` is typed but not yet converted:** nothing is written until the task is created or the title is saved; autocomplete only completes text. Conversion happens on the server, in one transaction with the task write.
 
 ## Abuse Cases
 
@@ -71,7 +71,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - **Actor:** Malicious website.
 - **Target asset:** The owner's tags and task labels.
 - **Goal:** Create tags, attach them, or detach them as the owner.
-- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site POST to `create_task` (with `#tags`), `add_task_tag` or `remove_task_tag`. 3) The cookie is attached unless SameSite=Lax blocks it (same-site attackers, AS-3). A valid handle is needed for the last two.
+- **Abuse path:** 1) The owner, logged in, visits an attacker page. 2) The page auto-submits a cross-site POST to `create_task` (with `#tags`), `add_task_tag` or `remove_task_tag`. 3) The cookie is attached unless SameSite=Lax blocks it (same-site attackers). A valid handle is needed for the last two.
 - **Impact:** M. **Likelihood:** L.
 
 ### TA001-A8 Calling without a valid session, and `search_tags` as a data source
@@ -112,10 +112,10 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A4 | The task is looked up by `public_id = $1` inside the locked transaction before any link is written; `task_gone` for malformed and unknown; the foreign key `task_tags(task_id) -> tasks(id)` is the second layer. | Tests below; warning on `task_gone`. |
 | A5 | `UNIQUE (name_key)`; `INSERT ... ON CONFLICT DO NOTHING` then select; all under the `instance` lock; the length check is on the name (30), not the lowercased key. | Concurrency test (below); no 500. |
 | A6 | 10 tags per task, 100 per instance, 20 new tags per minute, all checked in the locked transaction; title at most 200 characters and an error (not a partial result) when a title has more than 10 distinct tags; a removed tag with no task or view is deleted, so churn does not accumulate; cap on `search_tags` results (8). | Log `tag_limit`/`tag_rate`/`tag_count`; metric on tag count. |
-| A7 | `guard()` first in `create_task`, `add_task_tag`, `remove_task_tag` (GAP-17); POST only; SameSite=Lax; the last two need a valid handle. | Origin rejections logged. |
+| A7 | `guard()` first in `create_task`, `add_task_tag`, `remove_task_tag`; POST only; SameSite=Lax; the last two need a valid handle. | Origin rejections logged. |
 | A8 | `search_tags` checks `Option<Authenticated>` (none: 401, no query); writes use `session::authenticate` (none: nothing written); `private, no-store`; no identity argument. | Log unauthenticated calls per IP. |
-| A9 | One pure parser (`tasks::tags`) with a strict token grammar (tags.md); control and format characters are rejected on the raw title before parsing; a token that is not exactly `#` + 1 to 30 allowed characters + whitespace/end stays text or is `tag_long`; lowercase computed by `str::to_lowercase`, column checks 30/90; no 500 path for any input (unit tested). Look-alikes are not prevented (GAP-57). | Unit tests of every case (below); fuzz test of arbitrary strings for no panic. |
-| A10 | `starts_with`/`left` comparison, never `LIKE`; the prefix is bound and checked (at most 30 allowed characters); session checked; at most 8 rows and at most 100 tags; the browser debounces (150 ms) and ignores stale answers; ingress rate limit (GAP-6). | Slow-query log over 200 ms; test that `%` and `_` match nothing special. |
+| A9 | One pure parser (`tasks::tags`) with a strict token grammar (tags.md); control and format characters are rejected on the raw title before parsing; a token that is not exactly `#` + 1 to 30 allowed characters + whitespace/end stays text or is `tag_long`; lowercase computed by `str::to_lowercase`, column checks 30/90; no 500 path for any input (unit tested). Look-alikes are not prevented. | Unit tests of every case (below); fuzz test of arbitrary strings for no panic. |
+| A10 | `starts_with`/`left` comparison, never `LIKE`; the prefix is bound and checked (at most 30 allowed characters); session checked; at most 8 rows and at most 100 tags; the browser debounces (150 ms) and ignores stale answers; ingress rate limit (optional, [deployment.md](../design/deployment.md)). | Slow-query log over 200 ms; test that `%` and `_` match nothing special. |
 | A11 | Parse and validate title, tags, dates and dates order first, then one transaction (lock, limits, rate, resolve tags, insert task, links); any error rolls back. | Test that a failed create leaves no tag (below). |
 
 ### Validation checks (tests)
@@ -142,8 +142,4 @@ Database tests (in `src/tasks/tests/tags.rs`):
 Rendering tests:
 - Tag names and the `Create new tag <name>` line are escaped text; a hand-inserted hostile name (`<script>`, `" onmouseover=x x="`, inserted directly in the table for the test) appears in no attribute, `href`, `id` or `inner_html` in the pane, the row, the autocomplete list, the chips and the "+" list.
 - No tag name appears in any URL, redirect, or error text.
-- The autocomplete list shows `Create new tag <name>` only when no tag matches, has `role="listbox"`, and Escape closes it first and the dialog second (browser test, GAP-52).
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).
+- The autocomplete list shows `Create new tag <name>` only when no tag matches, has `role="listbox"`, and Escape closes it first and the dialog second (browser test, `scripts/browser-test.py`).

@@ -8,7 +8,7 @@ use leptos::server_fn::ServerFn;
 use sqlx::PgPool;
 
 use super::{
-    BAD_ORIGINS, Call, api, enc, invalid_cookies, login,
+    BAD_ORIGINS, BODY_LIMIT, Call, MALFORMED, api, enc, invalid_cookies, login,
     pages::{attr, markup, stable_markup, tags},
     send, world,
 };
@@ -25,7 +25,7 @@ fn task_body(handle: &str) -> String {
 }
 
 /// A view made directly; returns its handle.
-async fn direct_view(pool: &PgPool, name: &str, k: i64) -> String {
+pub(super) async fn direct_view(pool: &PgPool, name: &str, k: i64) -> String {
     let form = ViewForm {
         name,
         match_mode: "all",
@@ -44,7 +44,7 @@ async fn direct_view(pool: &PgPool, name: &str, k: i64) -> String {
 }
 
 /// An event made directly (with a fresh tag named after it); returns its handle.
-async fn direct_event(pool: &PgPool, name: &str, k: i64) -> String {
+pub(super) async fn direct_event(pool: &PgPool, name: &str, k: i64) -> String {
     let (_, tag) = insert_tag(pool, &format!("tag{k}")).await;
     let form = EventForm {
         name,
@@ -169,16 +169,15 @@ async fn malformed_handles_and_tokens_answer_404(pool: PgPool) {
     assert_eq!(full_world(&pool).await, before);
 }
 
-/// TK007-A5 (GAP-49): a missing field or a body over the 16 KB limit sent to the
-/// delete functions must not be a server error, and writes nothing.
+/// TK007-A5: a missing field or a body over the limit sent to the delete functions
+/// is a 400 with the fixed text, and writes nothing.
 #[sqlx::test]
-#[ignore = "BUG: GAP-49, framework errors (missing field, body over the limit) answer HTTP 500 before the function runs"]
 async fn malformed_bodies_are_not_a_server_error(pool: PgPool) {
     let token = login(&pool).await;
     add(&pool, "keep", None, None).await;
     let router = super::app(&pool);
     let before = full_world(&pool).await;
-    let big = "A".repeat(100_000);
+    let big = "A".repeat(BODY_LIMIT + 1);
     for body in [String::new(), "other=1".to_owned(), format!("x={big}")] {
         for path in [
             DeleteTask::PATH,
@@ -187,12 +186,8 @@ async fn malformed_bodies_are_not_a_server_error(pool: PgPool) {
             DeleteEvent::PATH,
         ] {
             let r = send(&router, api(path, body.clone(), &token)).await;
-            assert!(
-                !r.status.is_server_error(),
-                "{path} {:.10}: {}",
-                body,
-                r.status
-            );
+            assert_eq!(r.status, StatusCode::BAD_REQUEST, "{path} {body:.10}");
+            assert_eq!(r.body, MALFORMED, "{path} {body:.10}");
         }
     }
     assert_eq!(full_world(&pool).await, before);
@@ -388,11 +383,11 @@ fn menu_items(html: &str) -> usize {
         .count()
 }
 
-/// VL003, TK007: only custom views, events and task rows carry the context-menu hook
-/// (`data-menu`); the default views, tags and the buttons do not. Checked on `/`
+/// VL003, VL004, TK007: only custom views, events, tags and task rows carry the
+/// context-menu hook (`data-menu`); the default views and the buttons do not. Checked on `/`
 /// and `/settings`.
 #[sqlx::test]
-async fn only_views_events_and_task_rows_have_the_menu_hook(pool: PgPool) {
+async fn only_views_events_tags_and_task_rows_have_the_menu_hook(pool: PgPool) {
     let token = login(&pool).await;
     let router = super::app(&pool);
     let page = |path: &'static str| {
@@ -411,19 +406,22 @@ async fn only_views_events_and_task_rows_have_the_menu_hook(pool: PgPool) {
     direct_event(&pool, "Event one", 2).await;
     let html = page("/?view=all").await;
     let pane = nav(&html);
-    assert_eq!(menu_items(pane), 2, "{pane}");
+    // The view, the event and two tags (the event has its own).
+    assert_eq!(menu_items(pane), 4, "{pane}");
     let after_pane = html.split("</nav>").nth(1).unwrap();
     assert_eq!(menu_items(after_pane), 3, "one per task row");
-    // Each hooked pane item is a custom view or an event link, never a default or tag.
+    // Each hooked pane item is a custom view, event or tag link, never a default.
     for chunk in pane.split("<li").skip(1) {
         let hooked = chunk.starts_with(" data-menu");
         let href = attr(tags(chunk).first().copied().unwrap_or(""), "href").unwrap_or("");
-        let custom = href.starts_with("/?view=custom:") || href.starts_with("/?view=event:");
+        let custom = ["custom:", "event:", "tag:"]
+            .iter()
+            .any(|kind| href.starts_with(&format!("/?view={kind}")));
         assert_eq!(hooked, custom, "{href}");
     }
     let settings = page("/settings").await;
     // The settings pane streams in after the fallback `<nav>`, so count the page.
-    assert_eq!(menu_items(&settings), 2);
+    assert_eq!(menu_items(&settings), 4);
 }
 
 /// VL003-A3: a hostile view or event name is escaped in the pane markup, in the

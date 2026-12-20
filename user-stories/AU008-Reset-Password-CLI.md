@@ -48,7 +48,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 
 | Abuse case | Preventive | Detective |
 |---|---|---|
-| A1 | The command prints a warning that setup is open until the owner completes it, and tells the operator to open `/setup` now (or remove the public route first). Accepted gap GAP-61. | The reset and the next setup are logged with time (and IP for setup). |
+| A1 | The command prints a warning that setup is open until the owner completes it, and tells the operator to open `/setup` now (or remove the public route first). Accepted (SECURITY.md). | The reset and the next setup are logged with time (and IP for setup). |
 | A2 | The reset exists only as a CLI subcommand; no route or server function clears the password. | Code review. |
 | A3 | Clearing the hash and deleting all sessions run in one transaction. | The command prints the number of sessions ended. |
 | A4 | The command prints only counts and fixed texts; `Config` `Debug` redacts secrets; database errors are printed without the URL. | Code review. |
@@ -58,7 +58,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - An old session cookie is unauthenticated after the reset.
 - Running the reset on an instance that is not set up is harmless (no error, nothing to clear).
 - There is no HTTP route or server function that clears the password (code review; route list test).
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

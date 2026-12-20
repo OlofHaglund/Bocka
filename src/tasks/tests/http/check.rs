@@ -204,9 +204,8 @@ async fn bad_completed_values_change_nothing(pool: PgPool) {
     assert_eq!(completed_of(&pool, &active).await, None);
 }
 
-/// TK003-A6: `completed=maybe` gives no 500 (spec says the framework rejects it
-/// before the function runs: "no write"; GAP-49 records HTTP 500 for it, which
-/// the spec for TK001 forbids for malformed forms).
+/// TK003-A6: `completed=maybe` gives no 500 as a plain form post: the
+/// framework rejects it before the function runs.
 #[sqlx::test]
 async fn completed_maybe_does_not_give_a_server_error(pool: PgPool) {
     let token = login(&pool).await;

@@ -28,12 +28,8 @@ Design in [settings.md](../design/settings.md) "Notifications on this device". T
 | Abuse case | Preventive | Detective |
 |---|---|---|
 | A1 | As TK006-A1/A2/A7: Origin guard, session, endpoint allow-list and key checks, at most 10 subscriptions; a password change deletes all. | As TK006. |
-| A2 | Only the switch re-subscribes a device that was switched off (browser flag). | Browser-side; covered by GAP-52 (no browser tests). |
+| A2 | Only the switch re-subscribes a device that was switched off (browser flag). | Browser-side; not tested automatically. |
 
 ### Validation checks (tests)
 - After Off and On, the device has exactly one subscription row; TK006 endpoint rules still apply to `save_push_subscription`.
 - The settings page shows the notifications section with the switch (server-rendered markup).
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

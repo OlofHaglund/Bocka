@@ -4,7 +4,7 @@
 //! password in change password, a refused setup) is one `login_failure` row.
 //! An attempt is refused when the client IP has [`IP_LIMIT`] failures within
 //! [`IP_WINDOW_MINUTES`], or all clients together have [`TOTAL_LIMIT`] failures
-//! within [`TOTAL_WINDOW_MINUTES`] (AS-44). The limits are checked before any
+//! within [`TOTAL_WINDOW_MINUTES`]. The limits are checked before any
 //! hashing. Check-then-record is not atomic, so concurrent requests can exceed a
 //! limit by a few attempts; that is acceptable for abuse control.
 

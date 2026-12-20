@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Manage the development/test Postgres container with podman.
-# Usage: scripts/db.sh {up|down|status|logs|psql|backup}
+# Usage: scripts/db.sh {up|down|status|logs|psql|backup|test}
+# `test [ARGS]` runs `cargo test --features ssr [ARGS]` with a database of its own.
 set -euo pipefail
 
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -38,11 +39,12 @@ load_env() {
   require_alnum POSTGRES_DB
 }
 
-# wait_for_db: block until pg_isready succeeds (max ~60s).
+# wait_for_db: block until pg_isready succeeds (max ~60s). Asks over TCP: during its
+# first start Postgres answers on the socket only, and then restarts.
 wait_for_db() {
   local i
   for i in $(seq 1 30); do
-    if podman exec "$DB_CTR" pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null 2>&1; then
+    if podman exec "$DB_CTR" pg_isready -h 127.0.0.1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" >/dev/null 2>&1; then
       return 0
     fi
     sleep 2
@@ -105,14 +107,36 @@ cmd_backup() {
   echo "Backup written to $out"
 }
 
+# cmd_test [ARGS]: run the tests (extra args go to cargo test) against a throwaway
+# Postgres that lives in memory and is removed afterwards, also after Ctrl-C. It never
+# writes to disk, which makes the tests about ten times as fast. Needs no .env and
+# leaves the development database alone.
+cmd_test() {
+  local port
+  DB_CTR="bocka-test-$$"
+  POSTGRES_USER=test
+  POSTGRES_DB=test
+  trap 'podman rm -f "$DB_CTR" >/dev/null 2>&1 || true' EXIT
+  podman run -d --rm --name "$DB_CTR" -p "127.0.0.1::5432" \
+    -e POSTGRES_USER=test -e POSTGRES_PASSWORD=test -e POSTGRES_DB=test \
+    -e PGDATA=/var/lib/postgresql/memory --tmpfs "/var/lib/postgresql:rw,size=3g" \
+    "$DB_IMAGE" -c fsync=off -c synchronous_commit=off -c full_page_writes=off \
+    -c max_connections=200 >/dev/null
+  wait_for_db
+  port="$(podman port "$DB_CTR" 5432/tcp)"
+  port="${port##*:}"
+  cd "$PROJECT_ROOT"
+  DATABASE_URL="postgres://test:test@127.0.0.1:${port}/test" cargo test --features ssr "$@"
+}
+
 # main SUBCOMMAND: dispatch to the matching cmd_ function.
 main() {
   local cmd="${1:-}"
   shift || true
   case "$cmd" in
     up | down | status | psql | backup) "cmd_$cmd" ;;
-    logs) "cmd_$cmd" "$@" ;;
-    *) die "usage: $0 {up|down|status|logs|psql|backup}" ;;
+    logs | test) "cmd_$cmd" "$@" ;;
+    *) die "usage: $0 {up|down|status|logs|psql|backup|test}" ;;
   esac
 }
 

@@ -66,7 +66,3 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - CSRF and session: every writing function with a wrong `Origin`, or without a session, writes nothing.
 - Rendering: the create form has the templates button; the menu lists the templates as text (hostile text escaped, not in attributes); `/templates` needs a session, has `Cache-Control: private, no-store`, and lists both sections; the pane has the Templates link at the bottom.
 - Backup: task templates are exported and restored with their ids; a backup without `task_templates` restores with none; hostile values in a backup are refused with the template codes.
-
-### Assumptions / known gaps
-
-See [known-gaps.md](../known-gaps.md).

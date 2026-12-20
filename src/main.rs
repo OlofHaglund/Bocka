@@ -4,12 +4,9 @@
 // binary computes its layout too, so it needs the library's limit.
 #![recursion_limit = "256"]
 
-/// Largest request body accepted; forms here are a few hundred bytes.
-#[cfg(feature = "ssr")]
-const BODY_LIMIT_BYTES: usize = 16 * 1024;
-
 /// Stack size of the runtime's worker threads. The server-side render of the
-/// home page needs more than the 2 MiB default in a debug build (GAP-59).
+/// home page needs more than the 2 MiB default in a debug build
+/// (`design/conventions.md`, "Thread stacks").
 #[cfg(feature = "ssr")]
 const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 
@@ -28,13 +25,10 @@ fn main() {
 /// command-line subcommand).
 #[cfg(feature = "ssr")]
 async fn serve() {
-    use axum::{Router, extract::DefaultBodyLimit, middleware::from_fn_with_state};
-    use bocka::app::{App, shell};
-    use bocka::auth::{middleware::session_layer, service::AuthState};
-    use bocka::{config::Config, db, health, reminders};
+    use bocka::auth::service::AuthState;
+    use bocka::{config::Config, db, reminders};
     use leptos::logging::log;
     use leptos::prelude::*;
-    use leptos_axum::{LeptosRoutes, generate_route_list};
     use std::net::SocketAddr;
 
     // A missing .env is fine: in Kubernetes the variables come from Secrets.
@@ -73,40 +67,10 @@ async fn serve() {
     let conf = get_configuration(None).expect("invalid Leptos configuration");
     let leptos_options = conf.leptos_options;
     let addr = leptos_options.site_addr;
-    let routes = generate_route_list(App);
 
-    // Server functions get the pool, hashing service and proxy setting as context.
-    let auth_state = AuthState::new(pool.clone(), config.trust_proxy)
+    let auth_state = AuthState::new(pool, config.trust_proxy)
         .unwrap_or_else(|err| panic!("cannot prepare authentication: {err}"));
-    let context_state = auth_state.clone();
-    let app = Router::new()
-        .leptos_routes_with_context(
-            &leptos_options,
-            routes,
-            move || {
-                provide_context(context_state.clone());
-            },
-            {
-                let leptos_options = leptos_options.clone();
-                move || shell(leptos_options.clone())
-            },
-        )
-        // The scripts and WebAssembly: unlike the fallback, this service answers 304
-        // when the browser's copy is current (`security_headers::layer`).
-        .route_service(
-            &leptos_axum::site_pkg_dir_service_route_path(&leptos_options),
-            leptos_axum::site_pkg_dir_service(&leptos_options),
-        )
-        .fallback(leptos_axum::file_and_error_handler(shell))
-        .with_state(leptos_options)
-        .layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES))
-        // Backup download and restore upload (APP001, APP002): merged after the
-        // 16 KB limit so only the restore route has its own, larger one.
-        .merge(bocka::backup::router(auth_state.clone()))
-        .layer(from_fn_with_state(auth_state, session_layer))
-        .merge(health::router(pool))
-        // Outermost: every response, including static files and `/healthz`.
-        .layer(axum::middleware::from_fn(bocka::security_headers::layer));
+    let app = bocka::router::build(auth_state, leptos_options);
 
     log!("listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(&addr)
