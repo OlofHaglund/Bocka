@@ -41,13 +41,31 @@ impl Trigger {
 pub enum ActionKind {
     /// Creates a new task.
     CreateTask,
+    /// Changes the title of the task (TK014).
+    ChangeTitle,
+    /// Notifies the owner's devices (TK014).
+    Notify,
 }
 
 impl ActionKind {
+    /// All types in the order of the dialog's list.
+    pub const ALL: [Self; 3] = [Self::CreateTask, Self::ChangeTitle, Self::Notify];
+
+    /// The text shown to the owner.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CreateTask => "Create a new task",
+            Self::ChangeTitle => "Change the title",
+            Self::Notify => "Notify my devices",
+        }
+    }
+
     /// Parses the stored and sent word; anything else is `None`.
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "create_task" => Some(Self::CreateTask),
+            "change_title" => Some(Self::ChangeTitle),
+            "notify" => Some(Self::Notify),
             _ => None,
         }
     }
@@ -56,6 +74,8 @@ impl ActionKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::CreateTask => "create_task",
+            Self::ChangeTitle => "change_title",
+            Self::Notify => "notify",
         }
     }
 }
@@ -65,7 +85,8 @@ impl ActionKind {
 pub struct TaskAction {
     /// The type ([`ActionKind`] word).
     pub kind: String,
-    /// The title of the new task with its `#tag` words; render as text only.
+    /// The title of the new task with its `#tag` words, or the new title; empty for
+    /// `notify`. Render as text only.
     pub text: String,
     /// The due date in days from the day the trigger fires; `None` for no due date.
     pub days: Option<i32>,
@@ -80,6 +101,8 @@ pub enum ActionError {
     Days,
     /// More than [`MAX_ACTIONS`] actions.
     Limit,
+    /// A new title has a `#tag` word (TK014).
+    Tag,
 }
 
 impl ActionError {
@@ -89,6 +112,7 @@ impl ActionError {
             Self::Invalid => "action_invalid",
             Self::Days => "action_days",
             Self::Limit => "action_limit",
+            Self::Tag => "action_tag",
         }
     }
 }
@@ -99,25 +123,47 @@ impl ActionError {
 pub struct Action {
     /// What it does.
     pub kind: ActionKind,
-    /// The title of the new task with its `#tag` words.
+    /// The title of the new task with its `#tag` words, or the new title; empty for
+    /// `notify`.
     pub text: String,
     /// The due date in days from the day the trigger fires.
     pub days: Option<i32>,
 }
 
-/// Checks one action from its parts as text: the type (`action_invalid`), the title
-/// with the rules of a template text (`title_*`, `tag_*`), and the days
-/// (`action_days`; empty is none).
+/// Checks one action from its parts as text: the type (`action_invalid`); for a new
+/// task the title with the rules of a template text (`title_*`, `tag_*`) and the days
+/// (`action_days`; empty is none); for a new title the title rules, without `#tag` words
+/// (`action_tag`). A field that the type doesn't have must be empty (`action_invalid`).
 #[cfg(feature = "ssr")]
 pub fn validate_action(
     kind: &str,
     days: &str,
     text: &str,
 ) -> Result<Action, super::error::TaskError> {
-    use super::templates::{parse_offset, validate_template_text};
+    use super::{
+        tags::parse_title,
+        templates::{parse_offset, validate_template_text},
+    };
+    let kind = ActionKind::parse(kind).ok_or(ActionError::Invalid)?;
+    if (kind != ActionKind::CreateTask && !days.is_empty())
+        || (kind == ActionKind::Notify && !text.is_empty())
+    {
+        return Err(ActionError::Invalid.into());
+    }
+    let text = match kind {
+        ActionKind::CreateTask => validate_template_text(text)?,
+        ActionKind::ChangeTitle => {
+            let parsed = parse_title(text)?;
+            if !parsed.tags.is_empty() {
+                return Err(ActionError::Tag.into());
+            }
+            parsed.title
+        }
+        ActionKind::Notify => String::new(),
+    };
     Ok(Action {
-        kind: ActionKind::parse(kind).ok_or(ActionError::Invalid)?,
-        text: validate_template_text(text)?,
+        kind,
+        text,
         days: parse_offset(days).map_err(|_| ActionError::Days)?,
     })
 }

@@ -12,6 +12,7 @@ mod actions;
 mod edit_event;
 mod edit_tags;
 mod export;
+mod more_actions;
 mod phases;
 mod pins;
 mod restore;

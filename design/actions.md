@@ -1,7 +1,7 @@
 # Actions
 
-TK012 and TK013 ([timer.md](timer.md)) are built; TK014 (`change_title`, `notify`) is
-planned. The
+TK012, TK013 and TK014 are built; the timer, `change_title` and `notify` are described
+in [timer.md](timer.md). The
 answers under "Decisions" are the owner's; "Details" was chosen by the team.
 
 An action is something Bocka does by itself with a task when something happens.
@@ -81,7 +81,7 @@ buttons to move and remove them and "Add action". It saves by itself
 ([tags.md](tags.md)).
 `save_task_actions(task, trigger, actions)` replaces the whole list. One action per
 line: `type<TAB>days<TAB>text`. Wrong type, trigger or shape is `action_invalid`,
-the days `action_days`, the 11th action `action_limit`.
+the days `action_days`, a tag in a new title `action_tag`, the 11th action `action_limit`.
 
 **Not copied:** "Save as template" leaves the actions out for now.
 

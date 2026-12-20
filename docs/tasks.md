@@ -57,13 +57,19 @@ Without a mouse: open the task's menu (right-click, a long press on its title, o
 
 ## Actions
 
-A task can create new tasks by itself when you check it. For example, checking "Hang up the laundry" can create "Put the clothes away" for tomorrow.
+A task can do things by itself when you check it, such as creating new tasks. For example, checking "Hang up the laundry" can create "Put the clothes away" for tomorrow.
 
-Open the task by clicking its title and press **Add action** under **When checked**. Type the title of the new task and how many days after you check the task it is due. Leave the days empty for no due date, or use 0 for the same day. Tags can be added with `#`. Use the arrows to change the order and × to remove an action. A task can have up to 10 actions, and they are saved as you go.
+Open the task by clicking its title and press **Add action** under **When checked**. Then choose what it does:
+
+- **Create a new task** adds a task with the title you type.
+- **Change the title** gives this task a new title. If the task repeats, the old title comes back for the next time. If you type a title yourself, yours stays.
+- **Notify my devices** sends a notification with the task's title to every device where notifications are on.
+
+For a new task you also choose how many days after you check the task it is due. Leave the days empty for no due date, or use 0 for the same day. Tags can be added with `#`. Use the arrows to change the order and × to remove an action. A task can have up to 10 actions, and they are saved as you go.
 
 The new task also gets the tags of the task you checked. A repeating task creates the new tasks every time you check it.
 
-If you uncheck the task, the tasks it created are removed again, unless you have changed or checked them. For a repeating task this works on the same day.
+If you uncheck the task, the tasks it created are removed again, unless you have changed or checked them, and a changed title goes back. For a repeating task this works on the same day.
 
 If there is no room for the new tasks, for example because you have 500 open tasks, the task isn't checked and you see why.
 
@@ -73,6 +79,8 @@ Every task can have a timer, for example for a washing machine. Open the task, f
 
 Under **When the time is up** you can add actions, in the same way as under **When checked**. The days count from the day the time is up.
 
-When the time is up, the actions run and a message at the top of the page says so. This also works when you don't have Bocka open: the server keeps the time. If the server was off, the actions run when it starts again. If there is no room for the new tasks, none of them are created and the message says why.
+For example, when the timer of "Start the washing machine" ends, the title can change to "Hang up the laundry" and your phone can tell you so.
+
+When the time is up, the actions run and a message at the top of the page says so. This also works when you don't have Bocka open: the server keeps the time. If the server was off, the actions run when it starts again. If there is no room for the new tasks, none of them are created and the message says why. You still get the notification.
 
 Checking a task stops its timer. The length is remembered for the next time you start it.

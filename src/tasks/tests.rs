@@ -27,6 +27,7 @@ mod events;
 mod http;
 mod list;
 mod many_pauses;
+mod more_actions;
 mod old_events;
 mod phases;
 mod phases_unit;

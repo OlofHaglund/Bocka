@@ -103,6 +103,8 @@ pub struct CheckedTask {
     pub timer_actions: Vec<Action>,
     /// The length of its timer in minutes (TK013).
     pub timer_minutes: Option<i32>,
+    /// The title that comes back at the next occurrence (TK014).
+    pub title_before: Option<String>,
 }
 
 /// A checked custom view.
@@ -407,6 +409,12 @@ fn check_task(
     if tags.len() > TAGS_PER_TASK {
         return Err(BackupError::rule(TagError::Count, "tasks", index));
     }
+    let title_before = task
+        .title_before
+        .as_deref()
+        .map(validate_title)
+        .transpose()
+        .map_err(|e| BackupError::rule(e, "tasks", index))?;
     let timer_minutes = task
         .timer_minutes
         .map(|minutes| parse_minutes(&minutes.to_string()))
@@ -429,6 +437,7 @@ fn check_task(
         actions,
         timer_actions,
         timer_minutes,
+        title_before,
     })
 }
 

@@ -27,7 +27,7 @@ use super::{
     subtasks::check_completion,
     tag_store,
     tags::{TagError, parse_title},
-    timer_store,
+    timer_store, title_store,
     validation::{CalDate, RemindAt, parse_date, parse_handle, validate_dates, validate_remind},
 };
 
@@ -331,7 +331,7 @@ pub async fn set_completed(
 /// A check that completes a task (or moves it on) stops its timer (TK013) and runs its actions (TK012), also those of
 /// the subtasks completed with it; a task or tag limit then refuses the whole check. An
 /// uncheck removes what the actions of that check created, if it is unchanged
-/// ([`action_store`]).
+/// ([`action_store`]), and puts back the titles it changed ([`title_store`], TK014).
 /// A malformed or unknown handle is [`TaskError::Gone`] in every case, with
 /// nothing written. Handles are never logged.
 pub async fn set_completed_with(
@@ -380,6 +380,7 @@ pub async fn set_completed_with(
             .into_iter()
             .chain(open)
             .collect();
+        let titles = title_store::read(&mut tx, id).await?;
         // Whether something was checked, and the task whose uncheck undoes it all.
         let undone_with = match stored {
             Some(stored) if stored.active && !was_completed => {
@@ -392,6 +393,7 @@ pub async fn set_completed_with(
                 match advance_recurring(&mut tx, &state, stored, check.shown_due, now).await? {
                     Advanced::MovedOn => {
                         subtask_store::reopen_all(&mut tx, id).await?;
+                        title_store::restore_originals(&mut tx, id).await?;
                         Some(Some(id))
                     }
                     Advanced::Ended => {
@@ -410,13 +412,16 @@ pub async fn set_completed_with(
         if let Some(undone_with) = undone_with {
             timer_store::stop_tasks(&mut tx, &checked).await?;
             action_store::run_completed(&mut tx, &checked, undone_with, day, now).await?;
+            title_store::remember(&mut tx, &titles, &checked, undone_with).await?;
         }
     } else if was_completed {
         // First, so the tasks it removes make room under the active limit.
         action_store::undo_completed(&mut tx, id).await?;
+        title_store::undo(&mut tx, id).await?;
         uncheck_completed(&mut tx, id).await?;
     } else if stored.is_some() && done_today && restore_previous_dates(&mut tx, id).await? {
         action_store::undo_completed(&mut tx, id).await?;
+        title_store::undo(&mut tx, id).await?;
     }
     tx.commit().await?;
     Ok(())

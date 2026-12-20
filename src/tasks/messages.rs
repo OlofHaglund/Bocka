@@ -75,6 +75,7 @@ pub fn task_error_message(code: &str) -> &'static str {
         "timer_checked" => "The task is checked. Uncheck it to start its timer.",
         "action_invalid" => "That action is not known. Reload the page and try again.",
         "action_days" => "Enter the number of days as a whole number from 0 to 365.",
+        "action_tag" => "A new title can't have tags. Leave out the words with #.",
         "action_limit" => "A task can have at most 10 actions.",
         "subtask_self" => "A task cannot be its own subtask.",
         "subtask_limit" => "A task can have at most 50 subtasks.",

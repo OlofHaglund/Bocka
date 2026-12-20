@@ -2,7 +2,7 @@
 //! check tasks, TK004 edit tasks, TK005 description, TA001 add tags, TA002 click
 //! tags, VL001 views, VL002 create view, EV001 create event, TK007 delete tasks, VL003 delete view,
 //! TK011 delay task, TK008 task templates, EV002 event templates, TK009 subtasks, TK012 actions in [`actions`], [`action_api`] and
-//! [`action_store`], TK013 timers in [`timers`], [`timer_api`] and [`timer_store`]).
+//! [`action_store`], titles changed by them in [`title_store`] (TK014), TK013 timers in [`timers`], [`timer_api`] and [`timer_store`]).
 //!
 //! [`api`], [`tag_api`], [`view_api`], [`event_api`], [`delete_api`], [`delay_api`] and [`template_api`] hold the server functions the pages
 //! calls and compile for both the server and the browser; [`messages`] maps error
@@ -82,6 +82,8 @@ pub mod templates;
 pub mod timer_store;
 #[cfg(feature = "ssr")]
 pub mod timezone;
+#[cfg(feature = "ssr")]
+pub mod title_store;
 #[cfg(feature = "ssr")]
 pub mod view_store;
 

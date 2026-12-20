@@ -55,14 +55,14 @@ fn stopped(minutes: i32) -> Option<Timer> {
 }
 
 /// Starts the timer at `now`; it must succeed.
-async fn begin(pool: &PgPool, task: &str, minutes: i32, now: i64) -> TaskDetail {
+pub(super) async fn begin(pool: &PgPool, task: &str, minutes: i32, now: i64) -> TaskDetail {
     start(pool, task, &minutes.to_string(), Some(now))
         .await
         .unwrap()
 }
 
 /// One pass at `now`; returns how many timers ended.
-async fn pass(pool: &PgPool, now: i64) -> u32 {
+pub(super) async fn pass(pool: &PgPool, now: i64) -> u32 {
     run_due(pool, Some(now)).await.unwrap()
 }
 
@@ -84,7 +84,7 @@ async fn with_timer_actions(pool: &PgPool, title: &str, made: &[&str]) -> String
 }
 
 /// Checks or unchecks a task with its open subtasks at `now`.
-async fn set(
+pub(super) async fn set(
     pool: &PgPool,
     task: &str,
     completed: bool,
@@ -427,7 +427,7 @@ async fn a_stopped_timer_does_not_end(pool: PgPool) {
 }
 
 /// Waits until `n` statements wait for the instance lock.
-async fn waiting(pool: &PgPool, n: i64) {
+pub(super) async fn waiting(pool: &PgPool, n: i64) {
     loop {
         let found: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM pg_stat_activity

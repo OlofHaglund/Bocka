@@ -5,6 +5,7 @@
 
 use leptos::prelude::*;
 
+use super::reminders::enable_push;
 use crate::tasks::actions::{ActionKind, MAX_ACTIONS, TaskAction};
 
 /// One action as edited.
@@ -12,6 +13,8 @@ use crate::tasks::actions::{ActionKind, MAX_ACTIONS, TaskAction};
 struct Line {
     /// Identifies the line while the dialog is open.
     key: u32,
+    /// What the action does.
+    kind: ActionKind,
     /// The title field.
     text: String,
     /// The days field.
@@ -50,6 +53,7 @@ impl ActionLines {
             .into_iter()
             .map(|action| Line {
                 key: self.new_key(),
+                kind: ActionKind::parse(&action.kind).unwrap_or(ActionKind::CreateTask),
                 text: action.text,
                 days: action.days.map(|n| n.to_string()).unwrap_or_default(),
             })
@@ -57,19 +61,21 @@ impl ActionLines {
         self.lines.set(lines);
     }
 
-    /// The `actions` field of `save_task_actions`: one line per action with a title.
+    /// The `actions` field of `save_task_actions`: one line per action. One that needs a
+    /// title and has none is left out, and so is a field that the type doesn't show.
     pub fn to_field(self) -> String {
         self.lines.with_untracked(|lines| {
             lines
                 .iter()
-                .filter(|line| !line.text.trim().is_empty())
+                .filter(|line| line.kind == ActionKind::Notify || !line.text.trim().is_empty())
                 .map(|line| {
-                    let kind = ActionKind::CreateTask.as_str();
-                    format!(
-                        "{kind}\t{}\t{}",
-                        line.days.trim().replace('\t', " "),
-                        line.text.trim()
-                    )
+                    let days = line.days.trim().replace('\t', " ");
+                    let (days, text) = match line.kind {
+                        ActionKind::CreateTask => (days.as_str(), line.text.trim()),
+                        ActionKind::ChangeTitle => ("", line.text.trim()),
+                        ActionKind::Notify => ("", ""),
+                    };
+                    format!("{}\t{days}\t{text}", line.kind.as_str())
                 })
                 .collect::<Vec<_>>()
                 .join("\n")
@@ -129,6 +135,10 @@ pub fn ActionsSection(
                 .unwrap_or_default()
         })
     };
+    // Why this browser can't show notifications, after choosing "Notify my devices".
+    let note = RwSignal::new(String::new());
+    let has_days =
+        move || lines.with(|list| list.iter().any(|line| line.kind == ActionKind::CreateTask));
     let full = move || lines.with(Vec::len) >= MAX_ACTIONS;
     view! {
         <div class="detail-actions-section" role="group" aria-labelledby=id>
@@ -137,17 +147,44 @@ pub fn ActionsSection(
                 // Keyed, so typing in a line and moving it keep its fields.
                 <For each=move || lines.get() key=|line| line.key children=move |line| {
                     let key = line.key;
+                    let kind = move || lines.with(|list| {
+                        list.iter().find(|l| l.key == key).map_or(line.kind, |l| l.kind)
+                    });
                     let number = move || actions.position(key) + 1;
                     let last = move || number() >= lines.with(Vec::len);
                     view! {
                         <li class="template-line action-line">
-                            <span class="action-kind">"Create a new task"</span>
-                            <input type="text" maxlength="200" autocomplete="off" placeholder="Title #tag"
-                                aria-label=move || format!("Action {}: title of the new task", number())
+                            <select class="action-kind" autocomplete="off"
+                                aria-label=move || format!("Action {}: what it does", number())
+                                prop:value=move || kind().as_str()
+                                on:change=move |ev| {
+                                    let chosen = event_target_value(&ev);
+                                    let Some(chosen) = ActionKind::parse(&chosen) else {
+                                        return;
+                                    };
+                                    actions.change(key, |line| line.kind = chosen);
+                                    note.set(String::new());
+                                    if chosen == ActionKind::Notify {
+                                        enable_push(note, "The other actions still run.");
+                                    }
+                                    on_change.run(());
+                                }>
+                                {ActionKind::ALL.into_iter().map(|k| view! {
+                                    <option value=k.as_str() selected=k == line.kind>{k.label()}</option>
+                                }).collect_view()}
+                            </select>
+                            <input type="text" maxlength="200" autocomplete="off"
+                                hidden=move || kind() == ActionKind::Notify
+                                placeholder=move || if kind() == ActionKind::CreateTask { "Title #tag" } else { "New title" }
+                                aria-label=move || if kind() == ActionKind::CreateTask {
+                                    format!("Action {}: title of the new task", number())
+                                } else {
+                                    format!("Action {}: the new title", number())
+                                }
                                 prop:value=move || value(key, |line| line.text.clone())
                                 on:input=move |ev| actions.change(key, |line| line.text = event_target_value(&ev))
                                 on:change=move |_| on_change.run(())/>
-                            <label class="action-days">
+                            <label class="action-days" hidden=move || kind() != ActionKind::CreateTask>
                                 "Due in"
                                 // Not a number field: it would hide a wrong value instead of refusing it.
                                 <input type="text" maxlength="4" inputmode="numeric" autocomplete="off"
@@ -181,16 +218,17 @@ pub fn ActionsSection(
                     }
                 }/>
             </ol>
-            <p class="muted" hidden=move || lines.with(Vec::is_empty)>
+            <p class="muted" hidden=move || !has_days()>
                 "The days count from "{day}". Leave them empty for no due date."
             </p>
+            <p class="muted" role="status" hidden=move || note.with(String::is_empty)>{move || note.get()}</p>
             <p class="field-error" role="alert" hidden=move || !invalid.get()>
                 "These actions were not saved."
             </p>
             <button type="button" class="secondary" disabled=full
                 on:click=move |_| {
                     let key = actions.new_key();
-                    lines.update(|list| list.push(Line { key, text: String::new(), days: String::new() }));
+                    lines.update(|list| list.push(Line { key, kind: ActionKind::CreateTask, text: String::new(), days: String::new() }));
                 }>"Add action"</button>
         </div>
     }

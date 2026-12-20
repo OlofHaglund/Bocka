@@ -1520,6 +1520,9 @@ def timers(t):
                 b.wait_equal(f"the error for {hours!r} h {minutes!r} min",
                              "Not saved: Set the timer to between 1 minute and 24 hours.",
                              "text(dialog().querySelector('.status-line'))")
+                b.wait_equal("the error next to the timer",
+                             "The timer was not started. It can run from 1 minute to 24 hours.",
+                             "text(all('.detail-timer .field-error', dialog()).find(seen))")
                 b.settle()
                 b.expect("nothing runs", f"!{in_dialog}")
                 b.wait_equal("the typed length is kept", [hours, minutes], fields)
@@ -1543,6 +1546,20 @@ def timers(t):
             t.open_task("Wash")
             b.wait_equal("the length", ["2", "5"], fields)
             t.close_dialog()
+        with t.step("Enter in the hours or the minutes field starts it, and a right length takes the error away"):
+            t.open_task("Wash")
+            for number, field in enumerate(("hours", "minutes")):
+                set_length("0", "0")
+                b.press(ENTER)
+                b.wait("the error", "seen(dialog().querySelector('.detail-timer .field-error'))")
+                set_length("2", "5")
+                b.click(f"the {field}", f"all('.detail-timer input', dialog())[{number}]")
+                b.press(ENTER)
+                b.wait(f"it runs after Enter in the {field}", in_dialog)
+                b.click("Stop", "button('Stop', dialog())")
+                b.wait("the fields", "button('Start', dialog())")
+                b.expect("no error any more", "!all('.detail-timer .field-error', dialog()).some(seen)")
+            t.close_dialog()
         with t.step("a device clock that is three hours wrong doesn't matter"):
             t.app.call("start_timer", session, task=handle["Wash"], minutes=125)
             for hours in (3, -3):
@@ -1550,6 +1567,16 @@ def timers(t):
                 b.js("void (window.__now = Date.now, Date.now = () => window.__now.call(Date) + a * 3600000)", hours)
                 t.add_task(f"Clock {hours}")  # the timers are read again with the list
                 b.wait("the right time left", f"((left) => left > 7400 && left <= 7500)({seconds}({in_row}))", "Wash")
+        with t.step("after the device's clock jumps in an open page the time left is right again within seconds"):
+            t.app.call("start_timer", session, task=handle["Wash"], minutes=125)
+            b.reload()
+            b.wait("the time left", in_row, "Wash")
+            b.js("void (window.__now = Date.now, window.__jump = 0, Date.now = () => window.__now.call(Date) + window.__jump)")
+            for hours in (-3, 0, 3):
+                b.js("void (window.__jump = a * 3600000)", hours)
+                time.sleep(4)  # a tick sees the jump, and the server's answer arrives
+                b.wait(f"the right time left {hours} hours off",
+                       f"((left) => left > 7300 && left <= 7500)({seconds}({in_row}))", "Wash", timeout=2)
         with t.step("the time is up: without touching the page the popup appears and the new task is in the list"):
             t.app.call("save_task_actions", session, task=handle["Wash"], trigger="timer_ended",
                        actions="create_task\t0\tHang up\ncreate_task\t\tFold")
@@ -1603,6 +1630,141 @@ def timers(t):
             b.wait("no popup and no time left", "!document.querySelector('.timer-popup, .task-timer-left')")
             t.open_task(hostile)
             b.wait("Start is off", "button('Start', dialog())?.disabled")
+            t.close_dialog()
+    finally:
+        b.resize(1200, 900)
+
+
+def more_actions(t):
+    """The actions "Change the title" and "Notify my devices" in the dialog (TK014)."""
+    b = t.b
+    try:
+        t.in_new_tag("machine", "Wash", "Other")
+        session = t.app.login(t.password)
+        tasks = t.app.call("list_tasks", session, view="all")["active"]
+        handle = next(task["id"] for task in tasks if task["title"] == "Wash")
+        create, change, notify = "Create a new task", "Change the title", "Notify my devices"
+        section = "document.getElementById('detail-timer-actions-heading')?.parentElement"
+        lines = f"all('.action-line', {section})"
+        # Per action: its type, then the visible fields.
+        shown = (f"{lines}.map((li) => [text(li.querySelector('select').selectedOptions[0]),"
+                 " ...all('input', li).filter(seen).map((input) => input.value)])")
+        title, days = (f"{lines}[%d]?.querySelector('{field}')" for field in (":scope > input", ".action-days input"))
+        note = f"all('p', {section}).filter(seen).map(text)"
+        popup = "all('.timer-popup .reminder-title').filter(seen).map(text)"
+        field = "value('detail-title')"
+        b.resize(1200, 1500)
+
+        def choose(number, kind):
+            b.click(f"action {number + 1}: {kind}", f"all('option', {lines}[{number}]).find((el) => text(el) === a)", kind)
+
+        def stored_is(*expected):
+            """The stored actions (type, title, days), once the page has saved them."""
+            t.saved()
+            found = t.app.call("get_task_detail", session, task=handle)["timer_actions"]
+            found = [(a["kind"], a["text"], a["days"]) for a in found]
+            if found != list(expected):
+                raise CheckFailed(f"stored actions: expected {expected!r}, found {found!r}")
+
+        def opened():
+            """Loads the page and opens the task; nobody answers a question about
+            notifications, so no push service is asked."""
+            b.reload()
+            b.js("void (window.__asked = 0, Notification.requestPermission = async () => { window.__asked++; return 'denied'; })")
+            t.open_task("Wash")
+
+        def ends_soon(after):
+            """The timer ends in `after` seconds; the open page knows that."""
+            t.app.call("start_timer", session, task=handle, minutes=5)
+            t.database.change_timers(f"ends_at = now() + interval '{after} seconds', ended_at = NULL")
+            b.reload()
+
+        with t.step("each type shows only its own fields, is saved and is there after a reload"):
+            opened()
+            for number in range(3):
+                b.click("Add action", f"button('Add action', {section})")
+            b.wait_equal("the new lines", [[create, "", ""]] * 3, shown)
+            b.type("the title", title % 0, "Dry")
+            b.type("the days", days % 0, "2" + TAB)
+            choose(1, change)
+            b.wait_equal("the fields", [[create, "Dry", "2"], [change, ""], [create, "", ""]], shown)
+            b.type("the new title", title % 1, "Hang up" + TAB)
+            b.expect("notifications are not asked for yet", "window.__asked === 0")
+            choose(2, notify)
+            expected = [[create, "Dry", "2"], [change, "Hang up"], [notify]]
+            b.wait_equal("the fields", expected, shown)
+            b.wait("notifications are asked for", "window.__asked === 1")
+            b.wait("the page says that they are blocked", f"{note}.some((p) => p.startsWith('Notifications are blocked'))")
+            stored_is(("create_task", "Dry", 2), ("change_title", "Hang up", None), ("notify", "", None))
+            opened()
+            b.wait_equal("the same after a reload", expected, shown)
+            b.expect("opening asks nothing", "window.__asked === 0")
+        with t.step("switching back and forth keeps what was typed and stores only what is shown"):
+            choose(0, notify)
+            stored_is(("notify", "", None), ("change_title", "Hang up", None), ("notify", "", None))
+            b.wait_equal("no days, no hint about days", False, f"{note}.some((p) => p.startsWith('The days'))")
+            choose(0, change)
+            b.wait_equal("the title is back", [change, "Dry"], f"{shown}[0]")
+            stored_is(("change_title", "Dry", None), ("change_title", "Hang up", None), ("notify", "", None))
+            choose(0, create)
+            b.wait_equal("the days are back", [create, "Dry", "2"], f"{shown}[0]")
+            choose(2, change)
+            b.wait_equal("an empty title", [change, ""], f"{shown}[2]")
+            stored_is(("create_task", "Dry", 2), ("change_title", "Hang up", None))
+            choose(2, notify)
+            stored_is(("create_task", "Dry", 2), ("change_title", "Hang up", None), ("notify", "", None))
+        with t.step("a tag in a new title says so and saves nothing, until it is gone"):
+            b.type("the new title", title % 1, " #home" + TAB)
+            b.wait_equal("the error", "Not saved: A new title can't have tags. Leave out the words with #.",
+                         "text(dialog().querySelector('.status-line'))")
+            b.wait("the note at the actions", f"{note}.includes('These actions were not saved.')")
+            b.expect("the typed title is still there", f"({title % 1}).value === 'Hang up #home'")
+            if t.app.call("get_task_detail", session, task=handle)["timer_actions"][1]["text"] != "Hang up":
+                raise CheckFailed("the stored action changed")
+            b.click("the new title", title % 1)
+            b.press(CONTROL, "a")
+            b.type("the new title", title % 1, "Hang up" + TAB)
+            stored_is(("create_task", "Dry", 2), ("change_title", "Hang up", None), ("notify", "", None))
+            b.wait("no note", f"!{note}.includes('These actions were not saved.')")
+            t.close_dialog()
+        with t.step("the timer ends while the dialog is open: the new title is there and in the list"):
+            ends_soon(after=8)
+            t.open_task("Wash")
+            b.expect("no popup yet", f"!{popup}.length")
+            b.wait_equal("the title in the dialog", "Hang up", field, timeout=25)
+            b.wait("the row and the created task", "active('Hang up') && active('Dry') && !active('Wash')")
+            b.wait_equal("the popup", ["Time is up: Hang up"], popup)
+            b.expect("the actions are still there", f"{lines}.length === 3")
+            t.close_dialog()
+        with t.step("a title that is being typed when the timer ends isn't lost"):
+            t.app.call("save_task_actions", session, task=handle, trigger="timer_ended",
+                       actions="change_title\t\tFold")
+            ends_soon(after=9)
+            t.open_task("Hang up")
+            b.press(END)
+            b.type("the title", "document.getElementById('detail-title')", " socks")
+            b.wait_equal("the row changes", True, "!!active('Fold')", timeout=25)
+            b.settle()
+            time.sleep(1)
+            b.expect("the typed title is there", f"{field} === 'Hang up socks'")
+            b.expect("the cursor is still there", "document.activeElement.id === 'detail-title'")
+            b.press(TAB)
+            t.saved()
+            b.wait("the list has the typed title", "active('Hang up socks') && !active('Fold')")
+            t.close_dialog()
+            b.reload()
+            b.wait("the same after a reload", "active('Hang up socks')")
+        with t.step("checking in the dialog shows the title the check gave; unchecking brings the old one back"):
+            t.app.call("save_task_actions", session, task=handle, trigger="completed",
+                       actions="change_title\t\tAll done")
+            t.open_task("Hang up socks")
+            box = "dialog().querySelector('.detail-done input')"
+            b.click("the checkbox", box)
+            b.wait_equal("the title in the dialog", "All done", field)
+            b.wait("the completed row", "done('All done')")
+            b.click("the checkbox", box)
+            b.wait_equal("the title in the dialog", "Hang up socks", field)
+            b.wait("the active row", "active('Hang up socks')")
             t.close_dialog()
     finally:
         b.resize(1200, 900)
@@ -2813,7 +2975,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, repeat, calendar, edit, actions, timers, description, tags, menu, delay, views, edit_view, event, any_length, old_events, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
+SCENARIOS = [create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, old_events, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------

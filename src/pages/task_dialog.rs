@@ -309,6 +309,27 @@ impl DetailState {
         });
     }
 
+    /// Reads the open task's title again, but never over one the owner is changing.
+    fn reload_title(self) {
+        let Some(task) = self.task.get_untracked() else {
+            return;
+        };
+        spawn_local(async move {
+            let Ok(detail) = get_task_detail(task.clone()).await else {
+                return;
+            };
+            let saving = self.queue.with_value(|queue| !queue.is_empty()) || self.busy.get_value();
+            if self.task.get_untracked().as_deref() == Some(task.as_str())
+                && !self.loading.get_untracked()
+                && !saving
+                && !self.title_dirty.get_untracked()
+                && !self.title_bad.get_untracked()
+            {
+                self.title.set(detail.title);
+            }
+        });
+    }
+
     /// True when the open task has subtasks that are not checked.
     fn has_open_subtasks(self) -> bool {
         self.subtasks
@@ -607,6 +628,14 @@ pub fn TaskDialog(
             state.closed();
         }
         now_open
+    });
+    // The page fetches its list again: an action may have changed the title (TK014).
+    Effect::new(move |seen: Option<u32>| {
+        let refresh = state.refresh.get();
+        if seen.is_some_and(|seen| seen != refresh) {
+            state.reload_title();
+        }
+        refresh
     });
     let title_ref = NodeRef::<html::Input>::new();
     Effect::new(move |_| {

@@ -232,6 +232,7 @@ async fn end(pool: &PgPool, id: i64, now: Option<i64>) -> Result<bool, TaskError
                 .bind(e.code())
                 .execute(&mut *tx)
                 .await?;
+            action_store::notify_timer_refused(&mut tx, id, now).await?;
         }
     }
     tx.commit().await?;

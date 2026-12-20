@@ -21,7 +21,7 @@ use super::{
     subtasks::check_rule,
     tag_store,
     tags::parse_title,
-    timer_store,
+    timer_store, title_store,
     validation::{CalDate, validate_dates, validate_description, validate_remind},
 };
 
@@ -102,7 +102,9 @@ pub async fn get_detail(pool: &PgPool, handle: &str) -> Result<TaskDetail, TaskE
 /// tags is `title_empty`. Validation comes first and writes nothing on failure.
 /// Without tag tokens this is one `UPDATE`; with tokens the instance lock is taken
 /// and tag limits apply (`tag_count`, `tag_limit`, `tag_rate`), all in one
-/// transaction. `now` is the clock for the tag rate window.
+/// transaction. `now` is the clock for the tag rate window. A title the owner changes is
+/// kept: one that an action replaced no longer comes back (TK014). Saving the same title
+/// again (adding a tag) changes nothing of that.
 pub async fn update_title(
     pool: &PgPool,
     handle: &str,
@@ -111,11 +113,11 @@ pub async fn update_title(
 ) -> Result<TaskDetail, TaskError> {
     let parsed = parse_title(raw_title).map_err(TaskError::from)?;
     let mut tx = pool.begin().await?;
-    if !parsed.tags.is_empty() {
-        lock_instance(&mut tx).await?;
-    }
+    // Also without tags: an action changing the title waits, or is waited for (TK014).
+    lock_instance(&mut tx).await?;
     let task_id = find_task(&mut tx, handle).await?;
     tag_store::add_to_task(&mut tx, task_id, &[], &parsed.tags, now).await?;
+    title_store::keep_typed(&mut tx, task_id, &parsed.title).await?;
     sqlx::query(
         "UPDATE tasks SET title = $2, updated_at = clock_timestamp()
           WHERE id = $1",
@@ -196,9 +198,8 @@ pub async fn update_dates(
         leptos::logging::warn!("dates rejected: code={}", TaskError::Remind(*e).code());
     })?;
     let mut tx = pool.begin().await?;
-    if rule.is_some() {
-        lock_instance(&mut tx).await?;
-    }
+    // Also without a rule: removing one forgets titles that actions would bring back.
+    lock_instance(&mut tx).await?;
     let task_id = find_task(&mut tx, handle).await?;
     if rule.is_some() {
         let is_subtask = subtask_store::is_subtask(&mut tx, task_id).await?;
@@ -243,7 +244,10 @@ pub async fn update_dates(
         _ if unchanged && until_same => {}
         _ if unchanged => recur_store::set_until(&mut tx, task_id, until).await?,
         (Some(rule), Some(due)) => recur_store::save(&mut tx, task_id, rule, until, due).await?,
-        _ => recur_store::delete(&mut tx, task_id).await?,
+        _ => {
+            recur_store::delete(&mut tx, task_id).await?;
+            title_store::forget_originals(&mut tx, task_id).await?;
+        }
     }
     let detail = load_detail(&mut tx, task_id).await?;
     tx.commit().await?;

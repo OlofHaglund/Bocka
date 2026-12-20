@@ -17,9 +17,10 @@ use super::{
     service::{NewTask, find_task, insert_valid, lock_instance, validate_new},
     tag_store::delete_if_unused,
     tags::{TAGS_PER_TASK, name_key},
+    title_store,
     validation::CalDate,
 };
-use crate::backup::export::read_task;
+use crate::{backup::export::read_task, reminders::outbox};
 
 /// The actions of the task (internal id) for `trigger`, in order.
 pub(super) async fn load(
@@ -131,8 +132,9 @@ pub(super) async fn run_completed(
         if undone_with.is_none() {
             forget(tx, source).await?;
         }
-        for action in load(tx, source, Trigger::Completed).await? {
-            let Some(id) = run(tx, source, &action, today, now).await? else {
+        let actions = load(tx, source, Trigger::Completed).await?;
+        for action in &actions {
+            let Some(id) = run(tx, source, action, today, now).await? else {
                 continue;
             };
             let as_created = look(tx, id).await?;
@@ -147,6 +149,7 @@ pub(super) async fn run_completed(
             .await?;
             created += 1;
         }
+        notify(tx, source, &actions, "Checked", now).await?;
     }
     if created > 0 {
         leptos::logging::log!("actions run: tasks_created={created}");
@@ -167,13 +170,43 @@ pub(super) async fn run_timer_ended(
     for action in &actions {
         run(tx, source, action, today, now).await?;
     }
+    notify(tx, source, &actions, "Time is up", now).await?;
     if !actions.is_empty() {
         leptos::logging::log!("timer actions run: count={}", actions.len());
     }
     Ok(())
 }
 
-/// Runs one action of the task `source`; returns the task it created, if any.
+/// Queues the notification of a timer whose other actions were refused: the owner waits
+/// for it, and the time is up all the same.
+pub(super) async fn notify_timer_refused(
+    tx: &mut Transaction<'_, Postgres>,
+    source: i64,
+    now: Option<i64>,
+) -> Result<(), TaskError> {
+    let actions = load(tx, source, Trigger::TimerEnded).await?;
+    let body = "Time is up. The other actions were not run.";
+    notify(tx, source, &actions, body, now).await
+}
+
+/// Queues one notification for the task `source` when its `actions` have a `notify`
+/// (TK014), with the title the task has after the others.
+async fn notify(
+    tx: &mut Transaction<'_, Postgres>,
+    source: i64,
+    actions: &[TaskAction],
+    body: &str,
+    now: Option<i64>,
+) -> Result<(), TaskError> {
+    let wanted = ActionKind::Notify.as_str();
+    if actions.iter().any(|action| action.kind == wanted) {
+        outbox::add(tx, source, body, now).await?;
+    }
+    Ok(())
+}
+
+/// Runs one action of the task `source`; returns the task it created, if any. `notify`
+/// waits for the others ([`notify`]).
 async fn run(
     tx: &mut Transaction<'_, Postgres>,
     source: i64,
@@ -185,6 +218,11 @@ async fn run(
         Some(ActionKind::CreateTask) => {
             Ok(Some(create_task(tx, source, action, today, now).await?))
         }
+        Some(ActionKind::ChangeTitle) => {
+            title_store::change(tx, source, &action.text).await?;
+            Ok(None)
+        }
+        Some(ActionKind::Notify) => Ok(None),
         None => Err(TaskError::Internal("unknown stored action".into())),
     }
 }

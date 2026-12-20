@@ -21,7 +21,7 @@ use crate::tasks::{
     tag_store::ensure_parent,
     tags::ancestor_names,
     template_store::{insert_event_template_links, insert_template_rule},
-    timer_store,
+    timer_store, title_store,
 };
 
 /// How many records of each kind a restore replaced or inserted.
@@ -212,6 +212,9 @@ pub(crate) async fn insert_task(
     action_store::insert(conn, id, Trigger::TimerEnded, &task.timer_actions).await?;
     if let Some(minutes) = task.timer_minutes {
         timer_store::insert_minutes(conn, id, minutes).await?;
+    }
+    if let Some(original) = &task.title_before {
+        title_store::insert_original(conn, id, original).await?;
     }
     Ok(id)
 }

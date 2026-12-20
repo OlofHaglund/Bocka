@@ -706,10 +706,14 @@ button.danger:hover { color: var(--error-bg); background: var(--error); }
 .detail-actions-section h3 { margin: 0.5rem 0 0.25rem; font-size: 1rem; }
 .detail-actions-section > button { width: auto; margin: 0.5rem 0 0; }
 .detail-actions-section p { margin: 0.5rem 0 0; }
-.action-line .action-kind { flex: 1 0 100%; font-size: 0.875rem; }
-.action-line input[type="text"] { flex: 1 0 100%; }
+.action-line { padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
+.action-line .action-kind { order: 0; flex: 1 1 12rem; min-height: 2.75rem; margin: 0; padding: 0.5rem; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; }
+.action-line > button { order: 1; }
+.action-line input[type="text"] { order: 2; flex: 1 0 100%; }
+.action-line .action-days { order: 3; }
+.action-line input[hidden], .action-line .action-days[hidden] { display: none; }
 .action-line .action-days input[type="text"] { flex: none; width: 4rem; margin: 0; }
-.action-line .action-days { display: flex; align-items: center; gap: 0.5rem; margin: 0 auto 0 0; font-weight: normal; white-space: nowrap; }
+.action-line .action-days:not([hidden]) { display: flex; align-items: center; gap: 0.5rem; margin: 0; font-weight: normal; white-space: nowrap; }
 
 /* Task timers (TK013, design/timer.md): in the detail view, a row and the popup. */
 .detail-timer h3 { margin: 0.5rem 0 0.25rem; font-size: 1rem; }

@@ -106,6 +106,9 @@ pub struct Task {
     /// not in the file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timer_minutes: Option<i64>,
+    /// The title that comes back at the next occurrence (TK014); optional.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_before: Option<String>,
 }
 
 /// An action of a task (TK012, `design/actions.md`).
@@ -114,10 +117,11 @@ pub struct Task {
 pub struct TaskAction {
     /// When it runs (`completed`, `timer_ended`).
     pub trigger: Option<String>,
-    /// What it does (`create_task`).
+    /// What it does (`create_task`, `change_title`, `notify`).
     #[serde(rename = "type")]
     pub kind: Option<String>,
-    /// The title of the new task with its `#tag` words.
+    /// The title of the new task with its `#tag` words, or the new title; `null` for
+    /// `notify`.
     pub text: Option<String>,
     /// The due date in days from the day it runs; `null` for none.
     pub days: Option<i64>,

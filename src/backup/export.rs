@@ -182,10 +182,19 @@ async fn read_tasks(
         actions.entry(task).or_default().push(v1::TaskAction {
             trigger: Some(trigger),
             kind: Some(kind),
-            text: Some(text),
+            text: Some(text).filter(|text| !text.is_empty()),
             days: days.map(i64::from),
         });
     }
+    let mut originals: HashMap<i64, String> = sqlx::query_as::<_, (i64, String)>(
+        "SELECT task_id, original FROM task_titles
+          WHERE original IS NOT NULL AND ($1::bigint IS NULL OR task_id = $1)",
+    )
+    .bind(only)
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .collect();
     let mut timers: HashMap<i64, i64> = sqlx::query_as::<_, (i64, i64)>(
         "SELECT task_id, minutes::bigint FROM task_timers
           WHERE $1::bigint IS NULL OR task_id = $1",
@@ -285,6 +294,7 @@ async fn read_tasks(
                     parent,
                     actions: actions.remove(&id).unwrap_or_default(),
                     timer_minutes: timers.remove(&id),
+                    title_before: originals.remove(&id),
                 }
             },
         )

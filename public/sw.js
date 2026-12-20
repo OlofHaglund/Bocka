@@ -65,15 +65,15 @@ function readPayload(event) {
     data = {};
   }
   const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : '');
-  return { title: text(data.title, 250), time: text(data.time, 5) };
+  return { title: text(data.title, 250), time: text(data.time, 5), body: text(data.body, 60) };
 }
 
 self.addEventListener('push', (event) => {
-  const { title, time } = readPayload(event);
+  const { title, time, body } = readPayload(event);
   const shown = title || 'Task due';
   event.waitUntil(
     (async () => {
-      await self.registration.showNotification(shown, { body: time });
+      await self.registration.showNotification(shown, { body: time || body });
       const pages = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       for (const page of pages) page.postMessage({ title, time });
     })(),
