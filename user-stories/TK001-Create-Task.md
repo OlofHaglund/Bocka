@@ -173,6 +173,7 @@ Database tests (like `src/auth/tests.rs`, in `src/tasks/tests.rs`):
 - Unit tests of the next-date function: weekly, monthly day 31 in February/April, first/last of month, yearly 29 February in non-leap years, interval months from 31 January (no drift), after completion, skipping missed occurrences, completing early (before the due date).
 
 Browser behaviour (rendering tests where the server HTML decides it; otherwise a review check):
+- Escape closes an open month calendar only, in the create form and in a dialog, whose input stays; the next Escape closes what is around it. A click on the label of a date field opens its calendar, the next one closes it (browser test).
 - The date popover is closed by a press outside it and by Escape, keeps the chosen dates, repeat and reminder, and submits nothing; a press inside an open month calendar does not close it (TK001-create-task.md).
 - Mobile (at most 700px): the page has the "+" button (`aria-label="Create new task"`, `aria-expanded="false"`) and the stylesheet hides the create form at that width until it is opened; above 700px the form is shown and the button hidden; without JavaScript the form is shown.
 

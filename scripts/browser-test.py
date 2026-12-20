@@ -567,6 +567,11 @@ class Browser:
             found = self.js(expression, *args)
             raise CheckFailed(f"{error}: expected {expected!r}, found {found!r}") from None
 
+    def settle(self):
+        """Gives the page time to draw what the last input changed, before a check that
+        something did not happen."""
+        self.js("new Promise((done) => setTimeout(() => requestAnimationFrame(() => setTimeout(() => done(true))), 50))")
+
     def expect(self, what, expression, *args):
         """Checks now, without waiting."""
         if not self.js(expression, *args):
@@ -1060,6 +1065,18 @@ def repeat(t):
         # The answer of the save fills the fields again; give it time to do so.
         time.sleep(0.5)
         b.expect("the calendar is open", f"seen({detail_end}?.querySelector('.calendar'))")
+    with t.step("Escape closes only the calendar of Until, the next Escape the dialog"):
+        now = (f"[!!dialog(), !!document.querySelector('.calendar'),"
+               f" document.activeElement === {detail_end}?.querySelector('.date-value')]")
+        if not b.js(f"!!{detail_end}?.querySelector('.calendar')"):
+            b.click("the last day", f"{detail_end}?.querySelector('.date-value')")
+            b.wait("the calendar", f"{detail_end}?.querySelector('.calendar')")
+        b.press(ESCAPE)
+        b.settle()
+        b.wait_equal("[dialog, calendar, focus on the date button]", [True, False, True], now)
+        t.close_dialog()
+        t.open_task("Until a day")
+        b.wait_equal("the list", "Until", f"({in_detail})[0]")
     with t.step("a last day picked in the dialog is saved"):
         if not b.js(f"!!{detail_end}?.querySelector('.calendar')"):
             b.click("the last day", f"{detail_end}?.querySelector('.date-value')")
@@ -1084,6 +1101,105 @@ def repeat(t):
         b.click("its checkbox", "boxOf(active(a))", "Until a day")
         b.wait_equal("the new due date", short(week, today), "text(active(a)?.querySelector('.task-due'))", "Until a day")
         b.wait_equal("the row text", shown, row_text, "Until a day")
+
+
+def calendar(t):
+    """Closing a month calendar: Escape and a click on the label (TK001)."""
+    b = t.b
+    b.go()
+    popover = "seen(document.getElementById('date-popover'))"
+    month = "document.querySelector('.calendar')"
+    due_label = "document.querySelector('#date-popover label[for=due_date_button]')"
+
+    def open_popover():
+        b.click("the calendar button", "document.getElementById('date-popover-button')")
+        b.wait("the popover", popover)
+
+    def open_calendar(button):
+        b.click(f"the button {button}", "document.getElementById(a)", button)
+        b.wait("the calendar", month)
+
+    def escape(state, *expected):
+        """Presses Escape; afterwards, and once everything is drawn, this is the state."""
+        b.press(ESCAPE)
+        b.settle()
+        b.wait_equal("the state after Escape", list(expected), state)
+
+    def new_event():
+        b.click("Create new Event", "button('Create new Event')")
+        # Typed over: a dialog closed without creating keeps what was typed in it.
+        t.replace_text("the name", "event-name", "Typed name")
+
+    in_form = f"[{popover}, !!{month}, document.activeElement.id]"
+    in_event = f"[!!dialog(), value('event-name'), !!{month}, document.activeElement.id]"
+    with t.step("Escape closes the calendar in the create form first, the next Escape the dates"):
+        open_popover()
+        open_calendar("due_date_button")
+        escape(in_form, True, False, "due_date_button")
+        escape(in_form, False, False, "date-popover-button")
+    with t.step("a click on the words Due date opens the calendar, a second click closes it for good"):
+        open_popover()
+        b.click("the words Due date", due_label)
+        b.wait("the calendar", month)
+        b.click("the words Due date", due_label)
+        b.settle()
+        b.wait_equal("[the popover, the calendar]", [True, False], f"[{popover}, !!{month}]")
+    with t.step("Escape in the event dialog closes only the calendar and keeps the name"):
+        b.go()
+        new_event()
+        open_calendar("event_start_button")
+        escape(in_event, True, "Typed name", False, "event_start_button")
+    with t.step("the same after a press on an empty part of the calendar"):
+        open_calendar("event_start_button")
+        b.click("the name of the month", "document.querySelector('.calendar-header strong')")
+        b.expect("the focus is not on the date button", "document.activeElement.id !== 'event_start_button'")
+        b.expect("the calendar is still open", f"!!{month}")
+        escape(in_event, True, "Typed name", False, "event_start_button")
+    with t.step("the same with the focus on another field; the next Escape closes the dialog"):
+        open_calendar("event_end_button")
+        b.press(SHIFT, TAB)
+        b.wait_equal("the focus", "event_start_button", "document.activeElement.id")
+        b.expect("the calendar is still open", f"!!{month}")
+        escape(in_event, True, "Typed name", False, "event_end_button")
+        t.close_dialog()
+    with t.step("task dialogs opened again and again leave no key listener behind, and Escape still works without errors"):
+        b.go()
+        t.add_task("Has date fields")
+        t.look_for_errors()
+        # The date fields of this dialog are made anew each time. Counts the key listeners of the window that are there.
+        b.js("""void (() => {
+            window.__keys = 0;
+            for (const [name, step] of [['addEventListener', 1], ['removeEventListener', -1]]) {
+                const real = window[name];
+                window[name] = function (kind, ...rest) {
+                    if (kind === 'keydown') window.__keys += step;
+                    return real.call(window, kind, ...rest);
+                };
+            }
+        })()""")
+        counts = []
+        for _ in range(4):
+            t.open_task("Has date fields")
+            open_calendar("detail_due_button")
+            escape(f"[!!dialog(), !!{month}, document.activeElement.id]", True, False, "detail_due_button")
+            counts.append(b.js("window.__keys"))
+            # Closing fetches the list again, and the answer draws the page anew, which
+            # also closes the dates of the create form.
+            b.js("void (active('Has date fields').__old = true)")
+            t.close_dialog()
+            b.wait("the list is drawn anew", "active('Has date fields') && !active('Has date fields').__old")
+        # A listener left behind by a closed dialog would fail at this key.
+        b.press(ESCAPE)
+        open_popover()
+        open_calendar("due_date_button")
+        escape(in_form, True, False, "due_date_button")
+        escape(in_form, False, False, "date-popover-button")
+        if counts[0] < 1 or len(set(counts)) != 1:
+            raise CheckFailed(f"key listeners while the dialog was open, each time: {counts}")
+        b.settle()
+        errors = b.page_errors()
+        if errors:
+            raise CheckFailed(errors[0])
 
 
 def edit(t):
@@ -1153,8 +1269,7 @@ def description(t):
         }, true)""")
         b.click("the link", link)
         b.wait_equal("the click was on the link", f"{b.base}/healthz", "window.__link")
-        # Time for the page to draw what the click changed.
-        b.js("new Promise((done) => setTimeout(() => requestAnimationFrame(() => setTimeout(() => done(true))), 50))")
+        b.settle()
         b.expect("the text area did not open", f"!{area} && !!{link}")
     with t.step("a click on the rendered text opens the text area"):
         b.click("the bold word", "dialog()?.querySelector('.description-rendered strong')")
@@ -2035,7 +2150,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, repeat, edit, description, tags, menu, delay, views, edit_view, event, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
+SCENARIOS = [create, check, repeat, calendar, edit, description, tags, menu, delay, views, edit_view, event, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------

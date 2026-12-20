@@ -17,6 +17,9 @@ on the calendar button. Closing keeps everything chosen so far (dates, repeat,
 reminder); nothing is submitted. A month calendar opened from a date field inside
 the popover closes the same way (a press outside that calendar), and a press
 inside the open calendar never closes the popover.
+Escape closes an open month calendar first and nothing else, wherever the focus
+is, and puts the focus on the date button; the next Escape closes the popover or
+dialog around it. A click on the field's label closes an open calendar too.
 
 ## Calendar View
 

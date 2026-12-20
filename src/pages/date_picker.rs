@@ -299,6 +299,7 @@ fn RepeatEnd(
     browser::close_on_press_outside(open, move || {
         vec![field_ref.get_untracked().map(Into::into)]
     });
+    browser::close_on_escape(open, move || field_ref.get_untracked().map(Into::into));
     let on_choice = move |ev| {
         let last = event_target_value(&ev) == "until";
         until.set(match due.get_untracked() {
@@ -623,7 +624,8 @@ pub fn Calendar(
 /// `recur_weekday`, `recur_month`, `recur_day` and `recur_until`; `on_repeat` is called when it
 /// changes. With `remind` (also the due date field) a Remind me section follows,
 /// submitted as the field `remind_at`; `on_remind` is called when it changes.
-/// The month calendar closes on a pointer press outside the field (AS-64).
+/// The month calendar closes on a pointer press outside the field and its label
+/// (AS-64), and on Escape, which then closes nothing else.
 #[component]
 pub fn DateField(
     label: &'static str,
@@ -638,9 +640,16 @@ pub fn DateField(
 ) -> impl IntoView {
     let open = RwSignal::new(false);
     let field_ref = NodeRef::<html::Div>::new();
+    let label_ref = NodeRef::<html::Label>::new();
+    // The label counts as inside: a click on it is also a click on the button, which
+    // closes the calendar. Closed by the press already, that click would open it again.
     browser::close_on_press_outside(open, move || {
-        vec![field_ref.get_untracked().map(Into::into)]
+        vec![
+            field_ref.get_untracked().map(Into::into),
+            label_ref.get_untracked().map(Into::into),
+        ]
     });
+    browser::close_on_escape(open, move || field_ref.get_untracked().map(Into::into));
     let button_id = format!("{name}_button");
     let repeat_id = format!("{name}_repeat");
     let remind_id = format!("{name}_remind");
@@ -659,7 +668,7 @@ pub fn DateField(
         }
     });
     view! {
-        <label for=button_id.clone()>{label}</label>
+        <label for=button_id.clone() node_ref=label_ref>{label}</label>
         <div class="date-field" node_ref=field_ref>
             <input name=name type="hidden" value=move || value.get()/>
             {repeat_fields}

@@ -374,6 +374,50 @@ pub fn close_on_press_outside(
     on_cleanup(move || handle.remove());
 }
 
+/// While `open` is true, Escape sets it to false and does nothing else, wherever the
+/// focus is: a dialog or popover around it stays open (the next Escape closes that
+/// one). Then the focus goes to the first `.date-value` button in `field`. It listens
+/// in the capture phase, before the elements around it see the key; the listener is
+/// removed with the component.
+#[cfg(feature = "hydrate")]
+pub fn close_on_escape(
+    open: leptos::prelude::RwSignal<bool>,
+    field: impl Fn() -> Option<leptos::web_sys::Element> + 'static,
+) {
+    use leptos::{
+        prelude::*,
+        wasm_bindgen::{JsCast, closure::Closure},
+        web_sys::{HtmlElement, KeyboardEvent},
+    };
+    let listener = Closure::<dyn Fn(KeyboardEvent)>::new(move |ev: KeyboardEvent| {
+        if ev.key() != "Escape" || !open.try_get_untracked().unwrap_or(false) {
+            return;
+        }
+        ev.prevent_default();
+        ev.stop_propagation();
+        open.set(false);
+        let button = field().and_then(|el| el.query_selector(".date-value").ok().flatten());
+        if let Some(button) = button.and_then(|el| el.dyn_into::<HtmlElement>().ok()) {
+            let _ = button.focus();
+        }
+    });
+    let _ = window().add_event_listener_with_callback_and_bool(
+        "keydown",
+        listener.as_ref().unchecked_ref(),
+        true,
+    );
+    let listener = StoredValue::new_local(Some(listener));
+    on_cleanup(move || {
+        if let Some(listener) = listener.try_update_value(Option::take).flatten() {
+            let _ = window().remove_event_listener_with_callback_and_bool(
+                "keydown",
+                listener.as_ref().unchecked_ref(),
+                true,
+            );
+        }
+    });
+}
+
 #[cfg(feature = "hydrate")]
 pub use imp::*;
 
@@ -456,6 +500,12 @@ mod noop {
     pub fn close_on_press_outside(
         _: leptos::prelude::RwSignal<bool>,
         _: impl Fn() -> Vec<Option<Element>> + 'static,
+    ) {
+    }
+    /// No-op outside the browser: there are no keys on the server.
+    pub fn close_on_escape(
+        _: leptos::prelude::RwSignal<bool>,
+        _: impl Fn() -> Option<Element> + 'static,
     ) {
     }
 }
