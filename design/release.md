@@ -43,7 +43,7 @@ is described in [deployment.md](deployment.md) "Image".
 
 The release workflow calls it as the job `checks`, and `image` needs that job, so nothing is published when a check fails. Pull requests run it directly. It is a file of its own so that the release workflow never has a pull-request trigger: the checks run code nobody has reviewed yet, so they get no secrets, no environment and only `contents: read`. Nothing they build or cache is used in the image.
 
-The toolchain is `stable`, so a new Rust version can bring new warnings that stop a release until they are fixed. When a test fails with `HANG:` (`conventions.md`, "Page renders that hang in tests"), use "Re-run failed jobs".
+The toolchain is `stable`, so a new Rust version can bring new warnings that stop a release until they are fixed.
 
 ## Job layout
 

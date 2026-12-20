@@ -7,7 +7,8 @@ use axum::{
     middleware::{from_fn, from_fn_with_state},
 };
 use leptos::prelude::*;
-use leptos_axum::{LeptosRoutes, generate_route_list};
+use leptos_axum::{AxumRouteListing, LeptosRoutes, generate_route_list};
+use std::sync::LazyLock;
 
 use crate::{
     app::{App, shell},
@@ -18,6 +19,11 @@ use crate::{
     backup, health, security_headers,
 };
 
+/// The app's pages. Generated once per process: while Leptos generates the list, it
+/// stops data loading in the whole process, and a page rendered at that moment never
+/// completes (`design/conventions.md`, "Generating the route list").
+static ROUTES: LazyLock<Vec<AxumRouteListing>> = LazyLock::new(|| generate_route_list(App));
+
 /// Builds the router: pages, server functions, static files, backup and restore, and
 /// `/healthz`, with the session layer, the body limit and the security headers.
 pub fn build(auth_state: AuthState, leptos_options: LeptosOptions) -> Router {
@@ -27,7 +33,7 @@ pub fn build(auth_state: AuthState, leptos_options: LeptosOptions) -> Router {
     Router::new()
         .leptos_routes_with_context(
             &leptos_options,
-            generate_route_list(App),
+            ROUTES.clone(),
             move || provide_context(context_state.clone()),
             {
                 let leptos_options = leptos_options.clone();

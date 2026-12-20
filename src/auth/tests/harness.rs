@@ -20,35 +20,6 @@ use crate::auth::{middleware::BODY_LIMIT_BYTES, service::AuthState};
 /// The host the requests claim to be sent to; a matching `Origin` passes the check.
 pub(crate) const HOST: &str = "app.test";
 
-/// Process-wide lock for server-side page renders; see [`serialize_page_renders`].
-pub(crate) static SSR_LOCK: std::sync::LazyLock<std::sync::Arc<tokio::sync::Mutex<()>>> =
-    std::sync::LazyLock::new(Default::default);
-
-thread_local! {
-    /// The render lock held by this test's thread until the thread ends.
-    static SSR_HELD: std::cell::RefCell<Option<tokio::sync::OwnedMutexGuard<()>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Makes the calling test the only one rendering pages, until its thread ends.
-///
-/// Leptos keeps process-global state while it renders a page (`AsyncTransition`
-/// in `reactive_graph::transition`, used by `leptos_router`'s route matching), and
-/// concurrent renders on several threads can leave a response body that never
-/// completes. Production serves requests concurrently on one runtime, but the
-/// test harness runs many tests (each with its own runtime and thread) at once,
-/// so page renders are serialised here. Held until the thread exits so that
-/// background render tasks of this test are over before the next test renders.
-/// A hang is still possible, rarely (`design/conventions.md`, "Page renders that
-/// hang in tests").
-pub(crate) async fn serialize_page_renders() {
-    if SSR_HELD.with(|held| held.borrow().is_some()) {
-        return;
-    }
-    let guard = SSR_LOCK.clone().lock_owned().await;
-    SSR_HELD.with(|held| *held.borrow_mut() = Some(guard));
-}
-
 /// Upper bound for one request including its streamed body.
 pub(crate) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -201,9 +172,6 @@ pub(crate) async fn send(router: &Router, call: Call<'_>) -> Reply {
     req.extensions_mut().insert(ConnectInfo(
         call.peer.parse::<std::net::SocketAddr>().unwrap(),
     ));
-    if call.method == "GET" {
-        serialize_page_renders().await;
-    }
     let label = format!("{} {}", call.method, call.path);
     // The whole exchange, including reading the (streamed) body, is bounded, so a
     // response that never completes fails the test instead of blocking the suite.

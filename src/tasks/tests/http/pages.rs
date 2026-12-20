@@ -351,8 +351,6 @@ async fn full_page_renders_500_items(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    // Wait for the render lock first, so only the render itself is timed.
-    super::serialize_page_renders().await;
     let started = std::time::Instant::now();
     let reply = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
@@ -780,7 +778,6 @@ async fn password_changed_notice_is_in_the_task_page(pool: PgPool) {
 #[sqlx::test]
 async fn repeat_and_reminder_lists_are_not_restored_by_the_browser(pool: PgPool) {
     let token = login(&pool).await;
-    super::serialize_page_renders().await;
     let reply = send(&super::app(&pool), Call::get("/").session(&token)).await;
     let html = markup(&reply.body);
     // The opening tag of the list that holds the option `label`.
@@ -803,7 +800,6 @@ async fn repeat_and_reminder_lists_are_not_restored_by_the_browser(pool: PgPool)
 #[sqlx::test]
 async fn create_form_always_shows_the_repeat_section_under_the_due_date(pool: PgPool) {
     let token = login(&pool).await;
-    super::serialize_page_renders().await;
     let reply = send(&super::app(&pool), Call::get("/").session(&token)).await;
     assert_eq!(reply.status, StatusCode::OK);
     let html = markup(&reply.body);
