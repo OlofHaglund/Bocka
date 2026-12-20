@@ -141,8 +141,8 @@ fn markers_per_phase() {
     }
 }
 
-/// templates.md: before start − N, start_day the start, during start + N, after
-/// end + 1 + N (0 = the day after the end); no number is no due date.
+/// templates.md: before start − N, start_day the start, during start + N (at
+/// most the end), after end + 1 + N (0 = the day after the end); no number is no due date.
 #[test]
 fn line_due_per_phase() {
     let (s, e) = (d(2027, 1, 10), d(2027, 1, 16));
@@ -219,6 +219,36 @@ fn line_due_per_phase() {
             let due = phase.line_due(Some(n), s, e).unwrap().to_string();
             assert!(phase.fits(&due, &st, &en), "{phase:?} {n} {due}");
         }
+    }
+}
+
+/// templates.md "Using an event template": a During line is due on start + N but at
+/// most on the event's last day, because the event may be shorter than the
+/// template; no number is still no due date, and the other phases do not change.
+#[test]
+fn line_due_in_an_event_shorter_than_the_template() {
+    let start = d(2027, 1, 30);
+    let (three, one) = (d(2027, 2, 1), start);
+    let cases = [
+        // Before, exactly on and past the end of a three-day event.
+        (Phase::During, Some(1), three, Some("2027-01-31")),
+        (Phase::During, Some(2), three, Some("2027-02-01")),
+        (Phase::During, Some(3), three, Some("2027-02-01")),
+        (Phase::During, Some(365), three, Some("2027-02-01")),
+        (Phase::During, None, three, None),
+        // A one-day event.
+        (Phase::During, Some(0), one, Some("2027-01-30")),
+        (Phase::During, Some(1), one, Some("2027-01-30")),
+        (Phase::During, None, one, None),
+        // The other phases, with numbers larger than the event is long.
+        (Phase::Before, Some(6), one, Some("2027-01-24")),
+        (Phase::StartDay, Some(0), one, Some("2027-01-30")),
+        (Phase::After, Some(0), one, Some("2027-01-31")),
+        (Phase::After, Some(6), three, Some("2027-02-08")),
+    ];
+    for (phase, days, end, want) in cases {
+        let got = due(phase, days, start, end);
+        assert_eq!(got.as_deref(), want, "{phase:?} {days:?} until {end}");
     }
 }
 

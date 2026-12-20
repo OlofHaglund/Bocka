@@ -93,8 +93,9 @@ team (AS-68 in [known-gaps.md](../known-gaps.md)).
   number of days: `before` N days before the start (as today; N 0–365),
   `start_day` (no number; due on the start), `during` N days after the start
   (0 to length − 1; `template_offset` otherwise), `after` N days after the end
-  (0–365, 0 = the day after the end). Using the template writes the phase
-  rows for the created tasks. **Save as template** from an event takes each
+  (0–365, 0 = the day after the end). Used for an event that is
+  shorter than the template, a `during` task is due at the latest on the last
+  day. Using the template writes the phase rows for the created tasks. **Save as template** from an event takes each
   task's phase and computes N from its due date for that phase (a due date
   that does not fit the phase, or none, gives a line with no date).
   Stored as `event_template_tasks.phase` (new column, default `before`, same

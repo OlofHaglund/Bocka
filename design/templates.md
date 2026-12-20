@@ -89,7 +89,9 @@ Templates are listed by their text, ignoring case; duplicates are allowed.
   the line's text and tags plus **all the event's tags** (so the task is part
   of the event; duplicates once; more than 10 tags in all is `tag_count`), due
   by the line's phase (Before start − N, On the start day the start, During
-  start + N, After end + 1 + N; none when the line has no number), no start
+  start + N but at most the event's last day, because the event may be shorter
+  than the template (owner decision, 2026-12-20), After end + 1 + N; none when
+  the line has no number), no start
   date, no rule, no reminder, and the line's phase stored for the event (no
   row for Before). All or nothing: a task or tag limit (`task_total`, `task_limit`,
   `tag_limit`, `tag_rate`) fails the whole create and nothing is written. The
