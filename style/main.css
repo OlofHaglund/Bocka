@@ -815,3 +815,32 @@ button.task-parent {
   text-align: left;
   overflow-wrap: anywhere;
 }
+
+/* The user guide at /doc (DOC001, design/documentation.md): the list of pages next
+   to the text; under it on a narrow screen, with a link to it at the top. */
+.doc-layout {
+  display: grid;
+  grid-template-columns: 14rem minmax(0, 1fr);
+  gap: 1.5rem;
+  max-width: 64rem;
+  margin: 1rem auto;
+}
+.doc-sub-page { padding-left: 1rem; }
+.doc-bar { display: flex; gap: 1rem; margin: 0 0 1rem; }
+.doc-menu-link { display: none; }
+.doc-text {
+  padding: 0 1.5rem 0.5rem;
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.doc-text code { padding: 0 0.2rem; font-size: 0.875em; background: var(--bg); border-radius: 3px; }
+.doc-text pre { padding: 0.75rem; overflow-x: auto; background: var(--bg); border-radius: 4px; }
+.doc-text pre code { padding: 0; overflow-wrap: normal; background: transparent; }
+@media (max-width: 700px) {
+  .doc-layout { grid-template-columns: minmax(0, 1fr); }
+  .doc-menu { order: 2; }
+  .doc-menu-link { display: inline; }
+  .doc-text { padding: 0 1rem 0.5rem; }
+}

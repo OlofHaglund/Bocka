@@ -23,7 +23,7 @@ The settings page (APP001–APP007, APP009). It replaces the inactive settings i
 | Appearance (APP007) | "Theme" with three choices: System (default), Light, Dark. |
 | Old events (EV005) | The events hidden from the pane, and "Remove hidden events". |
 | Log out (APP004) | Text "Log out on this device." and a "Log out" button (the existing `logout` server function); under it "Log out on all other devices". |
-| About (APP009) | "Bocka version 0.3.0" (the running version). |
+| About (APP009) | "Bocka version 0.3.0" (the running version) and a link to its documentation (DOC001). |
 
 Banners at the top of the right pane, as on `/`: `?notice=` (password
 changed, backup restored with counts) and `?error=` codes.
@@ -138,7 +138,8 @@ events". The rest was chosen by the team.
 
 ## About (APP009)
 
-- The last section, text only: "Bocka version " and the version in `Cargo.toml`,
+- The last section: the link "Documentation for this version" to `/doc`
+  ([documentation.md](documentation.md)) and the text "Bocka version " and the version in `Cargo.toml`,
   put in at build time, the same number as `app_version` in a backup.
 - An image built from `main` between two releases shows the number of the last
   release (chosen by the team; the number changes in the release commit).

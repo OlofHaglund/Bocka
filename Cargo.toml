@@ -53,6 +53,8 @@ ssr = [
     "dep:serde_json",
     "dep:web-push-native",
     "dep:reqwest",
+    # The user guide (DOC001) is rendered to HTML on the server only.
+    "pulldown-cmark/html",
     "leptos/ssr",
     "leptos_meta/ssr",
     "leptos_router/ssr",

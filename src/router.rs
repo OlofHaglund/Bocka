@@ -16,7 +16,7 @@ use crate::{
         middleware::{BODY_LIMIT_BYTES, session_layer},
         service::AuthState,
     },
-    backup, health, security_headers,
+    backup, docs, health, security_headers,
 };
 
 /// The app's pages. Generated once per process: while Leptos generates the list, it
@@ -24,8 +24,8 @@ use crate::{
 /// completes (`design/conventions.md`, "Generating the route list").
 static ROUTES: LazyLock<Vec<AxumRouteListing>> = LazyLock::new(|| generate_route_list(App));
 
-/// Builds the router: pages, server functions, static files, backup and restore, and
-/// `/healthz`, with the session layer, the body limit and the security headers.
+/// Builds the router: pages, server functions, static files, backup and restore, the
+/// user guide and `/healthz`, with the session layer, the body limit and the security headers.
 pub fn build(auth_state: AuthState, leptos_options: LeptosOptions) -> Router {
     let pool = auth_state.pool.clone();
     // Server functions get the pool, hashing service and proxy setting as context.
@@ -52,6 +52,8 @@ pub fn build(auth_state: AuthState, leptos_options: LeptosOptions) -> Router {
         // Backup download and restore upload (APP001, APP002): merged after the
         // 128 KB limit so only the restore route has its own, larger one.
         .merge(backup::router(auth_state.clone()))
+        // The user guide of this version (DOC001).
+        .merge(docs::router())
         .layer(from_fn_with_state(auth_state, session_layer))
         .merge(health::router(pool))
         // Outermost: every response, including static files and `/healthz`.

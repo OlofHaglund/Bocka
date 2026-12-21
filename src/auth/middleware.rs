@@ -43,7 +43,8 @@ pub async fn session_layer(
     let token = session::token_from_headers(req.headers());
     let auth = lookup(&state, token.as_deref()).await;
     let path = req.uri().path().to_owned();
-    if req.method() == Method::GET {
+    // HEAD on the user guide would tell the length of a page, and so the version.
+    if req.method() == Method::GET || (req.method() == Method::HEAD && is_documentation(&path)) {
         let set_up = is_set_up(&state).await;
         if let Some(target) = page_redirect(req.method(), &path, set_up, auth.is_some()) {
             let mut response = Redirect::temporary(target).into_response();
@@ -108,7 +109,7 @@ fn harden_private_response(response: &mut Response) {
 
 /// True for responses that depend on the login state or carry credentials: the
 /// home page `/`, the setup, login, settings, templates and change-password pages, the backup
-/// and restore routes and the server functions under `/api/`.
+/// and restore routes, the user guide (DOC001) and the server functions under `/api/`.
 pub fn is_private(path: &str) -> bool {
     matches!(
         path,
@@ -120,6 +121,12 @@ pub fn is_private(path: &str) -> bool {
             | "/settings/backup.json"
             | "/settings/restore"
     ) || path.starts_with("/api/")
+        || is_documentation(path)
+}
+
+/// True for the user guide: `/doc` and everything under it (DOC001).
+fn is_documentation(path: &str) -> bool {
+    path == "/doc" || path.starts_with("/doc/")
 }
 
 /// Looks the token up; database trouble is logged and treated as logged out.
@@ -149,7 +156,7 @@ async fn is_set_up(state: &AuthState) -> bool {
 /// `design/login-screen.md`). Before setup every page goes to `/setup`, except
 /// `/setup` itself, `/healthz`, the static files of the installed app (`/sw.js`, the
 /// manifest, the offline page, `/icons/`; APP008), `/pkg/` and `/api/`. After setup `/setup` and
-/// `/login` lead away when they are not needed, `/`, `/settings`, `/templates` and `/password` need a login,
+/// `/login` lead away when they are not needed, `/`, `/settings`, `/templates`, `/password` and the user guide under `/doc` need a login,
 /// and `/password` leads on to `/settings` (AU007, APP003).
 pub fn page_redirect(
     method: &Method,
@@ -157,7 +164,7 @@ pub fn page_redirect(
     set_up: bool,
     logged_in: bool,
 ) -> Option<&'static str> {
-    if method != Method::GET {
+    if method != Method::GET && !(method == Method::HEAD && is_documentation(path)) {
         return None;
     }
     if !set_up {
@@ -178,6 +185,7 @@ pub fn page_redirect(
         ("/setup", false) => Some("/login"),
         ("/setup" | "/login", true) => Some("/"),
         ("/" | "/password" | "/settings" | "/templates", false) => Some("/login"),
+        (path, false) if is_documentation(path) => Some("/login"),
         ("/password", true) => Some("/settings"),
         _ => None,
     }

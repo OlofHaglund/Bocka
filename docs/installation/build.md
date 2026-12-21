@@ -4,6 +4,8 @@ nav_order: source
 parent: Installation
 ---
 
+# Build from source
+
 These instructions assume you run Fedora.
 
 ```bash

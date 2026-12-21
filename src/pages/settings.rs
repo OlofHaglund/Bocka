@@ -232,13 +232,15 @@ fn LogoutSection() -> impl IntoView {
     }
 }
 
-/// About (APP009): the running version, taken from `Cargo.toml` at build time.
+/// About (APP009): the running version, taken from `Cargo.toml` at build time, and
+/// the link to its user guide (DOC001), which is not a page of the client-side router.
 #[component]
 fn AboutSection() -> impl IntoView {
     view! {
         <section aria-labelledby="about-heading">
             <h2 id="about-heading">"About"</h2>
             <p>{concat!("Bocka version ", env!("CARGO_PKG_VERSION"))}</p>
+            <p><a href="/doc" rel="external">"Documentation for this version"</a></p>
         </section>
     }
 }
