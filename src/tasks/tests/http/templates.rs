@@ -1115,6 +1115,50 @@ async fn pane_has_the_templates_link(pool: PgPool) {
     }
 }
 
+/// DOC001: on every page with the pane its footer has the links to the templates, the
+/// documentation and the settings, in this order. The one to `/doc` is there once,
+/// leaves the client-side router (`rel="external"`), has a name, a decorative icon,
+/// and is never the current page.
+#[sqlx::test]
+async fn pane_has_the_documentation_link(pool: PgPool) {
+    let token = login(&pool).await;
+    let router = super::app(&pool);
+    for (path, outside) in [
+        ("/", 0),
+        ("/?view=all", 0),
+        // The link in About.
+        ("/settings", 1),
+        ("/templates", 0),
+    ] {
+        let r = send(&router, Call::get(path).session(&token)).await;
+        assert_eq!(r.status, StatusCode::OK, "{path}");
+        let html = markup(&r.body);
+        assert_eq!(html.matches("class=\"pane-footer\"").count(), 1, "{path}");
+        let (_, footer) = html.split_once("class=\"pane-footer\"").unwrap();
+        let footer = footer.split("</div>").next().unwrap();
+        let links: Vec<&str> = tags(footer)
+            .into_iter()
+            .filter(|t| t.starts_with("a "))
+            .collect();
+        let hrefs: Vec<_> = links.iter().map(|t| attr(t, "href").unwrap()).collect();
+        assert_eq!(hrefs, ["/templates", "/doc", "/settings"], "{path}");
+        assert_eq!(
+            html.matches("href=\"/doc\"").count(),
+            1 + outside,
+            "{path}: only one in the pane"
+        );
+        let link = links[1];
+        assert_eq!(attr(link, "rel"), Some("external"), "{path}: {link}");
+        assert_eq!(attr(link, "aria-label"), Some("Documentation"), "{path}");
+        assert!(!link.contains("aria-current"), "{path}: {link}");
+        let (_, inside) = footer.split_once(link).unwrap();
+        let inside = inside.split("</a>").next().unwrap();
+        let svg = tag_with(inside, "svg").expect("the icon");
+        assert_eq!(attr(svg, "aria-hidden"), Some("true"), "{path}: {svg}");
+        assert_eq!(attr(svg, "focusable"), Some("false"), "{path}: {svg}");
+    }
+}
+
 /// TK008 "Rendering": the create form has the templates button with its ARIA.
 #[sqlx::test]
 async fn create_form_has_the_templates_button(pool: PgPool) {

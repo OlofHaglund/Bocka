@@ -136,6 +136,96 @@ fn pages_have_the_title_and_text_of_their_file() {
     }
 }
 
+/// The value of `key` in the front matter of a file.
+fn front_matter_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines()
+        .skip(1)
+        .take_while(|line| *line != "---")
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
+        .map(str::trim)
+}
+
+/// The place of a page among its neighbours on the public site (Just the Docs):
+/// numbers before words, words by the alphabet, no `nav_order` last, then the title.
+#[derive(Debug, PartialEq, PartialOrd)]
+enum NavOrder {
+    /// A number, such as `4.1`.
+    Number(f64),
+    /// A word.
+    Word(String),
+    /// No `nav_order`.
+    Missing,
+}
+
+/// The files of the guide in the order of the public site's menu, from the front matter
+/// of the files in `docs/`: the pages without a `parent`, each followed by its children.
+fn files_in_menu_order() -> Vec<String> {
+    let mut files = Vec::new();
+    markdown_files(&docs_dir(), "", &mut files);
+    // (parent, order, title, file)
+    let mut pages: Vec<(Option<String>, NavOrder, String, String)> = files
+        .into_iter()
+        .map(|file| {
+            let text = std::fs::read_to_string(docs_dir().join(&file)).unwrap();
+            let field = |key| front_matter_field(&text, key);
+            let order = match field("nav_order") {
+                Some(value) => value
+                    .parse()
+                    .map_or_else(|_| NavOrder::Word(value.to_owned()), NavOrder::Number),
+                None => NavOrder::Missing,
+            };
+            let title = field("title").expect("a title").to_owned();
+            (field("parent").map(str::to_owned), order, title, file)
+        })
+        .collect();
+    pages.sort_by(|a, b| (&a.1, &a.2).partial_cmp(&(&b.1, &b.2)).unwrap());
+    let mut ordered = Vec::new();
+    for (_, _, title, file) in pages.iter().filter(|page| page.0.is_none()) {
+        ordered.push(file.clone());
+        let children = pages.iter().filter(|page| page.0.as_ref() == Some(title));
+        ordered.extend(children.map(|page| page.3.clone()));
+    }
+    // A page with an unknown parent, or below a child, would be missing.
+    assert_eq!(ordered.len(), pages.len(), "{ordered:?} of {pages:?}");
+    ordered
+}
+
+/// The menu has the order of the public site's menu, taken from the front matter
+/// (owner, `design/documentation.md` "Pages").
+#[test]
+fn the_menu_has_the_order_of_the_public_site() {
+    assert!(NavOrder::Number(10.0) > NavOrder::Number(9.5));
+    assert!(NavOrder::Word("a".into()) > NavOrder::Number(10.0));
+    assert!(NavOrder::Word("b".into()) > NavOrder::Word("a".into()));
+    let pages: Vec<&str> = PAGES.iter().map(|page| page.file).collect();
+    assert_eq!(pages, files_in_menu_order());
+    // The same in words, so that a mistake in the rule above shows.
+    let names = [
+        "bocka",
+        "installation/index",
+        "installation/debian",
+        "installation/docker",
+        "installation/podman",
+        "installation/build",
+        "installation/app",
+        "tasks",
+        "views",
+        "events",
+        "templates",
+        "settings",
+    ];
+    assert_eq!(pages, names.map(|name| format!("{name}.md")));
+    // The rendered menu.
+    let html = document("x", "", None, Theme::System);
+    let nav = html.split("<nav").nth(1).unwrap();
+    let nav = nav.split("</nav>").next().unwrap();
+    let want = names.map(|name| match name {
+        "bocka" => "/doc".to_owned(),
+        name => format!("/doc/{}", name.strip_suffix("/index").unwrap_or(name)),
+    });
+    assert_eq!(attributes(nav, "href"), want);
+}
+
 /// DOC001-A4: every relative link that is written in the guide leads to a page, is
 /// rendered as a link to it, and its heading exists there.
 #[test]
@@ -613,8 +703,9 @@ async fn pages_use_the_theme_of_the_cookie(pool: PgPool) {
     }
 }
 
-/// About in the settings links to `/doc`, as an address outside the client-side
-/// router (`rel="external"`).
+/// About in the settings links to `/doc` once, as an address outside the client-side
+/// router (`rel="external"`). The link in the left pane is tested in
+/// `tasks/tests/http/templates.rs`.
 #[sqlx::test]
 async fn the_settings_link_to_the_documentation(pool: PgPool) {
     let token = login(&pool).await;
@@ -633,5 +724,5 @@ async fn the_settings_link_to_the_documentation(pool: PgPool) {
         link.contains(">Documentation for this version</a>"),
         "{link}"
     );
-    assert_eq!(reply.body.matches("href=\"/doc\"").count(), 1);
+    assert_eq!(about.matches("href=\"/doc\"").count(), 1);
 }

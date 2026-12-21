@@ -3293,6 +3293,28 @@ def guide(t):
         b.wait_path("/")
         b.hydrated()
         b.wait("the pane", "paneLink('Today')")
+    icon = "document.querySelector('.pane-footer .docs-icon')"
+    with t.step("the book in the left pane opens the guide from the home page"):
+        b.expect("templates, documentation, settings, side by side",
+                 "((links) => links.map((el) => el.ariaLabel).join() === 'Templates,Documentation,Settings'"
+                 " && links.every((el) => seen(el) && el.getBoundingClientRect().top === links[0].getBoundingClientRect().top))"
+                 "(all('.pane-footer a'))")
+        b.js("void (window.__before = true)")
+        b.click("the book", icon)
+        b.wait_equal("the address, the marked page and the heading", ["/doc", "Bocka", "Bocka"], here)
+        b.expect("it is a page of its own", "!window.__before && !document.querySelector('script, .home-layout')")
+    with t.step("in a narrow window the book is in the menu"):
+        try:
+            b.resize(500, 800)
+            b.go()
+            b.wait("the window is narrow", "innerWidth <= 700")
+            b.expect("the book is hidden", f"!seen({icon})")
+            b.click("the hamburger", "document.getElementById('menu-button')")
+            b.wait("the book is shown", f"seen({icon})")
+            b.click("the book", icon)
+            b.wait_equal("the address, the marked page and the heading", ["/doc", "Bocka", "Bocka"], here)
+        finally:
+            b.resize(1200, 900)
 
 
 def password(t):

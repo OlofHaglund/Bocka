@@ -9,7 +9,7 @@ As a user I want to be able to reach the documentation for my version of the app
 As a repository maintainer I want to host the latest version of the documentation on GitHub Pages.
 
 ### Decisions
-Design in [documentation.md](../design/documentation.md). Chosen by the team: `/doc` needs a login like the other pages, and the About section of the settings links to it. User story #2 is already in place: GitHub Pages publishes `docs/` from `main`.
+Design in [documentation.md](../design/documentation.md). Chosen by the team: `/doc` needs a login like the other pages, and the About section of the settings links to it. Owner: a button in the left pane leads there too ([Left-Pane.md](../design/Left-Pane.md)). User story #2 is already in place: GitHub Pages publishes `docs/` from `main`.
 
 ## Abuse Cases
 
@@ -60,4 +60,4 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 - Unknown names, `/doc/tasks.md`, `/doc/../settings`, encoded dot segments, and names with markup or a NUL are 404 and don't repeat the name.
 - Raw HTML and `javascript:` links in a page are not rendered as HTML or links.
 - The answers are `private, no-store`, have the security headers and use the theme of the cookie.
-- The settings page links to `/doc` in About.
+- The settings page links to `/doc` in About, and the left pane between the templates and settings icons on every page that has the pane.

@@ -41,20 +41,21 @@ macro_rules! page {
     };
 }
 
-/// Every page, in the order of the menu. A new file in `docs/` is added here.
+/// Every page, in the order of the menu: the same as on the public site, which sorts by
+/// `nav_order` (numbers, then words) and then by title. A new file in `docs/` is added here.
 pub const PAGES: [Page; 12] = [
     page!("bocka.md", ""),
+    page!("installation/index.md", "installation"),
+    page!("installation/debian.md", "installation/debian"),
+    page!("installation/docker.md", "installation/docker"),
+    page!("installation/podman.md", "installation/podman"),
+    page!("installation/build.md", "installation/build"),
+    page!("installation/app.md", "installation/app"),
     page!("tasks.md", "tasks"),
     page!("views.md", "views"),
     page!("events.md", "events"),
     page!("templates.md", "templates"),
     page!("settings.md", "settings"),
-    page!("installation/index.md", "installation"),
-    page!("installation/docker.md", "installation/docker"),
-    page!("installation/podman.md", "installation/podman"),
-    page!("installation/debian.md", "installation/debian"),
-    page!("installation/build.md", "installation/build"),
-    page!("installation/app.md", "installation/app"),
 ];
 
 /// The rendered text of every page, in the order of [`PAGES`].

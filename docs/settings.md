@@ -37,4 +37,4 @@ If someone else may know your password, change it instead under **Change passwor
 
 The version of Bocka that is running is at the bottom of the settings, under **About**. Compare it with the [newest release](https://github.com/OlofHaglund/Bocka/releases) to see if there is an update, and mention it when you report a problem.
 
-**Documentation for this version** next to it opens this guide on your own server, at `/doc`. It always describes the version you run and works without the internet. The guide on [bocka.olofhaglund.name](https://bocka.olofhaglund.name/) describes the newest version.
+**Documentation for this version** next to it opens this guide on your own server, at `/doc`. So does the book icon at the bottom of the left pane. It always describes the version you run and works without the internet. The guide on [bocka.olofhaglund.name](https://bocka.olofhaglund.name/) describes the newest version.

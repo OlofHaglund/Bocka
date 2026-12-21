@@ -12,9 +12,9 @@ Both use the same Markdown files. The rest of this page is about `/doc`, and was
 ## Pages
 
 - `src/docs.rs` builds the files into the program with `include_str!`. No file is read while the server runs, and the image needs nothing extra.
-- `PAGES` is the fixed list of pages, in the order of the menu. **A new file in `docs/` needs a line there**; a test fails without it.
+- `PAGES` is the fixed list of pages, in the order of the menu. The order is the one of the public site (owner): by `nav_order`, numbers before words, then by title, with the pages of a `parent` under it. **A new file in `docs/` needs a line there**; a test fails without it.
 - `docs/bocka.md` is `/doc`, `docs/tasks.md` is `/doc/tasks`, `docs/installation/index.md` is `/doc/installation` and `docs/installation/docker.md` is `/doc/installation/docker`. A slash at the end is ignored. Anything else is a 404 page with the menu, which does not repeat the name.
-- The title comes from the front matter (`title:`). The other fields are only for GitHub Pages.
+- The title comes from the front matter (`title:`). The app does not read the other fields; the order of `PAGES` has to follow them.
 
 ## Rendering
 
@@ -27,5 +27,9 @@ Both use the same Markdown files. The rest of this page is about `/doc`, and was
 
 - `/doc` needs a login, like the other pages: it shows the version, which is not shown to others ([settings.md](settings.md) "About"). Someone who can't log in has the public site.
 - The answers are `private, no-store`, so an upgrade never shows an old page.
-- The way there is the link "Documentation for this version" under About in the settings.
+- The way there is the book icon at the bottom of the left pane, between templates and settings (owner, [Left-Pane.md](Left-Pane.md)), named "Documentation", and the link "Documentation for this version" under About in the settings.
 - "Offline" means without the internet, not without the server: the installed app stores no pages ([pwa.md](pwa.md)).
+
+## Later
+
+After 0.4.0, `/doc` is to be built with Jekyll and Just the Docs too (owner, 2026-12-21), so both places have one engine.
