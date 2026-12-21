@@ -1,8 +1,8 @@
-//! The settings page `/settings` (APP001 to APP007, `design/settings.md`): the left
-//! pane and, in the right pane, six sections in this order: Backup (a download
+//! The settings page `/settings` (APP001 to APP007, APP009 and EV005, `design/settings.md`): the left
+//! pane and, in the right pane, eight sections in this order: Backup (a download
 //! link), Restore (an upload form), Change password (the AU007 form), Notifications
-//! on this device (the switch, [`super::notifications`]), Appearance (the theme)
-//! and Log out.
+//! on this device (the switch, [`super::notifications`]), Appearance (the theme),
+//! Old events ([`super::old_events`]), Log out and About (the version).
 //!
 //! Banners at the top come from `?notice=` and `?error=` codes only; no request
 //! text is echoed and password fields are never refilled. The restore form is a plain
@@ -14,11 +14,13 @@ use leptos_router::hooks::use_query_map;
 
 use super::{
     UsernameField, browser, clear_on_answer,
+    completed::CompletedSection,
     context_menu::{ContextMenu, MenuState, MenuTarget},
     deleting::{ConfirmDeleteView, Deleting},
     event_dialog::{EventDialog, EventDialogState},
     left_pane::{LeftPane, MenuButton, PANE_ID},
     notifications::NotificationsSection,
+    old_events::OldEventsSection,
     pinning::{PinError, Pinning},
     tag_dialogs::{TagDialog, TagDialogState},
     template_menu::{TemplateSavedBanner, TemplateSaving},
@@ -230,7 +232,20 @@ fn LogoutSection() -> impl IntoView {
     }
 }
 
-/// `/settings`: the left pane next to the six sections. On mobile the pane is
+/// About (APP009): the running version, taken from `Cargo.toml` at build time, and
+/// the link to its user guide (DOC001), which is not a page of the client-side router.
+#[component]
+fn AboutSection() -> impl IntoView {
+    view! {
+        <section aria-labelledby="about-heading">
+            <h2 id="about-heading">"About"</h2>
+            <p>{concat!("Bocka version ", env!("CARGO_PKG_VERSION"))}</p>
+            <p><a href="/doc" rel="external">"Documentation for this version"</a></p>
+        </section>
+    }
+}
+
+/// `/settings`: the left pane next to the nine sections. On mobile the pane is
 /// behind the hamburger, as on the home page (`design/Home-Screen.md` "Mobile").
 #[component]
 pub fn SettingsPage() -> impl IntoView {
@@ -274,7 +289,10 @@ pub fn SettingsPage() -> impl IntoView {
                 <PasswordSection/>
                 <NotificationsSection/>
                 <ThemeSection/>
+                <OldEventsSection refresh=refresh today=today/>
+                <CompletedSection refresh=refresh/>
                 <LogoutSection/>
+                <AboutSection/>
             </div>
         </div>
         <ViewDialog state=view_dialog today=today/>

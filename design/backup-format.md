@@ -100,6 +100,17 @@ start, 0 on the start day (or `null`), days after the start (less than
 range for the phase is `template_offset`. The export leaves `phase` out for
 `before`.
 
+An event template's `length_days` is `null` (or missing) when the length differs from
+time to time (EV002, [templates.md](templates.md) "Events of unknown length"); it was
+required before 0.4.0, so an older app refuses a file with such a template.
+
+Subtasks in templates (TK015): a task template's optional `subtasks` is a list of texts
+(the template text rules, at most 50, `template_subtasks`); an event template line's
+optional `subtask: true` makes it a subtask of the line before it, with no
+`days_before` and no `phase` other than `before`, and not first (`template_subtask`).
+The export leaves both out when there are none. An older app ignores them, so the
+subtasks are lost when such a file is restored there.
+
 A task's `parent` (TK009, [subtasks.md](subtasks.md)) is an optional field added
 within version 1: the id of the task's parent when it is a subtask. The export
 leaves it out for a task without a parent; a file without it restores every
@@ -111,6 +122,11 @@ a task of the file (`backup_refs`, also for a malformed id), not the task itself
 cycle), the subtask must have no subtasks of its own (`subtask_depth`) and no
 `recurrence` (`subtask_recur`), and a parent has at most 50 subtasks (the 51st is
 `subtask_limit`).
+
+A task's `actions` (TK012, [actions.md](actions.md)) is an optional list added within
+version 1, in order; the export leaves it out when it is empty.
+So is its `timer_minutes` (TK013, [timer.md](timer.md)), a number from 1 to 1440. Whether
+a timer runs is not in the file. `title_before` (TK014) is an optional title.
 
 The `pinned_at` of a tag, view or event (VL004, [views.md](views.md) "Pinning") is
 an optional instant added within version 1: when it was pinned. The export leaves
@@ -137,7 +153,7 @@ tags with `/` included, TA003) and case uniqueness, view and event names and the
 event period, the limits (2000 tasks, 500 active, 100 tags counting the missing
 parents of sub tags that the restore creates (TA003), 10 tags per task
 or view, 20 views, 100 events), and the template
-rules of the template dialogs (text, offsets 0–365, length 1–366, at most 50 task
+rules of the template dialogs (text, offsets 0–365, length 1–366 or none, at most 50 task
 lines, event template names unique ignoring case, 100 task templates and 20 event
 templates; codes `template_*`). Also:
 

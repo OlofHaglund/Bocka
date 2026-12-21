@@ -132,6 +132,7 @@ pub fn LeftPane(
             </button>
             <div class="pane-footer">
                 <TemplatesLink current=templates_page/>
+                <DocsLink/>
                 <SettingsLink current=settings_current/>
             </div>
         </nav>
@@ -139,7 +140,7 @@ pub fn LeftPane(
 }
 
 /// One link of the pane with its context menu (right-click, long press, menu key):
-/// a custom view, an event with its dates, or a tag as `#name`. `current` is the
+/// a custom view, an event with its dates, or a tag. `current` is the
 /// value of the view being shown.
 fn pane_item(
     item: PinnedItem,
@@ -171,12 +172,14 @@ fn pane_item(
         ),
         PinnedItem::Tag(TagView { id, name }) => (
             format!("tag:{id}"),
-            format!("#{name}"),
+            name,
             None,
             MenuTarget::Tag { id, pinned },
         ),
     };
     let is_current = value == current;
+    // Among the pinned views only its look tells a tag from a view.
+    let class = (pinned && matches!(target, MenuTarget::Tag { .. })).then_some("task-tag");
     let on_key = target.clone();
     view! {
         <li data-menu=""
@@ -187,7 +190,7 @@ fn pane_item(
                         on_menu.run(request);
                     }
                 }>
-                {text}
+                <span class=class>{text}</span>
                 {dates.map(|dates| view! { <span class="muted pane-dates">{dates}</span> })}
             </a>
         </li>
@@ -231,6 +234,23 @@ fn TemplatesLink(current: bool) -> impl IntoView {
                 <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
                     stroke-linejoin="round"
                     d="M8 3h11a2 2 0 0 1 2 2v11 M5 7h11a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z M7 12h7 M7 16h5"/>
+            </svg>
+        </a>
+    }
+}
+
+/// The documentation icon: a link to the user guide at `/doc` (DOC001) with the
+/// accessible name "Documentation". The guide is not a page of the client-side
+/// router, hence `rel="external"`. The SVG (an open book) is decorative.
+#[component]
+fn DocsLink() -> impl IntoView {
+    view! {
+        <a href="/doc" rel="external" class="settings-icon docs-icon" aria-label="Documentation"
+            title="Documentation">
+            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+                <path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"
+                    stroke-linejoin="round"
+                    d="M12 6v14 M12 6a4 4 0 0 0-4-2H2v14h7a3 3 0 0 1 3 2 3 3 0 0 1 3-2h7V4h-6a4 4 0 0 0-4 2z"/>
             </svg>
         </a>
     }

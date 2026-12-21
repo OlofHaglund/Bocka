@@ -7,6 +7,7 @@
 //! harness. All instants are written as SQL timestamps and turned into Unix
 //! seconds by [`epoch`].
 
+mod action_notifications;
 mod notifications;
 mod real_push;
 mod sending;
@@ -1422,7 +1423,7 @@ fn the_service_worker_has_no_injection_sinks_and_opens_only_the_root() {
         "{}",
         &opens[0][..30]
     );
-    assert!(code.contains("showNotification(shown, { body: time })"));
+    assert!(code.contains("showNotification(shown, { body: time || body })"));
 }
 
 /// `/sw.js` is served as JavaScript, also before first-run setup (no redirect to

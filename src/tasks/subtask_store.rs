@@ -262,13 +262,17 @@ pub(super) async fn is_subtask(conn: &mut PgConnection, id: i64) -> Result<bool,
     )
 }
 
-/// How many subtasks of the task `parent` are open (unchecked).
-pub(super) async fn open_count(conn: &mut PgConnection, parent: i64) -> Result<i64, TaskError> {
+/// The open (unchecked) subtasks of the task `parent`, oldest first.
+pub(super) async fn open_subtasks(
+    conn: &mut PgConnection,
+    parent: i64,
+) -> Result<Vec<i64>, TaskError> {
     Ok(sqlx::query_scalar(
-        "SELECT count(*) FROM tasks WHERE parent_id = $1 AND completed_at IS NULL",
+        "SELECT id FROM tasks WHERE parent_id = $1 AND completed_at IS NULL
+          ORDER BY created_at, id",
     )
     .bind(parent)
-    .fetch_one(&mut *conn)
+    .fetch_all(&mut *conn)
     .await?)
 }
 

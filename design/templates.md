@@ -67,10 +67,10 @@ Templates are listed by their text, ignoring case; duplicates are allowed.
 | Field | Rule |
 |---|---|
 | Name | The event name rules (1–50 characters, no Cc/Cf). Unique among event templates, ignoring case (`template_name_taken`); it may equal a view or event name. |
-| Length | Days from the start to the end, both included: 1–366 (`template_length`). |
+| Length | Days from the start to the end, both included: 1–366 (`template_length`), or empty when it differs from time to time (owner, see "Events of unknown length"). |
 | Tags | 1–10 existing tags, chosen like in the create-event dialog (`event_tags`). Stored as references (`event_template_tags`), so they keep the tags from the orphan cleanup ([tags.md](tags.md)). |
 | Paused tasks | Recurring tasks to pause, as in the create-event checklist, without a limit. (One request holds 128 KB, so 500 pauses together with 50 lines of almost only emoji are refused and nothing is saved; ordinary text fits by far.) Stored as references; a deleted task drops out of the template (cascade). A task whose rule was removed is left out when the template is used. |
-| Tasks | 0–50 task lines (`template_tasks`). Each line: a text with `#tag` words (the task template text rules), a **phase** (EV001 phases, [events.md](events.md) "Phases": Before, On the start day, During, After; default Before; another word is `event_phase`) and a **number of days** for that phase, None for no due date or: Before N days before the start, 0–365 (0 = on the start day); On the start day 0 (due on the start; any other number is `template_offset`); During N days after the start, 0 to length − 1; After N days after the end, 0–365 (0 = the day after the end). Out of range is `template_offset`. Kept in the order entered. |
+| Tasks | 0–50 task lines (`template_tasks`). Each line: a text with `#tag` words (the task template text rules), a **phase** (EV001 phases, [events.md](events.md) "Phases": Before, On the start day, During, After; default Before; another word is `event_phase`) and a **number of days** for that phase, None for no due date or: Before N days before the start, 0–365 (0 = on the start day); On the start day 0 (due on the start; any other number is `template_offset`); During N days after the start, 0 to length − 1 (0–365 without a length); After N days after the end, 0–365 (0 = the day after the end). Out of range is `template_offset`. Kept in the order entered. |
 
 ### Using an event template
 
@@ -100,6 +100,22 @@ Templates are listed by their text, ignoring case; duplicates are allowed.
 - The tags and pauses actually used are the ones sent with the form, so a
   change in the dialog wins over the template.
 
+### Events of unknown length
+
+Owner: some events, such as business trips, last from a few days to a week, so a
+template may leave the length empty. Chosen by the team:
+
+- The dialog's label is "Length (days)" with the hint "Leave empty if it differs
+  from time to time." The Templates page shows "Any length".
+- Using such a template doesn't fill in the end date; it has to be chosen, as for an
+  event without a template. An end date that is filled in already stays, unless it
+  came from the length of a template chosen before.
+- Tasks in During that would come after the end are due on the last day, the rule
+  that already applies to an event shorter than its template.
+- "Save as template" from an event keeps that event's length; clear it under Edit.
+- Stored as `length_days` NULL. In a backup `length_days` is `null`
+  ([backup-format.md](backup-format.md)); a Bocka older than 0.4.0 refuses such a file.
+
 ### Save as template (from an event)
 
 - The event's context menu in the left pane (next to "Delete") and the event
@@ -117,27 +133,33 @@ Templates are listed by their text, ignoring case; duplicates are allowed.
 - Success shows "Saved as template." with a link to `/templates`.
 - Server function `save_event_as_template(event)` (dialog function).
 
-## Subtasks in templates (planned, TK015; not built)
+## Subtasks in templates (TK015)
 
-Owner decision: both kinds of template hold subtasks. The rest is the team's
-proposal, to be confirmed when the story is built, together with the EV002
-update about events of unknown length.
+Owner decisions: both kinds of template hold subtasks; "Save as template" includes
+them, the checked ones too, which are open in the new tasks; using a template creates
+them; they are edited on the Templates page. Chosen by the team:
 
-- One level, like [subtasks.md](subtasks.md). A subtask line has a text with
-  `#tag` words (the task template text rules) and, in an event template, its own
-  phase and days. In a task template it has a description and the two day offsets,
-  but no repeat rule and no reminder.
-- "Save as template" copies all subtasks, the completed ones too: next time
-  they need doing again. In an event template this covers the subtasks of each
-  task of the event; a subtask that is itself part of the event is saved once,
-  under its parent.
-- Using a template creates each parent and then its subtasks, in order, in the
-  same transaction.
-- In the edit dialogs every task line gets "Add subtask"; its subtask lines are
-  shown indented under it. "Choose tasks" brings a chosen task's subtasks along.
-- Limits: 50 subtasks in a task template; 50 lines in all in an event template.
-- Storage: a new migration. Backup: optional fields of version 1, missing means
-  no subtasks.
+- One level, like [subtasks.md](subtasks.md). A subtask line is only a text with
+  `#tag` words (the task template text rules), like "Add subtask" in the task's
+  dialog: no description, dates, repeat rule or reminder. "Save as template" keeps
+  the title and tags of each subtask only.
+- Task template: up to 50 subtasks (`template_subtasks`), in order, in the
+  "Subtasks" section of its dialog ("Add subtask", ×). The list shows "· N subtasks".
+- Event template: a subtask line comes after its task line (`sub\t\t<text>` in
+  `save_event_template`; first is `template_subtask`, as is one with days). It gets
+  the event's tags like every line, no due date, and no phase row. 50 lines in all,
+  subtasks counted. Every task line has "Add subtask"; removing it removes its
+  subtasks; a task line left empty drops its subtasks at Save. "Choose tasks" brings
+  a chosen task's subtasks along and counts them against the room.
+- "Save as template" from an event: each task of the event is followed by its
+  subtasks. A subtask that is part of the event is saved only under its parent; one
+  whose parent isn't part of the event is a task line of its own.
+- Use: parent and subtasks are created in order in one transaction, all or nothing,
+  with every task limit. The per-minute `task_rate` is checked once, for the
+  task itself; the tasks created count in the window, so the next use within a minute
+  may be refused.
+- Storage: `task_template_subtasks(template_id, position, text)` and
+  `event_template_tasks.subtask`. Backup: [backup-format.md](backup-format.md).
 
 ## Templates page (`/templates`)
 

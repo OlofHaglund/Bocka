@@ -258,7 +258,7 @@ async fn tag_names_are_never_in_urls_redirects_or_errors(pool: PgPool) {
     // Every link and form action of the page is built from handles, not names.
     let page = send(&router, Call::get("/?view=all").session(&token)).await;
     let html = markup(&page.body);
-    assert!(html.contains("#evilname") && html.contains("#Other"));
+    assert!(html.contains(">evilname</a>") && html.contains(">Other</a>"));
     for t in tags(&html) {
         for name in ["href", "action", "src", "id", "title", "aria-label"] {
             if let Some(v) = attr(t, name) {
@@ -520,7 +520,7 @@ async fn unknown_tag_view_is_indistinguishable_from_zzz(pool: PgPool) {
 }
 
 /// TA002: the pane's Tags list has one link per tag of the user (with or without an
-/// active task), `href="/?view=tag:<uuid>"`, text `#name`, sorted ignoring case,
+/// active task), `href="/?view=tag:<uuid>"`, text the name without `#`, sorted ignoring case,
 /// `aria-current="page"` on the current one; tag links in rows have the same form
 /// and are not inside the title button.
 #[sqlx::test]
@@ -553,13 +553,13 @@ async fn pane_and_row_tag_links(pool: PgPool) {
         .map(str::to_owned)
         .collect();
     assert_eq!(links.len(), 3, "{links:?}");
-    // `<!>` is Leptos' placeholder for the dates that only an event has.
-    let tag_section = tag_section.replace("<!>", "");
-    let texts: Vec<&str> = tag_section
-        .split("</a>")
-        .filter_map(|s| s.rsplit_once('>').map(|x| x.1))
+    let texts: Vec<String> = super::sub_tags::links(tag_section)
+        .into_iter()
+        .map(|(_, text)| text)
         .collect();
-    assert_eq!(texts[..3], ["#Apple", "#banana", "#Cherry"]);
+    // Under "Tags" the outline of a tag is not needed.
+    assert!(!tag_section.contains("task-tag"), "{tag_section}");
+    assert_eq!(texts[..3], ["Apple", "banana", "Cherry"]);
     for (link, name) in links.iter().zip(["Apple", "banana", "Cherry"]) {
         let want = format!("/?view=tag:{}", tag_handle(&pool, name).await);
         assert_eq!(attr(link, "href"), Some(want.as_str()));
@@ -580,6 +580,11 @@ async fn pane_and_row_tag_links(pool: PgPool) {
         .filter(|t| t.contains("class=\"task-tag\""))
         .collect();
     assert_eq!(row_links.len(), 2);
+    let row_texts: Vec<String> = super::sub_tags::links(row)
+        .into_iter()
+        .map(|(_, text)| text)
+        .collect();
+    assert_eq!(row_texts[..2], ["Apple", "banana"]);
     for link in row_links {
         assert!(attr(link, "href").unwrap().starts_with("/?view=tag:"));
     }
@@ -594,6 +599,10 @@ async fn pane_and_row_tag_links(pool: PgPool) {
     assert_eq!(html.matches("aria-current=\"page\"").count(), 1);
     let cur = tag_with(&html, "aria-current=\"page\"").unwrap();
     assert_eq!(attr(cur, "href").unwrap(), format!("/?view=tag:{apple}"));
+    // The chip of the create form.
+    let chip = html.split("<li class=\"chip\">").nth(1).expect("the chip");
+    let chip = chip.split("</span>").next().unwrap();
+    assert!(chip.ends_with(">Apple"), "{chip}");
     // The tag with only an old completed task is in the pane and has a view.
     let cherry = tag_handle(&pool, "Cherry").await;
     let page = send(
@@ -653,7 +662,7 @@ async fn hostile_tag_names_are_escaped_text_only(pool: PgPool) {
         assert!(!html.contains("<script>alert"), "{path}");
         assert!(!html.contains("<img src=x"), "{path}");
         assert!(
-            html.contains("#&lt;script&gt;alert(1)") || path == "/",
+            html.contains(">&lt;script&gt;alert(1)</") || path == "/",
             "{path}"
         );
         for t in tags(&html) {

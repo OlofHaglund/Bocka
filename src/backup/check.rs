@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::{format::BackupError, instant, v1};
 use crate::tasks::{
+    actions::{Action, ActionError, MAX_ACTIONS, Trigger, validate_action},
     custom_views::{NewView, ViewError, ViewForm, parse_window, validate_view},
     error::TaskError,
     events::{EventForm, NewEvent, validate_event},
@@ -19,10 +20,12 @@ use crate::tasks::{
     tag_store::MAX_TAGS,
     tags::{TAGS_PER_TASK, TagError, ancestor_names, name_key, validate_tag_name},
     templates::{
-        EventTemplateForm, MAX_EVENT_TEMPLATES, MAX_TASK_TEMPLATES, MAX_TEMPLATE_TASKS,
-        NewEventTemplate, NewTaskTemplate, TaskTemplateForm, TemplateError, check_line_lengths,
-        validate_event_template, validate_line, validate_task_template,
+        EventTemplateForm, MAX_EVENT_TEMPLATES, MAX_TASK_TEMPLATES, MAX_TEMPLATE_SUBTASKS,
+        MAX_TEMPLATE_TASKS, NewEventTemplate, NewTaskTemplate, SUBTASK_LINE, TaskTemplateForm,
+        TemplateError, check_line_lengths, check_subtask_lines, validate_event_template,
+        validate_line, validate_task_template, validate_template_text,
     },
+    timers::parse_minutes,
     validation::{
         CalDate, RemindAt, parse_date, parse_handle, validate_dates, validate_description,
         validate_remind, validate_title,
@@ -95,6 +98,14 @@ pub struct CheckedTask {
     pub recurrence: Option<CheckedRule>,
     /// Id of the parent task (a task of the file) when this is a subtask (TK009).
     pub parent: Option<String>,
+    /// The actions that run when the task is checked (TK012), in order.
+    pub actions: Vec<Action>,
+    /// The actions that run when the time of its timer is up (TK013), in order.
+    pub timer_actions: Vec<Action>,
+    /// The length of its timer in minutes (TK013).
+    pub timer_minutes: Option<i32>,
+    /// The title that comes back at the next occurrence (TK014).
+    pub title_before: Option<String>,
 }
 
 /// A checked custom view.
@@ -399,6 +410,18 @@ fn check_task(
     if tags.len() > TAGS_PER_TASK {
         return Err(BackupError::rule(TagError::Count, "tasks", index));
     }
+    let title_before = task
+        .title_before
+        .as_deref()
+        .map(validate_title)
+        .transpose()
+        .map_err(|e| BackupError::rule(e, "tasks", index))?;
+    let timer_minutes = task
+        .timer_minutes
+        .map(|minutes| parse_minutes(&minutes.to_string()))
+        .transpose()
+        .map_err(|e| BackupError::rule(e, "tasks", index))?;
+    let (actions, timer_actions) = check_actions(&task.actions, index)?;
     Ok(CheckedTask {
         id,
         title,
@@ -412,7 +435,40 @@ fn check_task(
         tags,
         recurrence,
         parent: None,
+        actions,
+        timer_actions,
+        timer_minutes,
+        title_before,
     })
+}
+
+/// Checks the actions of a task (TK012) with the rules of the dialog: the trigger and
+/// type (`action_invalid`), title and days, and at most [`MAX_ACTIONS`] per trigger
+/// (`action_limit`). Returns those for `completed` and for `timer_ended`.
+fn check_actions(
+    actions: &[v1::TaskAction],
+    index: usize,
+) -> Result<(Vec<Action>, Vec<Action>), BackupError> {
+    let (mut completed, mut timer_ended) = (Vec::new(), Vec::new());
+    for action in actions {
+        let list = match action.trigger.as_deref().and_then(Trigger::parse) {
+            Some(Trigger::Completed) => &mut completed,
+            Some(Trigger::TimerEnded) => &mut timer_ended,
+            None => return Err(BackupError::rule(ActionError::Invalid, "tasks", index)),
+        };
+        if list.len() == MAX_ACTIONS {
+            return Err(BackupError::rule(ActionError::Limit, "tasks", index));
+        }
+        let days = action.days.map(|n| n.to_string()).unwrap_or_default();
+        let action = validate_action(
+            action.kind.as_deref().unwrap_or(""),
+            &days,
+            action.text.as_deref().unwrap_or(""),
+        )
+        .map_err(|e| BackupError::rule(e, "tasks", index))?;
+        list.push(action);
+    }
+    Ok((completed, timer_ended))
 }
 
 /// Checks the parents of the tasks (TK009) once every task is known, with the
@@ -709,8 +765,18 @@ fn check_task_template(
             until: "",
         },
         remind: template.remind_at.as_deref().unwrap_or(""),
+        subtasks: "",
     };
-    let checked = validate_task_template(&form).map_err(|e| BackupError::rule(e, LIST, index))?;
+    let mut checked =
+        validate_task_template(&form).map_err(|e| BackupError::rule(e, LIST, index))?;
+    // Each text on its own, so a line feed inside one can't make two (TK015).
+    if template.subtasks.len() > MAX_TEMPLATE_SUBTASKS {
+        return Err(BackupError::rule(TemplateError::Subtasks, LIST, index));
+    }
+    for text in &template.subtasks {
+        let text = validate_template_text(text).map_err(|e| BackupError::rule(e, LIST, index))?;
+        checked.subtasks.push(text);
+    }
     Ok(CheckedTaskTemplate {
         id,
         template: checked,
@@ -722,7 +788,8 @@ fn check_task_template(
 /// tasks with an active rule), name, length, tags and pauses through
 /// [`validate_event_template`], every task line through [`validate_line`] (at most
 /// 50: `template_tasks`; an unknown phase word is `backup_values`, the `during`
-/// days are checked against the length), and the name unique among event templates
+/// days are checked against the length; a subtask line with a phase or days, or
+/// first, is `template_subtask`), and the name unique among event templates
 /// (`template_name_taken`).
 fn check_event_template(
     template: &v1::EventTemplate,
@@ -758,12 +825,21 @@ fn check_event_template(
         if Phase::parse(phase).is_none() {
             return Err(BackupError::record("backup_values", LIST, index));
         }
+        // A subtask line has no phase of its own (TK015).
+        let phase = match line.subtask {
+            Some(true) if phase != "before" => {
+                return Err(BackupError::rule(TemplateError::Subtask, LIST, index));
+            }
+            Some(true) => SUBTASK_LINE,
+            _ => phase,
+        };
         let line = validate_line(line.text.as_deref().unwrap_or(""), phase, &days)
             .map_err(|e| BackupError::rule(e, LIST, index))?;
         checked.tasks.push(line);
     }
     check_line_lengths(&checked.tasks, checked.length)
         .map_err(|e| BackupError::rule(e, LIST, index))?;
+    check_subtask_lines(&checked.tasks).map_err(|e| BackupError::rule(e, LIST, index))?;
     if !names.insert(checked.name_key.clone()) {
         return Err(BackupError::rule(TemplateError::NameTaken, LIST, index));
     }

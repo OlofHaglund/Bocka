@@ -3,12 +3,14 @@
 use std::fmt;
 
 use super::{
+    actions::ActionError,
     custom_views::ViewError,
     delay::DelayError,
     recurrence::RecurError,
     subtasks::SubtaskError,
     tags::{TagError, TitleInputError},
     templates::TemplateError,
+    timers::TimerError,
     validation::{DateError, DescriptionError, RemindError, TitleError},
 };
 
@@ -34,6 +36,10 @@ pub enum TaskError {
     Template(TemplateError),
     /// A subtask rule was broken (TK009).
     Subtask(SubtaskError),
+    /// An action of a task broke a rule (TK012).
+    Action(ActionError),
+    /// The timer of a task broke a rule (TK013).
+    Timer(TimerError),
     /// The task cannot be delayed (TK011).
     Delay(DelayError),
     /// The push endpoint is not an allowed push-service address (TK006-A1).
@@ -64,6 +70,8 @@ pub enum TaskError {
     Unauthenticated,
     /// The `Origin` header did not match this site (CSRF defence).
     OriginRejected,
+    /// How long completed tasks are kept is not `month` or `never` (TK016).
+    KeepInvalid,
     /// Database failure; details stay in the log.
     Internal(String),
 }
@@ -90,6 +98,8 @@ impl TaskError {
             Self::View(e) => e.code(),
             Self::Template(e) => e.code(),
             Self::Subtask(e) => e.code(),
+            Self::Action(e) => e.code(),
+            Self::Timer(e) => e.code(),
             Self::Delay(e) => e.code(),
             Self::Unauthenticated => "unauthenticated",
             Self::LimitReached => "task_limit",
@@ -102,6 +112,7 @@ impl TaskError {
             Self::EventPhase => "event_phase",
             Self::RateLimited => "task_rate",
             Self::OriginRejected => "origin",
+            Self::KeepInvalid => "keep_invalid",
             Self::Internal(_) => "server",
         }
     }
@@ -121,6 +132,18 @@ impl std::error::Error for TaskError {}
 impl From<TitleError> for TaskError {
     fn from(err: TitleError) -> Self {
         Self::Title(err)
+    }
+}
+
+impl From<ActionError> for TaskError {
+    fn from(err: ActionError) -> Self {
+        Self::Action(err)
+    }
+}
+
+impl From<TimerError> for TaskError {
+    fn from(err: TimerError) -> Self {
+        Self::Timer(err)
     }
 }
 

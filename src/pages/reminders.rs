@@ -22,10 +22,11 @@ const POLL: Duration = Duration::from_secs(60);
 /// service worker, subscribes with the server's public key and stores the
 /// subscription. A problem (blocked, unsupported, refused by the server) is written
 /// to `note` as a short text; the reminder itself is saved anyway and the popup
-/// still works. Called whenever a reminder time is chosen, so a subscription lost
+/// still works; `still` says so in the note. Called whenever a reminder time or the
+/// action "Notify my devices" is chosen, so a subscription lost
 /// on the server (password change) is renewed. A device that was switched off in
 /// the settings (APP005) is not subscribed again: only the switch does that.
-pub fn enable_push(note: RwSignal<String>) {
+pub fn enable_push(note: RwSignal<String>, still: &'static str) {
     spawn_local(async move {
         let key = match push_public_key().await {
             Ok(key) => key,
@@ -34,24 +35,17 @@ pub fn enable_push(note: RwSignal<String>) {
                 return;
             }
         };
-        browser::subscribe_push(&key, false, move |outcome| {
-            match outcome.as_str() {
-            "off" => note.set(
-                "Notifications are turned off on this device (see Settings). The reminder still shows in the app."
-                    .to_owned(),
-            ),
-            "denied" => note.set(
-                "Notifications are blocked in this browser. The reminder still shows in the app."
-                    .to_owned(),
-            ),
-            "unsupported" => note.set(
-                "This browser cannot show notifications here (they need HTTPS). The reminder still shows in the app."
-                    .to_owned(),
-            ),
-            "error" => note.set(
-                "Notifications could not be turned on. The reminder still shows in the app."
-                    .to_owned(),
-            ),
+        browser::subscribe_push(&key, false, move |outcome| match outcome.as_str() {
+            "off" => note.set(format!(
+                "Notifications are turned off on this device (see Settings). {still}"
+            )),
+            "denied" => note.set(format!(
+                "Notifications are blocked in this browser. {still}"
+            )),
+            "unsupported" => note.set(format!(
+                "This browser cannot show notifications here (they need HTTPS). {still}"
+            )),
+            "error" => note.set(format!("Notifications could not be turned on. {still}")),
             subscription => {
                 let mut parts = subscription.split('\n');
                 let (Some(endpoint), Some(p256dh), Some(auth)) =
@@ -68,7 +62,6 @@ pub fn enable_push(note: RwSignal<String>) {
                     }
                 });
             }
-        }
         });
     });
 }

@@ -85,7 +85,7 @@ without a due date are never red. A task due today is not overdue.
 
 - The **checkbox** is the only control that ticks the task. Its accessible name is the title through `aria-labelledby` (conventions).
 - The **title** is a `<button type="button">` outside the checkbox's label. Clicking it opens the task's detail view (TK004). The task handle is in the row's form field only.
-- Each **tag** is a link `<a href="/?view=tag:<uuid>">` whose text node is `#name` ([tags.md](tags.md)). Tags are sorted by name ignoring case.
+- Each **tag** is a link `<a href="/?view=tag:<uuid>">` whose text node is the tag's name, without `#` ([tags.md](tags.md)). Tags are sorted by name ignoring case.
 
 ## Which view, and the URL
 
@@ -106,7 +106,7 @@ The create form (TK001) is on every view. A task created in a view should stay v
 | Today | due date today |
 | Tomorrow | due date tomorrow |
 | All | nothing |
-| Tag | that tag (shown as a removable chip `#name` in the form) |
+| Tag | that tag (shown as a removable chip with its name in the form) |
 | Custom with `all` | its tags, its start date and its due date, each only when that condition is a single exact day (*from* equals *to*). Open or longer ranges and the date window are not prefilled |
 | Custom with `any` | nothing |
 

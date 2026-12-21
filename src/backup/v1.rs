@@ -99,6 +99,32 @@ pub struct Task {
     /// out of the file for a task without a parent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
+    /// The task's actions (TK012), in order; optional, left out when there are none.
+    #[serde(deserialize_with = "list", skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<TaskAction>,
+    /// The length of the task's timer in minutes (TK013); optional. Whether it runs is
+    /// not in the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timer_minutes: Option<i64>,
+    /// The title that comes back at the next occurrence (TK014); optional.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title_before: Option<String>,
+}
+
+/// An action of a task (TK012, `design/actions.md`).
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TaskAction {
+    /// When it runs (`completed`, `timer_ended`).
+    pub trigger: Option<String>,
+    /// What it does (`create_task`, `change_title`, `notify`).
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    /// The title of the new task with its `#tag` words, or the new title; `null` for
+    /// `notify`.
+    pub text: Option<String>,
+    /// The due date in days from the day it runs; `null` for none.
+    pub days: Option<i64>,
 }
 
 /// A repeat rule with its stored state.
@@ -229,6 +255,9 @@ pub struct TaskTemplate {
     pub remind_at: Option<String>,
     /// The repeat rule, `null` for none.
     pub recurrence: Option<TemplateRecurrence>,
+    /// The subtask texts in order (TK015); optional, left out when empty.
+    #[serde(deserialize_with = "list", skip_serializing_if = "Vec::is_empty")]
+    pub subtasks: Vec<String>,
     /// Creation instant.
     pub created_at: Option<String>,
 }
@@ -260,7 +289,7 @@ pub struct EventTemplate {
     pub id: Option<String>,
     /// Name.
     pub name: Option<String>,
-    /// Days from start to end, both included.
+    /// Days from start to end, both included; `None` when it differs from time to time.
     pub length_days: Option<i64>,
     /// Ids of the template's tags.
     #[serde(deserialize_with = "list")]
@@ -288,4 +317,8 @@ pub struct TemplateTask {
     /// `before`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
+    /// A subtask of the line before it (TK015): no days and no phase. Optional,
+    /// missing means `false`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtask: Option<bool>,
 }

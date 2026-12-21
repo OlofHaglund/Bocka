@@ -9,7 +9,7 @@ The easiest way is to run it with Podman or Docker.
 
 All instructions currently assume hosting it on your own machine, reachable only from local host. To reach it from other devices or the internet a reverse proxy with TLS is needed.
 
-Due to usage of secure cookie the application only works on localhost or over TLS.
+Due to usage of secure cookie the application only works on localhost or over TLS. Browsers built on WebKit, such as Safari and GNOME Web, need TLS on localhost too: without it you can't stay logged in.
 
 On first time setup, the user sets a password for the application.
 

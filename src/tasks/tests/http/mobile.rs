@@ -91,39 +91,10 @@ fn children(outer: &str) -> Vec<&str> {
     kids
 }
 
-/// Leptos streams a `<Transition>` as its fallback in the page and the resolved
-/// content in a `<template>` after `</html>` that replaces it. The two parts.
-fn parts(html: &str) -> (&str, &str) {
-    match html.find("<template") {
-        Some(at) => (&html[..at], &html[at..]),
-        None => (html, ""),
-    }
-}
-
-/// The part as the browser shows it once loaded: the streamed content if it has
-/// `needle`, else the page.
-fn resolved<'a>(html: &'a str, needle: &str) -> &'a str {
-    let (page, streamed) = parts(html);
-    if streamed.contains(needle) {
-        streamed
-    } else {
-        page
-    }
-}
-
-/// Exactly one element with `id` is shown at a time: at most one in the page (the
-/// fallback) and at most one in the streamed content, at least one in all.
+/// Exactly one element of the page has this `id`.
 fn unique_id(html: &str, id: &str) {
-    let needle = format!("id=\"{id}\"");
-    let (page, streamed) = parts(html);
-    let (a, b) = (
-        page.matches(&needle).count(),
-        streamed.matches(&needle).count(),
-    );
-    assert!(
-        a <= 1 && b <= 1 && a + b >= 1,
-        "{id}: {a} in the page, {b} streamed"
-    );
+    let found = html.matches(&format!("id=\"{id}\"")).count();
+    assert_eq!(found, 1, "{id}");
 }
 
 // ------------------------------------------------------------ hamburger menu
@@ -138,12 +109,8 @@ fn check_menu(path: &str, page: &str) {
     let layout = tag_with(page, "class=\"home-layout\"").expect("layout");
     assert!(!layout.contains("data-js"), "{path}: {layout}");
     assert!(!page.contains("data-js"), "{path}");
-    // The bar and the pane are looked up where the loaded page has them: on `/`
-    // both are streamed, on `/settings` only the pane is (the bar is in the page).
-    let html = resolved(page, "id=\"menu-button\"");
-    let pane_html = resolved(page, "id=\"menu-close\"");
     // The button: id, class, label, the pane it controls, closed, type button.
-    let button = tag_with(html, "id=\"menu-button\"").unwrap_or_else(|| panic!("{path}: {html}"));
+    let button = tag_with(page, "id=\"menu-button\"").unwrap_or_else(|| panic!("{path}: {page}"));
     assert!(button.starts_with("button "), "{path}: {button}");
     assert_eq!(attr(button, "type"), Some("button"), "{path}");
     assert_eq!(attr(button, "aria-label"), Some("Menu"), "{path}");
@@ -152,7 +119,7 @@ fn check_menu(path: &str, page: &str) {
     let pane_id = attr(button, "aria-controls").expect("aria-controls");
     assert_eq!(pane_id, "left-pane", "{path}");
     // The element with that id is the pane: closed, with the label.
-    let nav = tag_with(pane_html, &format!("id=\"{pane_id}\"")).unwrap();
+    let nav = tag_with(page, &format!("id=\"{pane_id}\"")).unwrap();
     assert!(nav.starts_with("nav "), "{path}: {nav}");
     assert_eq!(
         classes(nav),
@@ -165,17 +132,17 @@ fn check_menu(path: &str, page: &str) {
         "{path}: the pane is not hidden: {nav}"
     );
     // The no-script link to the pane, with the same name.
-    let link = tag_with(html, "class=\"menu-link\"").expect("no-script link");
+    let link = tag_with(page, "class=\"menu-link\"").expect("no-script link");
     assert!(link.starts_with("a "), "{path}: {link}");
     assert_eq!(attr(link, "href"), Some("#left-pane"), "{path}");
     assert_eq!(attr(link, "aria-label"), Some("Menu"), "{path}");
     // Both are in the bar at the top of the right pane, button first.
-    let bar = element(html, "class=\"pane-bar\"");
+    let bar = element(page, "class=\"pane-bar\"");
     let kids = children(bar);
     assert_eq!(kids.len(), 2, "{path}: {kids:?}");
     assert!(kids[0].contains("id=\"menu-button\""), "{path}: {kids:?}");
     assert!(kids[1].contains("class=\"menu-link\""), "{path}: {kids:?}");
-    let task_page = element(html, "task-page");
+    let task_page = element(page, "task-page");
     assert!(
         task_page.contains("class=\"pane-bar\""),
         "{path}: bar in the right pane"
@@ -185,7 +152,7 @@ fn check_menu(path: &str, page: &str) {
         "{path}: the bar is first in the right pane"
     );
     // The pane: the close button first, then the full content.
-    let pane = element(pane_html, &format!("id=\"{pane_id}\""));
+    let pane = element(page, &format!("id=\"{pane_id}\""));
     let first = children(pane)[0];
     assert!(first.starts_with("button "), "{path}: {first}");
     assert_eq!(attr(first, "id"), Some("menu-close"), "{path}");
@@ -263,14 +230,14 @@ async fn home_has_the_create_toggle_and_the_form_in_its_area(pool: PgPool) {
         );
         let area_id = attr(toggle, "aria-controls").expect("aria-controls");
         assert_eq!(area_id, "create-area");
-        // The "+" is outside the streamed part: the first child of the layout.
+        // The "+" is the first child of the layout.
         let layout = element(&page_html, "class=\"home-layout\"");
         assert!(
             children(layout)[0].contains("id=\"create-toggle\""),
             "{path}: {:?}",
             children(layout)
         );
-        let html = resolved(&page_html, "id=\"create-area\"");
+        let html = page_html.as_str();
         let area_tag = tag_with(html, &format!("id=\"{area_id}\"")).unwrap();
         assert_eq!(classes(area_tag), vec!["create-area"], "{area_tag}");
         assert!(!area_tag.contains(" hidden"), "{area_tag}");
@@ -297,7 +264,7 @@ async fn home_has_the_create_toggle_and_the_form_in_its_area(pool: PgPool) {
 async fn the_title_field_has_a_unique_id(pool: PgPool) {
     let html = page(&pool, "/").await;
     unique_id(&html, "title");
-    let input = tag_with(resolved(&html, "id=\"title\""), "id=\"title\"").unwrap();
+    let input = tag_with(&html, "id=\"title\"").unwrap();
     assert!(input.starts_with("input "), "{input}");
     assert_eq!(attr(input, "name"), Some("title"));
 }
@@ -319,7 +286,7 @@ async fn the_date_popover_is_closed_and_named_by_its_button(pool: PgPool) {
     ] {
         unique_id(&page_html, id);
     }
-    let html = resolved(&page_html, "id=\"date-popover\"");
+    let html = page_html.as_str();
     let button = tag_with(html, "id=\"date-popover-button\"").expect("calendar button");
     assert!(button.starts_with("button "), "{button}");
     assert_eq!(attr(button, "type"), Some("button"));
@@ -470,7 +437,17 @@ fn the_controls_are_hidden_above_700px() {
     // The top-level rule comes before the media block, so the block wins.
     assert!(at < css.find("@media (max-width: 700px)").unwrap());
     assert!(!css.contains("max-width: 40rem"));
-    assert_eq!(css.matches("@media (max-width: 700px)").count(), 1);
+    // One block for the app; the other one is of the user guide only (DOC001).
+    let blocks: Vec<&str> = css.split("@media (max-width: 700px) {").skip(1).collect();
+    assert_eq!(blocks.len(), 2);
+    let guide = blocks[1].split("\n}").next().unwrap();
+    let selectors = guide.lines().filter_map(|line| line.split_once('{'));
+    let selectors: Vec<&str> = selectors.map(|(selector, _)| selector.trim()).collect();
+    assert!(!selectors.is_empty());
+    assert!(
+        selectors.iter().all(|s| s.starts_with(".doc-")),
+        "{selectors:?}"
+    );
     // No other width breakpoint shows or hides the mobile controls.
     for (i, _) in css.match_indices("@media") {
         let head = &css[i..i + css[i..].find('{').unwrap()];

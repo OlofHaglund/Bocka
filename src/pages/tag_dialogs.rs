@@ -185,14 +185,14 @@ pub fn TagDialog(state: TagDialogState, #[prop(into)] current: Signal<String>) -
     });
     let rename_form = move |found: TagUsage| {
         let parent = found.name.rsplit_once('/').map(
-            |(parent, _)| view! { <p class="confirm-text">{format!("Sub tag of #{parent}")}</p> },
+            |(parent, _)| view! { <p class="confirm-text">{format!("Sub tag of {parent}")}</p> },
         );
         view! {
             <form on:submit=move |ev| {
                 ev.prevent_default();
                 run.run(());
             }>
-                <h2 class="confirm-text">{format!("Rename tag #{}", found.name)}</h2>
+                <h2 class="confirm-text">{format!("Rename tag {}", found.name)}</h2>
                 {parent}
                 <label for="tag-new-name">"New name"</label>
                 <input id="tag-new-name" name="tag_new_name" type="text" maxlength="60"
@@ -212,9 +212,9 @@ pub fn TagDialog(state: TagDialogState, #[prop(into)] current: Signal<String>) -
             1 => "It is taken off 1 task. The task is kept.".to_owned(),
             n => format!("It is taken off {n} tasks. The tasks are kept."),
         };
-        let subs = found.sub_tags.iter().map(|sub| format!("#{}", sub.name));
+        let subs = found.sub_tags.iter().map(|sub| sub.name.clone());
         view! {
-            <h2 class="confirm-text">{format!("Delete tag #{}?", found.name)}</h2>
+            <h2 class="confirm-text">{format!("Delete tag {}?", found.name)}</h2>
             <p>{tasks}</p>
             {name_list("These sub tags are deleted too:", subs.collect())}
             {name_list(

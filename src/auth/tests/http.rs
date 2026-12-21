@@ -87,7 +87,7 @@ async fn owner(pool: &PgPool) -> (axum::Router, String) {
 fn page_redirect_follows_the_route_table() {
     use Method as M;
     // (path, set up, logged in) -> redirect target
-    let table: [(&str, bool, bool, Option<&str>); 16] = [
+    let table: [(&str, bool, bool, Option<&str>); 23] = [
         ("/setup", false, false, None),
         ("/login", false, false, Some("/setup")),
         ("/password", false, false, Some("/setup")),
@@ -105,6 +105,14 @@ fn page_redirect_follows_the_route_table() {
         ("/login", false, true, Some("/setup")),
         ("/setup", false, true, None),
         ("/password", false, true, Some("/setup")),
+        // The user guide, with everything under it (DOC001-A3).
+        ("/doc", false, false, Some("/setup")),
+        ("/doc/tasks", false, false, Some("/setup")),
+        ("/doc", true, false, Some("/login")),
+        ("/doc/tasks", true, false, Some("/login")),
+        ("/doc/", true, false, Some("/login")),
+        ("/doc", true, true, None),
+        ("/doc/tasks", true, true, None),
     ];
     for (path, set_up, logged_in, want) in table {
         assert_eq!(
@@ -151,10 +159,20 @@ fn only_get_requests_are_redirected() {
 /// The pages that carry state or credentials are `private`; static files are not.
 #[test]
 fn private_paths_are_the_auth_pages_home_and_api() {
-    for path in ["/", "/setup", "/login", "/password", "/api/login", "/api/x"] {
+    for path in [
+        "/",
+        "/setup",
+        "/login",
+        "/password",
+        "/api/login",
+        "/api/x",
+        "/doc",
+        "/doc/",
+        "/doc/installation/docker",
+    ] {
         assert!(is_private(path), "{path}");
     }
-    for path in ["/pkg/bocka.js", "/healthz", "/favicon.ico"] {
+    for path in ["/pkg/bocka.js", "/healthz", "/favicon.ico", "/docs"] {
         assert!(!is_private(path), "{path}");
     }
 }

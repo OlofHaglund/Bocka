@@ -13,7 +13,9 @@
 //! the other instants from [`at`], or backdate stored columns. Concurrency tests
 //! wrap their joins in [`bounded`], so a hang fails instead of waiting forever.
 
+mod actions;
 mod check;
+mod completed;
 mod connect;
 mod create;
 mod delay;
@@ -26,10 +28,13 @@ mod events;
 mod http;
 mod list;
 mod many_pauses;
+mod more_actions;
+mod old_events;
 mod phases;
 mod phases_unit;
 mod recurrence;
 mod recurrence_unit;
+mod remove_old_events;
 mod sub_tags;
 mod sub_tags_unit;
 mod subtasks;
@@ -37,7 +42,9 @@ mod subtasks_unit;
 mod tag_view;
 mod tags;
 mod tags_unit;
+mod template_subtasks;
 mod templates;
+mod timers;
 mod validation;
 mod views;
 mod views_unit;

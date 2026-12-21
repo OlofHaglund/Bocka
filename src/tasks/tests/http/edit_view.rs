@@ -72,7 +72,7 @@ async fn a_view_is_read_and_changed(pool: PgPool) {
     let html = markup(&page.body);
     // `<!>` is Leptos' placeholder for the dates that only an event has.
     let pane = pane(&html).replace("<!>", "");
-    assert!(pane.contains("New name</a>"), "{pane}");
+    assert!(pane.contains(">New name</span></a>"), "{pane}");
     assert!(!html.contains("Old name"));
 }
 

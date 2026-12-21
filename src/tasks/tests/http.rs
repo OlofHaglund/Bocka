@@ -10,8 +10,10 @@
 //! stylesheet), [`malformed`] (requests the framework cannot read), [`pwa`] (the installed app), [`tags`] (tags and tag views) and
 //! [`views`] (custom views).
 
+mod actions;
 mod appearance;
 mod check;
+mod completed;
 mod connect;
 mod create;
 mod delay;
@@ -25,16 +27,21 @@ mod list;
 mod malformed;
 mod many_pauses;
 mod mobile;
+mod more_actions;
+mod old_events;
 mod overdue;
 mod pages;
 mod phases;
 mod pins;
 mod pwa;
 mod recurrence;
+mod remove_old_events;
 mod sub_tags;
 mod subtasks;
 mod tags;
+mod template_subtasks;
 mod templates;
+mod timers;
 mod views;
 
 pub(super) use crate::auth::tests::harness::*;

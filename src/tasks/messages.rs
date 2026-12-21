@@ -44,20 +44,24 @@ pub fn task_error_message(code: &str) -> &'static str {
         "tag_gone" => "That tag could not be found.",
         "tag_taken" => "You already have a tag with that name.",
         "tag_template" => {
-            "A template that uses the tag would be longer than 200 characters with the new name."
+            "A template or action that uses the tag would be longer than 200 characters with the new name."
         }
         "tag_confirm" => "What uses the tag has changed. Check the list and confirm again.",
         "view_name_empty" => "Enter a name for the view.",
         "view_name_long" => "The view name must be at most 50 characters.",
         "view_name_chars" => "The view name must not contain control or invisible characters.",
-        "view_name_taken" => "You already have a view with that name.",
+        "view_name_taken" => {
+            "You already have a view or event with that name. Old events that are hidden are listed in the settings."
+        }
         "view_empty" => "Choose at least one condition: a tag, a date or a date window.",
         "view_mode" => "Choose Match all or Match any.",
         "view_window" => "Choose due date or start date and a number of days from 1 to 365.",
         "view_tags" => "A view can have at most 10 tags.",
         "view_limit" => "You have reached the limit of 20 views.",
         "view_rate" => "Too many new views or events. Wait a minute and try again.",
-        "event_limit" => "You have reached the limit of 100 events.",
+        "event_limit" => {
+            "You have reached the limit of 100 events. You can remove old events in the settings."
+        }
         "event_tags" => "Choose at least one tag for the event.",
         "event_gone" => "That event could not be found.",
         "event_not_member" => {
@@ -67,6 +71,13 @@ pub fn task_error_message(code: &str) -> &'static str {
         "subtask_depth" => {
             "A subtask cannot have subtasks of its own, and a task with subtasks cannot become a subtask."
         }
+        "timer_invalid" => "Set the timer to between 1 minute and 24 hours.",
+        "timer_checked" => "The task is checked. Uncheck it to start its timer.",
+        "action_invalid" => "That action is not known. Reload the page and try again.",
+        "action_days" => "Enter the number of days as a whole number from 0 to 365.",
+        "keep_invalid" => "Choose one month or never.",
+        "action_tag" => "A new title can't have tags. Leave out the words with #.",
+        "action_limit" => "A task can have at most 10 actions.",
         "subtask_self" => "A task cannot be its own subtask.",
         "subtask_limit" => "A task can have at most 50 subtasks.",
         "subtask_recur" => "A subtask cannot repeat, and a repeating task cannot become a subtask.",
@@ -79,7 +90,7 @@ pub fn task_error_message(code: &str) -> &'static str {
         "template_offset" => {
             "Enter the number of days as a whole number from 0 to 365 (During: less than the length; On the start day: 0 or empty)."
         }
-        "template_length" => "An event template must last from 1 to 366 days.",
+        "template_length" => "The length must be from 1 to 366 days, or empty if it differs.",
         "template_name_taken" => "You already have an event template with that name.",
         "template_tasks" => "An event template can have at most 50 tasks.",
         "template_text_long" => {
@@ -88,6 +99,8 @@ pub fn task_error_message(code: &str) -> &'static str {
         "template_limit" => {
             "You have reached the limit of 100 task templates or 20 event templates."
         }
+        "template_subtask" => "A subtask must come after a task and has no days of its own.",
+        "template_subtasks" => "A task can have at most 50 subtasks.",
         "template_rate" => "Too many new templates. Wait a minute and try again.",
         "backup_json" => "The file is not a readable backup (it must be a JSON file).",
         "backup_format" => "The file is not a Bocka backup.",

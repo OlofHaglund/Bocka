@@ -474,7 +474,7 @@ pub(super) fn RemindSection(
         note.set(String::new());
         on_change.run(());
         if chosen {
-            enable_push(note);
+            enable_push(note, "The reminder still shows in the app.");
         }
     };
     let on_hour = move |ev| {

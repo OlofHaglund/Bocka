@@ -43,6 +43,7 @@ use super::{
     task_dialog::{DetailState, TaskDialog},
     task_rows::TaskRows,
     template_menu::{TemplateButton, TemplateSavedBanner, TemplateSaving},
+    timers::{TimerPopup, Timers},
     view_dialog::{ViewDialog, ViewDialogState},
 };
 use crate::auth::messages::error_message;
@@ -141,6 +142,9 @@ pub fn HomePage() -> impl IntoView {
         },
         |(view, ..)| list_tasks(view.to_value()),
     );
+    // Read again with every list, so also after a start, stop, check or delete.
+    let timers = Timers::new(Signal::derive(move || tasks.track()), refresh);
+    provide_context(timers);
     let today = RwSignal::new(String::new());
     let shown_view = RwSignal::new("today".to_owned());
     Effect::new(move |_| {
@@ -219,6 +223,7 @@ pub fn HomePage() -> impl IntoView {
                         <section class="task-page">
                             <div class="pane-bar"><MenuButton menu_open=menu_open/></div>
                             <ReminderPopup open_task=open_task/>
+                            <TimerPopup timers=timers open_task=open_task/>
                             {move || query.read().get("notice").and_then(|code| task_notice_message(&code)).map(|text| view! {
                                 <p class="notice-banner" role="status">{text}</p>
                             })}
@@ -490,8 +495,7 @@ fn tag_family(
     }
     let link = |tag: TagView| {
         let href = format!("/?view=tag:{}", tag.id);
-        let text = format!("#{}", tag.name);
-        view! { <a class="task-tag" href=href>{text}</a> }
+        view! { <a class="task-tag" href=href>{tag.name}</a> }
     };
     let parent = parent.map(|tag| {
         view! { <p class="tag-parent">"in "{link(tag)}</p> }

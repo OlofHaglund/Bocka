@@ -14,7 +14,9 @@ use crate::auth::{
     messages::error_message,
 };
 
+mod actions;
 pub mod browser;
+mod completed;
 mod connecting;
 mod context_menu;
 pub mod date_picker;
@@ -26,6 +28,7 @@ mod home;
 mod left_pane;
 pub mod markdown;
 mod notifications;
+mod old_events;
 mod pause_list;
 mod pinning;
 pub mod reminders;
@@ -40,6 +43,7 @@ mod task_rows;
 mod template_dialogs;
 mod template_menu;
 mod templates;
+mod timers;
 mod view_dialog;
 
 pub use home::HomePage;

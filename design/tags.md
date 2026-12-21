@@ -17,6 +17,8 @@ A tag is named by a word. Tags are **case insensitive**: `#Work` and `#work` are
 
 Everything else is plain text and stays in the title: a lone `#`, `#` followed by punctuation (`#!`, `##x`), `#` inside a word (`C#`, `a#b`), and a token with other characters attached (`#work,`, `#a.b`, `#work!`). A name longer than 30 characters is the error `tag_long` (nothing is written). More than 10 distinct tags in one title is `tag_count`. The same tag twice in a title (ignoring case) counts once.
 
+The `#` only triggers the tag functionality while typing. Tags are displayed without it (owner), see "Showing tags".
+
 **What is left of the title:** each token is removed together with the whitespace before it (or, for a token at the start, the whitespace after it); the rest of the text, including its inner whitespace, is kept; then the title is trimmed. `Buy milk #Shop #home` becomes the title `Buy milk` with the tags `Shop`, `home`. A title that has only tags is empty afterwards and fails with `title_empty`, with nothing written and no tag created.
 
 ## Order of checks in a write that carries a title
@@ -55,7 +57,13 @@ Schema:
 
 ## Showing tags
 
-A tag is shown as `#` + display name in a text node, in a link to its view in task rows and in the pane (`href` is built from the handle only), and as plain chips in the detail view and in the create form. Tag names are user-written text: conventions apply (no attribute, no `inner_html`, never in a URL). The `Create new tag <name>` line and the autocomplete entries are text nodes too.
+A tag is shown as its display name **without `#`** (owner), in a text node, in a link to its view in task rows and in the pane (`href` is built from the handle only), and as plain chips in the detail view and in the create form. Tag names are user-written text: conventions apply (no attribute, no `inner_html`, never in a URL). The `Create new tag <name>` line and the autocomplete entries are text nodes too.
+
+The rest was chosen by the team:
+
+- `#` stays where text is typed: a chosen suggestion completes the field to `#` + name, and the fields of templates and actions show the text as typed.
+- Texts with tag words that are only listed (task templates, the create form's template menu, "Choose tasks", the tasks of a template in the create-event dialog) show the title followed by the tags. The question before a template is deleted shows only the title.
+- A tag next to other text has a thin outline (`.task-tag`), so it can be told from the title. So does a pinned tag in the pane, because views and events are pinned in the same list.
 
 ## Sub tags (TA003)
 
@@ -67,8 +75,8 @@ A tag name may contain `/` to make a **sub tag**: `#åka-iväg/hemkomst` is a su
 - **Orphan cleanup:** a tag is also kept while it has a sub tag. When a cleanup deletes a sub tag, its parent is checked again in the same transaction (up to the main tag).
 - **Matching:** wherever tasks are matched by a tag (tag views, custom view tag conditions, event tags), the tag **includes its sub tags**: a task matches tag `T` when it has `T` or any tag whose `name_key` starts with `T.name_key || '/'`. The SQL stays fixed text with bound parameters; prefix matching uses `starts_with` (never `LIKE`). Listing a tag view, view or event that includes sub tags is bounded by the 100 tags.
 - **Pane:** the Tags list shows **only main tags** (`parent_id is null`). Autocomplete (`search_tags`) lists every tag, sub tags included (a prefix `åka-iväg/` finds the sub tags).
-- **Tag view:** above the list, a "Sub tags" line with a link to each descendant (`#` + full display name, sorted by `name_key`, text nodes, `href` from the handle). A sub tag's view also has a link to its parent ("in #parent"). No line when there are none.
-- **Rows and chips** show the full name (`#åka-iväg/hemkomst`).
+- **Tag view:** above the list, a "Sub tags" line with a link to each descendant (full display name, sorted by `name_key`, text nodes, `href` from the handle). A sub tag's view also has a link to its parent ("in parent"). No line when there are none.
+- **Rows and chips** show the full name (`åka-iväg/hemkomst`).
 - **Create-form prefill** in a tag view: the viewed tag itself (unchanged rule).
 - **Backup** (format version 1, unchanged shape): tag names may now contain `/`. Restore checks names with the new rules and **creates missing ancestors** of a sub tag (a hand-edited file may lack them), counted against the 100. A file with sub tags cannot be restored into an older version of the app.
 
@@ -77,7 +85,7 @@ A tag name may contain `/` to make a **sub tag**: `#åka-iväg/hemkomst` is a su
 TA004. "Rename" and "Delete" in the context menu of a tag ([deleting.md](deleting.md)) open a dialog that first reads where the tag is used (`get_tag_usage(tag)`, read-only).
 
 - **Rename** (`rename_tag(tag, name)`): `name` is the tag's own part of the name, so a sub tag stays under its parent and a main tag stays a main tag. The names of all sub tags follow. The name rules apply to every changed name; another tag with the name is `tag_taken` (tags are not merged), the same name in another case is fine. Handle, links and pin stay.
-- **Templates** keep tags as words ([templates.md](templates.md)), so a rename changes those words too; otherwise using the template would bring the old tag back. A text that gets longer than 200 characters is `tag_template` and nothing is renamed.
+- **Templates** and **actions** ([actions.md](actions.md)) keep tags as words ([templates.md](templates.md)), so a rename changes those words too; otherwise using them would bring the old tag back. A text that gets longer than 200 characters is `tag_template` and nothing is renamed.
 - **Delete** (`delete_tag(tag, confirmed)`): the tag and all its sub tags are taken off the tasks and deleted; the tasks stay. There is no undo.
 - **In use** (owner): the dialog lists every view, event and event template that uses the tag or a sub tag, and asks for confirmation. One with another tag, or a view with a date or window, is kept without the tag. One with nothing else to go by cannot exist, so it is deleted too, and the dialog says so.
 - `confirmed` holds the handles of the sub tags, views, events and event templates the dialog said would be deleted. If anything else would go, nothing is written (`tag_confirm`) and the dialog shows the new list.

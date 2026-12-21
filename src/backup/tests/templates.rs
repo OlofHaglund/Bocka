@@ -22,7 +22,7 @@ const CHECK_NOW: i64 = 1_900_000_000;
 
 /// The rich fixture plus two task templates (one with every field, one plain) and
 /// one event template with two tags, a pause and two lines.
-fn with_templates() -> Value {
+pub(super) fn with_templates() -> Value {
     let mut f = rich();
     set(
         &mut f,
@@ -61,7 +61,7 @@ fn with_templates() -> Value {
 }
 
 /// Posts `file` and asserts the error `want`, and that nothing changed.
-async fn refused(
+pub(super) async fn refused(
     router: &axum::Router,
     token: &str,
     before: &Value,
@@ -79,7 +79,7 @@ async fn refused(
 }
 
 /// The checker's error (code, position) for a file, or `None` when it passes.
-fn check_error(file: &Value) -> Option<(String, String)> {
+pub(super) fn check_error(file: &Value) -> Option<(String, String)> {
     let parsed = match format::parse(&bytes(file)) {
         Ok(parsed) => parsed,
         Err(e) => return Some((e.code.to_owned(), e.at)),
@@ -139,6 +139,41 @@ async fn templates_round_trip_through_a_backup(pool: PgPool) {
     assert!(made.is_ok(), "{made:?}");
 }
 
+/// EV002 "Unknown length": a template without a length, `null` or missing, next to one
+/// with a length is restored and exported as it is (with a During line that no length
+/// limits), and the export restores the same again.
+#[sqlx::test]
+async fn templates_without_a_length_round_trip(pool: PgPool) {
+    let (router, token) = owner(&pool).await;
+    let lines = json!([{"text": "Report", "days_before": 200, "phase": "during"}]);
+    let mut file = with_templates();
+    let list = file["event_templates"].as_array_mut().unwrap();
+    list.push(
+        json!({"id": id(601), "name": "Work trip", "length_days": null,
+        "tags": [id(1)], "pauses": [], "tasks": lines, "created_at": "2026-04-04T09:00:00Z"}),
+    );
+    list.push(
+        json!({"id": id(602), "name": "No field", "tags": [id(1)], "pauses": [],
+        "tasks": lines, "created_at": "2026-04-05T09:00:00Z"}),
+    );
+    let mut previous = None;
+    for _ in 0..2 {
+        let reply = restore(&router, Restore::new(&token, bytes(&file))).await;
+        assert!(
+            reply.location().starts_with("/settings?notice=restored"),
+            "{}",
+            reply.location()
+        );
+        file = exported(&router, &token).await;
+        let got = file["event_templates"].as_array().unwrap();
+        let lengths: Vec<&Value> = got.iter().map(|t| &t["length_days"]).collect();
+        assert_eq!(lengths, [&json!(14), &Value::Null, &Value::Null]);
+        assert_eq!(got[1]["tasks"], lines);
+        assert!(previous.is_none_or(|before| before == file));
+        previous = Some(file.clone());
+    }
+}
+
 /// TK008, EV002: templates made in the app (a weekly rule on several days, an
 /// interval rule, an event template with pauses and lines) survive an export
 /// and a restore into an emptied instance unchanged.
@@ -172,6 +207,7 @@ async fn app_made_templates_survive_export_and_restore(pool: PgPool) {
                 start_offset: "0",
                 recur,
                 remind: "18:30",
+                subtasks: "",
             },
             Some(1_700_000_000 + 61 * i as i64),
         )
@@ -546,9 +582,27 @@ async fn hostile_template_values_are_refused(pool: PgPool) {
             "event_templates[0]",
         ),
         (
-            "length null",
-            Box::new(move |f| et(f, "length_days", Value::Null)),
+            "length -1",
+            Box::new(move |f| et(f, "length_days", json!(-1))),
             "template_length",
+            "event_templates[0]",
+        ),
+        (
+            "length as text",
+            Box::new(move |f| et(f, "length_days", json!("14"))),
+            "backup_values",
+            "",
+        ),
+        (
+            "during beyond the length",
+            Box::new(move |f| {
+                et(
+                    f,
+                    "tasks",
+                    json!([{"text": "Swim", "days_before": 14, "phase": "during"}]),
+                )
+            }),
+            "template_offset",
             "event_templates[0]",
         ),
         (

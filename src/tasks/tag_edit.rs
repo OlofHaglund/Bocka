@@ -201,29 +201,37 @@ pub async fn rename_tag(pool: &PgPool, handle: &str, raw: &str) -> Result<(), Ta
 }
 
 /// Changes the words of the tag `old_key` and its sub tags in the texts of task
-/// templates and event template tasks to `new_name`. A text that breaks the template
+/// templates, event template tasks and actions (TK012) to `new_name`. A text that breaks the template
 /// text rules afterwards is [`TagError::Template`].
 async fn rename_in_templates(
     conn: &mut PgConnection,
     old_key: &str,
     new_name: &str,
 ) -> Result<(), TaskError> {
-    // A task template is found by its id, an event template's task by its template
-    // and position (0 stands in for the position of a task template).
+    // A text is found by the id of its template or task and a key within it: none for a
+    // task template, the position for an event template's task, trigger and position
+    // for an action.
     for (select, update) in [
         (
-            "SELECT id, 0, text FROM task_templates WHERE strpos(text, '#') > 0",
-            "UPDATE task_templates SET text = $3 WHERE id = $1 AND $2::int = 0",
+            "SELECT id, '', text FROM task_templates WHERE strpos(text, '#') > 0",
+            "UPDATE task_templates SET text = $3 WHERE id = $1 AND $2::text = ''",
         ),
         (
-            "SELECT template_id, position::int, text FROM event_template_tasks
+            "SELECT template_id, position::text, text FROM event_template_tasks
               WHERE strpos(text, '#') > 0",
             "UPDATE event_template_tasks SET text = $3
-              WHERE template_id = $1 AND position = $2::int",
+              WHERE template_id = $1 AND position::text = $2::text",
+        ),
+        (
+            "SELECT task_id, trigger || ' ' || position, text FROM task_actions
+              WHERE strpos(text, '#') > 0",
+            "UPDATE task_actions SET text = $3
+              WHERE task_id = $1 AND trigger || ' ' || position = $2::text",
         ),
     ] {
-        let texts: Vec<(i64, i32, String)> = sqlx::query_as(select).fetch_all(&mut *conn).await?;
-        for (id, position, text) in texts {
+        let texts: Vec<(i64, String, String)> =
+            sqlx::query_as(select).fetch_all(&mut *conn).await?;
+        for (id, key, text) in texts {
             let Some(new) = rename_in_text(&text, old_key, new_name) else {
                 continue;
             };
@@ -233,7 +241,7 @@ async fn rename_in_templates(
             }
             sqlx::query(update)
                 .bind(id)
-                .bind(position)
+                .bind(key)
                 .bind(&new)
                 .execute(&mut *conn)
                 .await?;

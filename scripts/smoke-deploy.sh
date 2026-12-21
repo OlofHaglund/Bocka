@@ -679,7 +679,7 @@ compose_checks() {
   [ "$n" = 1 ] && pass DP001-A6 "task created over HTTP is in the database" || fail DP001-A6 "task not found (count='$n')"
 
   "${COMPOSE[@]}" -p "$COMPOSE_PROJECT" --env-file "$WORK/compose.env" down >"$WORK/c2.log" 2>&1 || true
-  podman volume ls --format '{{.Name}}' | grep -q "pgdata" \
+  podman volume exists "${COMPOSE_PROJECT}_pgdata" \
     && pass DP001-A6 "volume kept by compose down (no -v)" || fail DP001-A6 "pgdata volume gone after compose down"
   if "${COMPOSE[@]}" -p "$COMPOSE_PROJECT" --env-file "$WORK/compose.env" up -d --no-build >"$WORK/c3.log" 2>&1 && wait_health "$base" 150; then
     pass DP001-A6 "stack comes back after down + up"

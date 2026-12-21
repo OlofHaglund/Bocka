@@ -191,6 +191,32 @@ async fn pages_have_headers_nonce_and_no_inline_style(pool: PgPool) {
     }
 }
 
+/// The user guide (DOC001-A2): its pages, the "not found" page and the redirect have
+/// the headers with a policy without a nonce, so no inline script can run, and the
+/// pages have no script and no inline style.
+#[sqlx::test]
+async fn the_user_guide_has_headers_and_no_script(pool: PgPool) {
+    let router = app(&pool);
+    let token = owner_session(&pool).await;
+    for (path, status) in [
+        ("/doc", StatusCode::OK),
+        ("/doc/tasks", StatusCode::OK),
+        ("/doc/installation/docker", StatusCode::OK),
+        ("/doc/nope", StatusCode::NOT_FOUND),
+        ("/doc/../settings", StatusCode::NOT_FOUND),
+    ] {
+        let reply = send(&router, Call::get(path).session(&token)).await;
+        assert_eq!(reply.status, status, "{path}");
+        check_plain(path, &reply);
+        for part in ["<script", "<style", "style=\""] {
+            assert!(!reply.body.contains(part), "{path}: {part}");
+        }
+    }
+    let out = send(&router, Call::get("/doc")).await;
+    assert!(out.status.is_redirection(), "{}", out.status);
+    check_plain("/doc logged out", &out);
+}
+
 /// Two page requests get different nonces, and each page uses its own.
 #[sqlx::test]
 async fn nonce_differs_per_request(pool: PgPool) {

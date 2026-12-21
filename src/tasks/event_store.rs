@@ -4,7 +4,9 @@
 //!
 //! All SQL is fixed text with bound parameters.
 
-use sqlx::{PgConnection, PgPool};
+use std::collections::HashSet;
+
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 use super::{
     api::{EventDetail, EventLink, RecurringTask, TagView},
@@ -12,12 +14,12 @@ use super::{
     error::TaskError,
     event_pause,
     events::{EventForm, NewEvent, validate_event},
-    recur_store,
+    list, old_events, recur_store,
     service::lock_instance,
     tag_store::delete_if_unused,
     template_store,
     validation::parse_handle,
-    view_store::{Creating, check_limits, name_in_use, resolve_tags, view_gone},
+    view_store::{Creating, MAX_EVENTS, check_limits, name_in_use, resolve_tags, view_gone},
 };
 
 /// The name of the unique index on `events.name_key` (a name race that the
@@ -47,7 +49,8 @@ pub async fn create_event(
 /// moves to its first occurrence after the end ([`event_pause::settle`]). Last, one
 /// task per line of the template is created with the event's tags (the ones sent
 /// with the form), a due date from the line's phase and days and the line's phase
-/// in the event ([`template_store::create_line_task`]); a task or tag limit fails the whole
+/// in the event ([`template_store::create_line_task`]), a subtask line as a subtask
+/// of the task before it (TK015); a task or tag limit fails the whole
 /// create. Returns the new event. `now` is the clock for the rate window and
 /// `created_at` (`None`: the database clock). Handles are never logged.
 pub async fn create_event_from(
@@ -104,9 +107,17 @@ pub async fn create_event_from(
     .await?;
     let moved = event_pause::settle(&mut tx, &inside, Some((new.start, new.end)), now).await?;
     let event_tags = new.tags.join(" ");
+    // A subtask line belongs to the task line before it (TK015).
+    let mut parent = None;
     for line in &lines {
         let event = (event_id, new.start, new.end);
-        template_store::create_line_task(&mut tx, line, event, &event_tags, now).await?;
+        let id = template_store::create_line_task(&mut tx, line, event, &event_tags, now).await?;
+        match parent {
+            Some(parent) if line.subtask => {
+                template_store::link_subtask(&mut tx, id, parent).await?
+            }
+            _ => parent = Some(id),
+        }
     }
     tx.commit().await?;
     leptos::logging::log!(
@@ -402,20 +413,106 @@ pub async fn delete_event_at(
     let Some(id) = id else {
         return Err(view_gone());
     };
-    let tags: Vec<i64> = sqlx::query_scalar("SELECT tag_id FROM event_tags WHERE event_id = $1")
-        .bind(id)
-        .fetch_all(&mut *tx)
-        .await?;
-    let paused = event_pause::paused_tasks(&mut tx, id).await?;
-    sqlx::query("DELETE FROM events WHERE id = $1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
-    let moved = event_pause::settle(&mut tx, &paused, None, now).await?;
-    for tag in tags {
-        delete_if_unused(&mut tx, tag).await?;
-    }
+    let moved = remove(&mut tx, id, now).await?;
     tx.commit().await?;
     leptos::logging::log!("event deleted: moved={moved}");
     Ok(())
+}
+
+/// Deletes the event with the internal `id` in the caller's transaction, which holds
+/// the instance lock: the row with its links, the dates of the tasks it moved, and the
+/// tags nothing uses any more. Returns how many tasks moved back.
+async fn remove(
+    tx: &mut Transaction<'_, Postgres>,
+    id: i64,
+    now: Option<i64>,
+) -> Result<usize, TaskError> {
+    let tags: Vec<i64> = sqlx::query_scalar("SELECT tag_id FROM event_tags WHERE event_id = $1")
+        .bind(id)
+        .fetch_all(&mut **tx)
+        .await?;
+    let paused = event_pause::paused_tasks(tx, id).await?;
+    sqlx::query("DELETE FROM events WHERE id = $1")
+        .bind(id)
+        .execute(&mut **tx)
+        .await?;
+    let moved = event_pause::settle(tx, &paused, None, now).await?;
+    for tag in tags {
+        delete_if_unused(tx, tag).await?;
+    }
+    Ok(moved)
+}
+
+/// Today's date (`YYYY-MM-DD`) in `zone` at the clock `now` (`None`: the database clock).
+async fn today_in(
+    conn: &mut PgConnection,
+    zone: &str,
+    now: Option<i64>,
+) -> Result<String, TaskError> {
+    Ok(sqlx::query_scalar(
+        "SELECT to_char((COALESCE(to_timestamp($2::bigint::float8), now())
+                         AT TIME ZONE $1::text)::date, 'YYYY-MM-DD')",
+    )
+    .bind(zone)
+    .bind(now)
+    .fetch_one(conn)
+    .await?)
+}
+
+/// The events that are hidden from the pane (EV004), oldest first, for the settings
+/// page (EV005). `zone` is the owner's zone.
+pub async fn old_events(
+    pool: &PgPool,
+    zone: &str,
+    now: Option<i64>,
+) -> Result<Vec<EventLink>, TaskError> {
+    let mut tx = pool.begin().await?;
+    let today = today_in(&mut tx, zone, now).await?;
+    let hidden = old_events::hidden(&mut tx, &today).await?;
+    let mut events = list::events(&mut tx).await?;
+    tx.commit().await?;
+    events.retain(|event| hidden.contains(&event.id));
+    Ok(events)
+}
+
+/// Deletes those of the events `handles` (separated by spaces) that are hidden from
+/// the pane now (EV005), each like [`delete_event`], in one transaction. Any other
+/// handle is skipped, so an event that is in use again stays. A malformed handle, or
+/// more than [`MAX_EVENTS`], is [`TaskError::ViewGone`] with nothing written. Returns
+/// how many were deleted.
+pub async fn delete_old_events(
+    pool: &PgPool,
+    handles: &str,
+    zone: &str,
+    now: Option<i64>,
+) -> Result<u32, TaskError> {
+    // Counted before repeated ones are dropped, so nothing is cut off silently.
+    if handles.split_ascii_whitespace().count() > MAX_EVENTS as usize {
+        return Err(view_gone());
+    }
+    let handles: HashSet<String> = handles
+        .split_ascii_whitespace()
+        .map(|raw| parse_handle(raw).ok_or_else(view_gone))
+        .collect::<Result<_, _>>()?;
+    let mut tx = pool.begin().await?;
+    lock_instance(&mut tx).await?;
+    let today = today_in(&mut tx, zone, now).await?;
+    let hidden = old_events::hidden(&mut tx, &today).await?;
+    let wanted: Vec<&String> = handles.intersection(&hidden).collect();
+    let ids: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM events WHERE public_id = ANY($1::uuid[]) ORDER BY id")
+            .bind(&wanted)
+            .fetch_all(&mut *tx)
+            .await?;
+    let mut moved = 0;
+    for id in &ids {
+        moved += remove(&mut tx, *id, now).await?;
+    }
+    tx.commit().await?;
+    leptos::logging::log!(
+        "old events deleted: deleted={} skipped={} moved={moved}",
+        ids.len(),
+        handles.len() - ids.len()
+    );
+    Ok(ids.len() as u32)
 }

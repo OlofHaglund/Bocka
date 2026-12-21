@@ -19,6 +19,7 @@ use super::{
     event_dialog::{EventDialog, EventDialogState},
     left_pane::{LeftPane, MenuButton, PANE_ID},
     pinning::{PinError, Pinning},
+    tag_chips::TypedText,
     tag_dialogs::{TagDialog, TagDialogState},
     template_dialogs::{EventTemplateDialog, TaskTemplateDialog},
     template_menu::{TemplateSavedBanner, TemplateSaving},
@@ -27,6 +28,7 @@ use super::{
 use crate::tasks::{
     api::{error_code, list_tasks},
     messages::task_error_message,
+    tags::parse_title,
     template_api::{
         CreateTaskFromTemplate, EventTemplate, TaskTemplate, delete_template, list_templates,
     },
@@ -37,16 +39,16 @@ use crate::tasks::{
 struct DeleteTarget {
     /// The template's handle.
     id: String,
-    /// The text or name, shown as a text node.
+    /// The title or name, shown as a text node.
     name: String,
 }
 
-/// "N days", "1 day".
-fn days(n: i32) -> String {
-    if n == 1 {
-        "1 day".to_owned()
-    } else {
-        format!("{n} days")
+/// The length of an event template: "N days", "1 day", or "Any length" without one.
+fn days(length: Option<i32>) -> String {
+    match length {
+        None => "Any length".to_owned(),
+        Some(1) => "1 day".to_owned(),
+        Some(n) => format!("{n} days"),
     }
 }
 
@@ -192,14 +194,25 @@ fn TaskTemplateSection(
                 (label(&edit_id), label(&delete_id), label(&create_id));
             let target = DeleteTarget {
                 id: template.id.clone(),
-                name: template.text.clone(),
+                name: parse_title(&template.text)
+                    .map_or_else(|_| template.text.clone(), |parsed| parsed.title),
             };
             let id = template.id.clone();
-            let summary = template.summary.clone();
+            let summary = match template.subtasks.len() {
+                0 => template.summary.clone(),
+                n => {
+                    let count = if n == 1 { "1 subtask".to_owned() } else { format!("{n} subtasks") };
+                    [template.summary.as_str(), count.as_str()]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                }
+            };
             let text = template.text.clone();
             view! {
                 <li class="template-item">
-                    <span id=text_id class="template-text">{text}</span>
+                    <span id=text_id class="template-text"><TypedText text=text/></span>
                     <span class="muted template-summary">{summary}</span>
                     <span class="template-actions">
                         <button type="button" id=edit_id class="secondary" aria-labelledby=edit_label
@@ -254,7 +267,7 @@ fn EventTemplateSection(
                 name: template.name.clone(),
             };
             let id = template.id.clone();
-            let summary = match template.tasks.len() {
+            let summary = match template.tasks.iter().filter(|line| !line.subtask).count() {
                 0 => days(template.length_days),
                 1 => format!("{} · 1 task", days(template.length_days)),
                 n => format!("{} · {n} tasks", days(template.length_days)),

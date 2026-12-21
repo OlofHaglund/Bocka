@@ -8,16 +8,21 @@
 //! checks, hostile files, rollback, reminders, what is kept) and [`settings`] (the
 //! page, change password, logout).
 
+mod actions;
+mod completed;
 mod edit_event;
 mod edit_tags;
 mod export;
+mod more_actions;
 mod phases;
 mod pins;
 mod restore;
 mod settings;
 mod sub_tags;
 mod subtasks;
+mod template_subtasks;
 mod templates;
+mod timers;
 
 use axum::{
     Router,

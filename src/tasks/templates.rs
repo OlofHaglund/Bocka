@@ -32,6 +32,9 @@ pub const OFFSET_MAX: i32 = 365;
 pub const LENGTH_MAX: i32 = 366;
 /// Most task lines in one event template.
 pub const MAX_TEMPLATE_TASKS: usize = 50;
+/// The most subtasks of a task template (TK015), as for a task.
+pub const MAX_TEMPLATE_SUBTASKS: usize = super::subtasks::MAX_SUBTASKS;
+pub use super::template_api::SUBTASK_LINE;
 
 /// Everything that can go wrong with a template that has no code of its own
 /// elsewhere.
@@ -51,6 +54,11 @@ pub enum TemplateError {
     TextLong,
     /// The instance already has the maximum number of templates of this kind.
     Limit,
+    /// A subtask line with days or a phase, or one without a task line before it
+    /// (TK015).
+    Subtask,
+    /// More than [`MAX_TEMPLATE_SUBTASKS`] subtasks in a task template (TK015).
+    Subtasks,
     /// Too many templates created in the last minute.
     Rate,
 }
@@ -66,6 +74,8 @@ impl TemplateError {
             Self::Tasks => "template_tasks",
             Self::TextLong => "template_text_long",
             Self::Limit => "template_limit",
+            Self::Subtask => "template_subtask",
+            Self::Subtasks => "template_subtasks",
             Self::Rate => "template_rate",
         }
     }
@@ -116,6 +126,8 @@ pub struct TaskTemplateForm<'a> {
     pub recur: RecurFields<'a>,
     /// The reminder time `HH:MM` (empty: none).
     pub remind: &'a str,
+    /// The subtasks, one text per line (TK015); empty for none.
+    pub subtasks: &'a str,
 }
 
 /// A validated task template, ready to store.
@@ -133,6 +145,8 @@ pub struct NewTaskTemplate {
     pub rule: Option<Rule>,
     /// The reminder time.
     pub remind: Option<RemindAt>,
+    /// The subtask texts in order (TK015).
+    pub subtasks: Vec<String>,
 }
 
 /// Checks a task template text: the create form's title split (`title_*`, `tag_*`,
@@ -160,7 +174,9 @@ pub fn validate_task_template(form: &TaskTemplateForm<'_>) -> Result<NewTaskTemp
     let due_date = due.map(|_| DATE_MIN);
     let rule = parse_recurrence(&form.recur, due_date)?;
     let remind = validate_remind(form.remind, due_date)?;
+    let subtasks = parse_subtasks(form.subtasks)?;
     Ok(NewTaskTemplate {
+        subtasks,
         text,
         description,
         due,
@@ -170,8 +186,22 @@ pub fn validate_task_template(form: &TaskTemplateForm<'_>) -> Result<NewTaskTemp
     })
 }
 
+/// Splits the subtasks of a task template (TK015): one text per line feed, each with
+/// the task template text rules; an empty field has none. More than
+/// [`MAX_TEMPLATE_SUBTASKS`] is `template_subtasks`.
+pub fn parse_subtasks(raw: &str) -> Result<Vec<String>, TaskError> {
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
+    let lines: Vec<&str> = raw.split('\n').take(MAX_TEMPLATE_SUBTASKS + 1).collect();
+    if lines.len() > MAX_TEMPLATE_SUBTASKS {
+        return Err(TemplateError::Subtasks.into());
+    }
+    lines.into_iter().map(validate_template_text).collect()
+}
+
 /// One task line of an event template.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TemplateLine {
     /// The trimmed text with its `#tag` words.
     pub text: String,
@@ -181,6 +211,9 @@ pub struct TemplateLine {
     pub days_before: Option<i32>,
     /// The phase of the created task in the event.
     pub phase: Phase,
+    /// A subtask of the nearest task line before it (TK015): no days, phase
+    /// `before`.
+    pub subtask: bool,
 }
 
 /// The request values of an event template, all as typed (text).
@@ -188,7 +221,7 @@ pub struct TemplateLine {
 pub struct EventTemplateForm<'a> {
     /// The name.
     pub name: &'a str,
-    /// The length in days.
+    /// The length in days; empty when it differs from time to time.
     pub length: &'a str,
     /// Tag handles separated by whitespace.
     pub tags: &'a str,
@@ -205,8 +238,8 @@ pub struct NewEventTemplate {
     pub name: String,
     /// The lowercase name, unique among event templates.
     pub name_key: String,
-    /// Days from start to end, both included.
-    pub length: i32,
+    /// Days from start to end, both included; `None` when it differs from time to time.
+    pub length: Option<i32>,
     /// The distinct tag handles (1 to 10).
     pub tags: Vec<String>,
     /// The distinct task handles to pause (0 to 50).
@@ -224,7 +257,8 @@ pub struct NewEventTemplate {
 /// valid text (titles have no control characters). An empty field has no lines.
 /// More than [`MAX_TEMPLATE_TASKS`] lines is `template_tasks`; each line is then
 /// checked with [`validate_line`]. The `during` limit that depends on the length is
-/// checked by [`check_line_lengths`].
+/// checked by [`check_line_lengths`]. A line whose phase is `sub` is a
+/// subtask line ([`validate_line`]); one at the start is `template_subtask`.
 pub fn parse_lines(raw: &str) -> Result<Vec<TemplateLine>, TaskError> {
     if raw.is_empty() {
         return Ok(Vec::new());
@@ -251,15 +285,38 @@ pub fn parse_lines(raw: &str) -> Result<Vec<TemplateLine>, TaskError> {
                 _ => validate_line(line, "", ""),
             }
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()
+        .and_then(|lines| {
+            check_subtask_lines(&lines)?;
+            Ok(lines)
+        })
+}
+
+/// A subtask line needs a task line before it (TK015): else `template_subtask`.
+pub fn check_subtask_lines(lines: &[TemplateLine]) -> Result<(), TemplateError> {
+    match lines.first() {
+        Some(first) if first.subtask => Err(TemplateError::Subtask),
+        _ => Ok(()),
+    }
 }
 
 /// Checks one task line: the text with the task template text rules
 /// ([`validate_template_text`]), the phase (empty is `before`; another word than
 /// the four phases is `event_phase`), then the days (`template_offset`: 0 to
-/// [`OFFSET_MAX`]; a `start_day` line has 0 or none).
+/// [`OFFSET_MAX`]; a `start_day` line has 0 or none). The phase `sub` makes a subtask
+/// line, which has no days (`template_subtask`).
 pub fn validate_line(text: &str, phase: &str, days: &str) -> Result<TemplateLine, TaskError> {
     let text = validate_template_text(text)?;
+    if phase == SUBTASK_LINE {
+        if !days.trim().is_empty() {
+            return Err(TemplateError::Subtask.into());
+        }
+        return Ok(TemplateLine {
+            text,
+            subtask: true,
+            ..TemplateLine::default()
+        });
+    }
     let phase = if phase.is_empty() {
         Phase::Before
     } else {
@@ -273,13 +330,20 @@ pub fn validate_line(text: &str, phase: &str, days: &str) -> Result<TemplateLine
         text,
         days_before,
         phase,
+        subtask: false,
     })
 }
 
 /// Checks the lines against the event's length (EV001 phases): a `during` line's
 /// days must be less than `length` (0 is the start day, length − 1 the last day),
-/// else `template_offset`.
-pub fn check_line_lengths(lines: &[TemplateLine], length: i32) -> Result<(), TemplateError> {
+/// else `template_offset`. Without a length any number of days fits.
+pub fn check_line_lengths(
+    lines: &[TemplateLine],
+    length: Option<i32>,
+) -> Result<(), TemplateError> {
+    let Some(length) = length else {
+        return Ok(());
+    };
     let too_long = lines
         .iter()
         .any(|line| line.phase == Phase::During && line.days_before.is_some_and(|n| n >= length));
@@ -291,15 +355,14 @@ pub fn check_line_lengths(lines: &[TemplateLine], length: i32) -> Result<(), Tem
 }
 
 /// Validates an event template in this order: name (the view and event name
-/// rules), length (`template_length`), tags (format, at most 10, at least one:
+/// rules), length (`template_length`; empty is none), tags (format, at most 10, at least one:
 /// `event_tags`), pauses (format), task lines (with their phase and
 /// the `during` limit of the length).
 pub fn validate_event_template(
     form: &EventTemplateForm<'_>,
 ) -> Result<NewEventTemplate, TaskError> {
     let name = validate_name(form.name)?;
-    let length = parse_number(form.length, 1, LENGTH_MAX, TemplateError::Length)?
-        .ok_or(TemplateError::Length)?;
+    let length = parse_number(form.length, 1, LENGTH_MAX, TemplateError::Length)?;
     let tags = parse_tag_handles(form.tags)?;
     if tags.is_empty() {
         return Err(ViewError::EventTags.into());

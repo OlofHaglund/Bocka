@@ -169,6 +169,41 @@ async fn read_tasks(
     .fetch_all(&mut *conn)
     .await?;
     let mut tags = group(links);
+    let action_rows: Vec<(i64, String, String, String, Option<i32>)> = sqlx::query_as(
+        "SELECT task_id, trigger, kind, text, days FROM task_actions
+          WHERE $1::bigint IS NULL OR task_id = $1
+          ORDER BY task_id, trigger, position",
+    )
+    .bind(only)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut actions: HashMap<i64, Vec<v1::TaskAction>> = HashMap::new();
+    for (task, trigger, kind, text, days) in action_rows {
+        actions.entry(task).or_default().push(v1::TaskAction {
+            trigger: Some(trigger),
+            kind: Some(kind),
+            text: Some(text).filter(|text| !text.is_empty()),
+            days: days.map(i64::from),
+        });
+    }
+    let mut originals: HashMap<i64, String> = sqlx::query_as::<_, (i64, String)>(
+        "SELECT task_id, original FROM task_titles
+          WHERE original IS NOT NULL AND ($1::bigint IS NULL OR task_id = $1)",
+    )
+    .bind(only)
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .collect();
+    let mut timers: HashMap<i64, i64> = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT task_id, minutes::bigint FROM task_timers
+          WHERE $1::bigint IS NULL OR task_id = $1",
+    )
+    .bind(only)
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .collect();
     let rules: Vec<RuleRow> = sqlx::query_as(
         "SELECT task_id, kind, n, unit, weekday, month, day, to_char(anchor, 'YYYY-MM-DD'),
                 active, to_char(prev_due_date, 'YYYY-MM-DD'), to_char(prev_start_date, 'YYYY-MM-DD'),
@@ -257,6 +292,9 @@ async fn read_tasks(
                     tags: tags.remove(&id).unwrap_or_default(),
                     recurrence: rules.remove(&id),
                     parent,
+                    actions: actions.remove(&id).unwrap_or_default(),
+                    timer_minutes: timers.remove(&id),
+                    title_before: originals.remove(&id),
                 }
             },
         )
@@ -418,6 +456,18 @@ async fn read_task_templates(
     ))
     .fetch_all(&mut *conn)
     .await?;
+    let subtask_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT t.public_id::text, s.text
+           FROM task_template_subtasks s JOIN task_templates t ON t.id = s.template_id
+          ORDER BY s.template_id, s.position",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    // Not `group`, which sorts: the order of the subtasks is kept.
+    let mut subtasks: HashMap<String, Vec<String>> = HashMap::new();
+    for (owner, text) in subtask_rows {
+        subtasks.entry(owner).or_default().push(text);
+    }
     Ok(rows
         .into_iter()
         .map(
@@ -449,6 +499,7 @@ async fn read_task_templates(
                     day: number(day),
                 });
                 v1::TaskTemplate {
+                    subtasks: subtasks.remove(&id).unwrap_or_default(),
                     id: Some(id),
                     text: Some(text),
                     description,
@@ -468,7 +519,7 @@ async fn read_task_templates(
 async fn read_event_templates(
     conn: &mut PgConnection,
 ) -> Result<Vec<v1::EventTemplate>, sqlx::Error> {
-    let rows: Vec<(i64, String, String, i32, String)> = sqlx::query_as(concat!(
+    let rows: Vec<(i64, String, String, Option<i32>, String)> = sqlx::query_as(concat!(
         "SELECT id, public_id::text, name, length_days, ",
         "to_json(created_at AT TIME ZONE 'UTC') #>> '{}'",
         " FROM event_templates ORDER BY created_at, public_id"
@@ -492,8 +543,8 @@ async fn read_event_templates(
     )
     .fetch_all(&mut *conn)
     .await?;
-    let line_rows: Vec<(i64, String, Option<i32>, String)> = sqlx::query_as(
-        "SELECT template_id, text, days_before, phase FROM event_template_tasks
+    let line_rows: Vec<(i64, String, Option<i32>, String, bool)> = sqlx::query_as(
+        "SELECT template_id, text, days_before, phase, subtask FROM event_template_tasks
           ORDER BY template_id, position",
     )
     .fetch_all(&mut *conn)
@@ -501,12 +552,13 @@ async fn read_event_templates(
     let mut tags = group(tag_links);
     let mut pauses = group(pause_links);
     let mut lines: HashMap<i64, Vec<v1::TemplateTask>> = HashMap::new();
-    for (owner, text, days, phase) in line_rows {
+    for (owner, text, days, phase, subtask) in line_rows {
         lines.entry(owner).or_default().push(v1::TemplateTask {
             text: Some(text),
             days_before: days.map(i64::from),
             // `before` is the default and left out, like a file without phases.
             phase: (phase != "before").then_some(phase),
+            subtask: subtask.then_some(true),
         });
     }
     Ok(rows
@@ -514,7 +566,7 @@ async fn read_event_templates(
         .map(|(id, public_id, name, length, created)| v1::EventTemplate {
             id: Some(public_id),
             name: Some(name),
-            length_days: Some(i64::from(length)),
+            length_days: length.map(i64::from),
             tags: tags.remove(&id).unwrap_or_default(),
             pauses: pauses.remove(&id).unwrap_or_default(),
             tasks: lines.remove(&id).unwrap_or_default(),

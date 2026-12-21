@@ -197,6 +197,14 @@ class Database:
             if result.returncode != 0:
                 raise CheckFailed(f"could not change {table}: {result.stderr.strip()[:300]}")
 
+    def change_timers(self, values):
+        """Changes the timers that run or have ended (TK013), in the database of this
+        run only, so that no scenario has to wait for a whole minute."""
+        sql = f"UPDATE task_timers SET {values} WHERE ends_at IS NOT NULL OR ended_at IS NOT NULL"
+        result = self._psql(sql, self.name)
+        if result.returncode != 0:
+            raise CheckFailed(f"could not change the timers: {result.stderr.strip()[:300]}")
+
     def drop(self):
         """Drops the database of this run, if it was made."""
         if self.created:
@@ -417,9 +425,11 @@ const parentName = (name) => {
 const menuItems = () => all('.context-menu [role=menuitem]');
 const menuItem = (label) => menuItems().find((el) => text(el) === label);
 const paneLink = (label) => all('#left-pane .pane-list a').find((el) => text(el) === label);
+// A tag, by its name without `#`: a view or an event may have the same name.
+const paneTag = (label) => all('#left-pane .pane-list a[href*="view=tag:"]').find((el) => text(el) === label);
 // The same for an event, whose link also holds its dates.
 const paneEvent = (label) => all('#left-pane .pane-list a').find((el) => text(el).startsWith(label));
-const paneHeading = (label) => text(paneLink(label)?.closest('ul').previousElementSibling);
+const paneTagHeading = (label) => text(paneTag(label)?.closest('ul').previousElementSibling);
 const options = (id) => {
   const list = document.getElementById(id);
   return seen(list) ? all('[role=option]', list).map(text) : [];
@@ -792,7 +802,7 @@ class Run:
 
     def add_task(self, title):
         """Types a task into the create form and presses Enter; waits for its row
-        and the emptied field. Tags (`#word`) are not part of the shown title."""
+        and the emptied field. Tags (typed as `#word`) are not part of the title."""
         shown = re.sub(r"\s*#\S+", "", title)
         self.b.type("the create field", "document.getElementById('title')", title)
         if "#" in title:
@@ -807,7 +817,7 @@ class Run:
         only its own tasks."""
         self.b.go()
         self.add_task(f"{titles[0]} #{tag}")
-        self.b.click(f"the tag #{tag} in the pane", "paneLink(a)", f"#{tag}")
+        self.b.click(f"the tag {tag} in the pane", "paneTag(a)", tag)
         self.b.wait_path("/[?]view=tag:[0-9a-f-]{36}")
         self.b.wait_equal("only the first task is listed", [titles[0]], "names(activeRows())")
         for title in titles[1:]:
@@ -830,7 +840,7 @@ class Run:
 
     def tag_handle(self, tag):
         """The handle of a tag in the pane, for requests over HTTP."""
-        return self.b.wait(f"the tag #{tag} in the pane", "paneLink(a)?.href.split('tag:')[1]", f"#{tag}")
+        return self.b.wait(f"the tag {tag} in the pane", "paneTag(a)?.href.split('tag:')[1]", tag)
 
     def add_view(self, session, name, tag_handles, **conditions):
         """Creates a custom view over HTTP."""
@@ -839,11 +849,11 @@ class Run:
         fields |= {"name": name, "tags": tag_handles, "match_mode": "any"} | conditions
         return self.app.call("create_view", session, **fields)["id"]
 
-    def add_event(self, session, name, tag_handles):
-        """Creates an event over HTTP."""
+    def add_event(self, session, name, tag_handles, start="2031-05-01", end="2031-05-04"):
+        """Creates an event over HTTP; returns its handle."""
         self.database.age_records()
-        self.app.call("create_event", session, name=name, tags=tag_handles, pauses="",
-                      start_date="2031-05-01", end_date="2031-05-04")
+        return self.app.call("create_event", session, name=name, tags=tag_handles, pauses="",
+                             start_date=start, end_date=end)["id"]
 
     def replace_text(self, what, field_id, new):
         """Selects all text of a field and types over it."""
@@ -851,6 +861,17 @@ class Run:
         self.b.click(what, field)
         self.b.press(CONTROL, "a")
         self.b.type(what, field, new)
+
+    def pick_date(self, field, date):
+        """Picks a day of this month or the next in a calendar of the open dialog."""
+        b = self.b
+        b.click(f"the {field} button", f"document.getElementById('{field}_button')")
+        day = "dialog().querySelector(`.calendar-day[aria-label=\"${a}\"]`)"
+        b.wait("the calendar", "dialog().querySelector('.calendar')")
+        if not b.js(day, date.isoformat()):
+            b.click("the next month", "dialog().querySelector('.calendar [aria-label=\"Next month\"]')")
+        b.click(f"the day {date}", day, date.isoformat())
+        b.wait("the calendar is closed", "!dialog().querySelector('.calendar')")
 
     def fill_password(self, *fields, password=None):
         """Types the owner's password (or `password`) into the fields, once the code
@@ -1308,6 +1329,449 @@ def edit(t):
         b.wait_equal("the same after a reload", ["New title again"], "names(activeRows())")
 
 
+def actions(t):
+    """The actions of a task in its dialog (TK012)."""
+    b = t.b
+    try:
+        t.in_new_tag("laundry", "Hang up")
+        session = t.app.login(t.password)
+        # The dialog has a second section like this one for the timer.
+        section = "document.getElementById('detail-actions-heading')?.parentElement"
+        lines = f"all('.action-line', {section})"
+        # What the section shows: [title, days] per action.
+        shown = f"{lines}.map((li) => all('input', li).map((input) => input.value))"
+        title, days = (f"{lines}[%d]?.querySelector('{field}')" for field in (":scope > input", ".action-days input"))
+        press = f"all('button', {section}).find((el) => el.ariaLabel === a && !el.disabled)"
+
+        def stored(name="Hang up"):
+            """The task as another device reads it."""
+            tasks = t.app.call("list_tasks", session, view="all")["active"]
+            handle = next(task["id"] for task in tasks if task["title"] == name)
+            return t.app.call("get_task_detail", session, task=handle)
+
+        def stored_is(*expected):
+            """The stored actions, once the page has saved them."""
+            t.saved()
+            found = [[a["text"], "" if a["days"] is None else str(a["days"])] for a in stored()["actions"]]
+            if found != list(expected):
+                raise CheckFailed(f"stored actions: expected {expected!r}, found {found!r}")
+
+        def add(number, text, due):
+            b.click("Add action", f"button('Add action', {section})")
+            b.type("the title", title % number, text)
+            b.type("the days", days % number, due + TAB)
+
+        def again(*expected):
+            """After a reload the dialog shows these actions."""
+            b.reload()
+            t.open_task("Hang up")
+            b.wait_equal("the actions after a reload", list(expected), shown)
+
+        dry, fold = ["Put away #closet", "1"], ["Fold <b>it</b>", ""]
+        b.resize(1200, 1500)
+        with t.step("two added actions are saved and there in order after a reload"):
+            t.open_task("Hang up")
+            b.expect("there are none yet", f"{lines}.length === 0")
+            add(0, *dry)
+            add(1, *fold)
+            stored_is(dry, fold)
+            again(dry, fold)
+        b.resize(1200, 900)
+        with t.step("what is below two actions can be reached in a window 900 pixels high"):
+            b.js("void button('Delete', dialog()).scrollIntoView()")
+            b.settle()
+            b.expect("Delete is inside the window", "button('Delete', dialog()).getBoundingClientRect().bottom <= innerHeight")
+        b.resize(1200, 1500)
+        with t.step("the arrows move an action, and × removes one; the first can't go up nor the last down"):
+            off = f"all('button:disabled', {section}).map((el) => el.ariaLabel)"
+            ends = ["Move action 1 up", "Move action 2 down"]
+            b.wait_equal("the buttons that are off", ends, off)
+            b.click("down", press, "Move action 1 down")
+            b.wait_equal("the new order", [fold, dry], shown)
+            b.wait_equal("the buttons that are off", ends, off)
+            stored_is(fold, dry)
+            b.click("up", press, "Move action 2 up")
+            b.wait_equal("the old order", [dry, fold], shown)
+            b.click("down", press, "Move action 1 down")
+            stored_is(fold, dry)
+            b.click("remove", press, "Remove action 1")
+            b.wait_equal("the other one is left", [dry], shown)
+            stored_is(dry)
+            again(dry)
+        with t.step("a line without a title stays while editing and is not saved"):
+            add(1, "", "3")
+            stored_is(dry)
+            b.wait_equal("it is still there", [dry, ["", "3"]], shown)
+            add(2, "Iron", "0")
+            stored_is(dry, ["Iron", "0"])
+            b.wait_equal("it is still between them", [dry, ["", "3"], ["Iron", "0"]], shown)
+            again(dry, ["Iron", "0"])
+            b.click("remove", press, "Remove action 2")
+            stored_is(dry)
+        with t.step("a wrong number of days says so, saves nothing and stays in the field"):
+            error = "Not saved: Enter the number of days as a whole number from 0 to 365."
+            state = "[text(dialog().querySelector('.status-line')), "
+            state += f"seen({section}.querySelector('.field-error'))]"
+            for wrong in ("366", "-1", "1.5", "abc"):
+                b.click("the days", days % 0)
+                b.press(CONTROL, "a")
+                b.type("the days", days % 0, wrong + TAB)
+                b.wait_equal("[the error, the note at the actions]", [error, True], state)
+                b.expect("the typed number is still there", f"({days % 0}).value === a", wrong)
+                if [a["days"] for a in stored()["actions"]] != [1]:
+                    raise CheckFailed("the stored actions changed")
+            b.press(SHIFT, TAB)
+            b.press(CONTROL, "a")
+            b.type("the days", days % 0, "1" + TAB)
+            b.wait_equal("[no error, no note]", ["Saved", False], state)
+        with t.step("text typed while another save is answered is kept and saved"):
+            add(1, "Fold", "2")
+            stored_is(dry, ["Fold", "2"])
+            # The answer to the next request arrives when `__answer` is called.
+            b.js("""void (window.__fetch = window.fetch, window.fetch = async (...args) => {
+                window.fetch = window.__fetch;
+                const answer = await window.__fetch(...args);
+                await new Promise((done) => { window.__answer = done; });
+                return answer;
+            })""")
+            b.type("the first title", title % 0, " now" + TAB)
+            b.wait("the answer is held back", "!!window.__answer")
+            b.type("the second title", title % 1, " neatly")
+            b.js("void window.__answer()")
+            t.saved()
+            dry[0] += " now"
+            b.wait_equal("both texts", [dry, ["Fold neatly", "2"]], shown)
+            b.expect("the cursor is still there", f"document.activeElement === {title % 1}")
+            b.press(TAB)
+            b.settle()
+            stored_is(dry, ["Fold neatly", "2"])
+            again(dry, ["Fold neatly", "2"])
+        with t.step("Escape in a changed action saves it too"):
+            b.type("the title", title % 1, " again")
+            t.close_dialog()
+            b.settle()
+            again(dry, ["Fold neatly again", "2"])
+            b.click("remove", press, "Remove action 2")
+            stored_is(dry)
+            t.close_dialog()
+        with t.step("checking creates the task for tomorrow with the tags, unchecking removes it"):
+            tomorrow = b.js("((d) => (d.setDate(d.getDate() + 1), d.toLocaleDateString('sv')))(new Date())")
+            rows = "[names(activeRows()).sort(), names(doneRows())]"
+            for _ in range(2):
+                b.click("the checkbox", "boxOf(active('Hang up'))")
+                b.wait_equal("[active, completed]", [["Put away now"], ["Hang up"]], rows)
+                made = stored("Put away now")
+                found = [made["due_date"], [tag["name"] for tag in made["tags"]]]
+                if found != [tomorrow, ["closet", "laundry"]]:
+                    raise CheckFailed(f"the created task: {found!r}")
+                b.click("the completed checkbox", "boxOf(done('Hang up'))")
+                b.wait_equal("[active, completed]", [["Hang up"], []], rows)
+            b.reload()
+            b.wait_equal("the same after a reload", [["Hang up"], []], rows)
+            b.expect("its tag is gone", "!paneTag('closet')")
+    finally:
+        b.resize(1200, 900)
+
+
+def timers(t):
+    """The timer of a task in its dialog, the rows and the popup (TK013)."""
+    b = t.b
+    try:
+        hostile = "<b>Rinse</b>"
+        t.in_new_tag("washing", "Wash", hostile)
+        session = t.app.login(t.password)
+        tasks = t.app.call("list_tasks", session, view="all")["active"]
+        handle = {task["title"]: task["id"] for task in tasks}
+        in_row = "text(active(a)?.querySelector('.task-timer-left'))"
+        in_dialog = "text(dialog()?.querySelector('.timer-left'))"
+        seconds = "((time) => time && time.replace(' left', '').split(':').reduce((sum, part) => sum * 60 + +part, 0))"
+        fields = "all('.detail-timer input', dialog()).map((el) => el.value)"
+        section = "document.getElementById('detail-timer-actions-heading')?.parentElement"
+        title = f"{section}?.querySelector('.action-line > input')"
+        popup = "all('.timer-popup .reminder-line').filter(seen)"
+        popup_titles = f"{popup}.map((line) => text(line.querySelector('.reminder-title'))).sort()"
+        press = f"button(b, {popup}.find((line) => text(line).startsWith('Time is up: ' + a)))"
+        b.resize(1200, 1500)
+
+        def set_length(hours, minutes):
+            for number, new in enumerate((hours, minutes)):
+                field = f"all('.detail-timer input', dialog())[{number}]"
+                b.click("the length", field)
+                b.press(CONTROL, "a")
+                b.press(BACKSPACE)
+                b.type("the length", field, new)
+
+        def ends_soon(*titles, after):
+            """Starts the timers, lets them end in `after` seconds and loads the page
+            again, so it knows when. It isn't touched by this afterwards."""
+            for name in titles:
+                t.app.call("start_timer", session, task=handle[name], minutes=5)
+            t.database.change_timers(
+                f"ends_at = CASE WHEN ended_at IS NULL THEN now() + interval '{after} seconds' END")
+            b.reload()
+            for name in titles:
+                b.wait(f"the time left of {name}", in_row, name)
+
+        with t.step("a wrong length says so and starts nothing"):
+            t.open_task("Wash")
+            b.wait_equal("no length yet", ["", ""], fields)
+            for hours, minutes in (("", ""), ("0", "0"), ("24", "1"), ("", "1441"), ("x", "5"), ("", "-5")):
+                set_length("", "5")
+                set_length(hours, minutes)
+                b.click("Start", "button('Start', dialog())")
+                b.wait_equal(f"the error for {hours!r} h {minutes!r} min",
+                             "Not saved: Set the timer to between 1 minute and 24 hours.",
+                             "text(dialog().querySelector('.status-line'))")
+                b.wait_equal("the error next to the timer",
+                             "The timer was not started. It can run from 1 minute to 24 hours.",
+                             "text(all('.detail-timer .field-error', dialog()).find(seen))")
+                b.settle()
+                b.expect("nothing runs", f"!{in_dialog}")
+                b.wait_equal("the typed length is kept", [hours, minutes], fields)
+        with t.step("Start counts down in the dialog and in the row"):
+            set_length("2", "5")
+            b.click("Start", "button('Start', dialog())")
+            t.saved()
+            for what, where in (("the dialog", in_dialog), ("the row", in_row)):
+                first = b.wait(f"the time left in {what}", f"{seconds}({where})", "Wash")
+                # One second too much at first: see `the_time_left_is_at_most_the_length`.
+                if not 7470 <= first <= 7500:
+                    raise CheckFailed(f"{what} shows {first} seconds for 2:05:00")
+                b.wait(f"{what} counts down", f"{seconds}({where}) <= b - 2", "Wash", first, timeout=5)
+            b.expect("no field and no Start while it runs", "!all('.detail-timer input', dialog()).length && !button('Start', dialog())")
+        with t.step("Stop ends it in both places; the length is there the next time"):
+            b.click("Stop", "button('Stop', dialog())")
+            b.wait("the fields", "button('Start', dialog())")
+            b.wait("no time in the row", f"!{in_row}", "Wash")
+            b.reload()
+            b.expect("no time after a reload", f"!{in_row}", "Wash")
+            t.open_task("Wash")
+            b.wait_equal("the length", ["2", "5"], fields)
+            t.close_dialog()
+        with t.step("Enter in the hours or the minutes field starts it, and a right length takes the error away"):
+            t.open_task("Wash")
+            for number, field in enumerate(("hours", "minutes")):
+                set_length("0", "0")
+                b.press(ENTER)
+                b.wait("the error", "seen(dialog().querySelector('.detail-timer .field-error'))")
+                set_length("2", "5")
+                b.click(f"the {field}", f"all('.detail-timer input', dialog())[{number}]")
+                b.press(ENTER)
+                b.wait(f"it runs after Enter in the {field}", in_dialog)
+                b.click("Stop", "button('Stop', dialog())")
+                b.wait("the fields", "button('Start', dialog())")
+                b.expect("no error any more", "!all('.detail-timer .field-error', dialog()).some(seen)")
+            t.close_dialog()
+        with t.step("a device clock that is three hours wrong doesn't matter"):
+            t.app.call("start_timer", session, task=handle["Wash"], minutes=125)
+            for hours in (3, -3):
+                b.reload()
+                b.js("void (window.__now = Date.now, Date.now = () => window.__now.call(Date) + a * 3600000)", hours)
+                t.add_task(f"Clock {hours}")  # the timers are read again with the list
+                b.wait("the right time left", f"((left) => left > 7400 && left <= 7500)({seconds}({in_row}))", "Wash")
+        with t.step("after the device's clock jumps in an open page the time left is right again within seconds"):
+            t.app.call("start_timer", session, task=handle["Wash"], minutes=125)
+            b.reload()
+            b.wait("the time left", in_row, "Wash")
+            b.js("void (window.__now = Date.now, window.__jump = 0, Date.now = () => window.__now.call(Date) + window.__jump)")
+            for hours in (-3, 0, 3):
+                b.js("void (window.__jump = a * 3600000)", hours)
+                time.sleep(4)  # a tick sees the jump, and the server's answer arrives
+                b.wait(f"the right time left {hours} hours off",
+                       f"((left) => left > 7300 && left <= 7500)({seconds}({in_row}))", "Wash", timeout=2)
+        with t.step("the time is up: without touching the page the popup appears and the new task is in the list"):
+            t.app.call("save_task_actions", session, task=handle["Wash"], trigger="timer_ended",
+                       actions="create_task\t0\tHang up\ncreate_task\t\tFold")
+            ends_soon("Wash", hostile, after=6)
+            b.expect("no popup yet", f"!{popup}.length")
+            b.expect("no new task yet", "!active('Hang up') && !active('Fold')")
+            b.wait_equal("the popup; the hostile title is text", [f"Time is up: {hostile}", "Time is up: Wash"],
+                         popup_titles, timeout=25)
+            b.expect("no markup from the title", "!document.querySelector('.timer-popup b')")
+            b.wait("the new tasks", "active('Hang up') && active('Fold')")
+            b.wait("no time left in the rows", "!document.querySelector('.task-timer-left')")
+        with t.step("Open shows the task; × closes only its line, also after a reload"):
+            b.click("Open", press, "Wash", "Open")
+            b.wait_equal("the dialog shows the task", "Wash", "value('detail-title')")
+            b.wait("the timer can be started again", "button('Start', dialog())")
+            t.close_dialog()
+            b.click("×", press, "Wash", "×")
+            b.wait_equal("the other line stays", [f"Time is up: {hostile}"], popup_titles)
+            b.reload()
+            b.wait_equal("the same after a reload", [f"Time is up: {hostile}"], popup_titles)
+        with t.step("the popup says why the actions were not run"):
+            t.database.change_timers("failed = 'task_limit'")
+            b.reload()
+            b.wait("the reason", f"{popup}.some((line) => text(line).includes('Its actions were not run: You have reached'))")
+            b.click("×", press, hostile, "×")
+            b.wait("the popup is gone", "!document.querySelector('.timer-popup')")
+        with t.step("an action that is being typed isn't lost when the time is up"):
+            ends_soon("Wash", after=9)
+            t.open_task("Wash")
+            b.type("the action", title, " on the line")
+            b.wait_equal("the popup", ["Time is up: Wash"], popup_titles, timeout=25)
+            b.wait("the fields of the timer are back", "button('Start', dialog())")
+            b.wait_equal("the list has the second round", 2, "names(activeRows()).filter((name) => name === 'Hang up').length")
+            b.settle()
+            b.expect("the typed text is there", f"({title}).value === 'Hang up on the line'")
+            b.expect("the cursor is still there", f"document.activeElement === {title}")
+            b.press(TAB)
+            t.saved()
+            b.reload()
+            t.open_task("Wash")
+            b.wait("it is saved", f"({title})?.value === 'Hang up on the line'")
+            t.close_dialog()
+        with t.step("checking a task stops its timer and takes it out of the popup"):
+            t.app.call("start_timer", session, task=handle[hostile], minutes=5)
+            b.reload()
+            b.wait("the time left", in_row, hostile)
+            b.wait_equal("the popup", ["Time is up: Wash"], popup_titles)
+            for name in ("Wash", hostile):
+                b.click("the checkbox", "boxOf(active(a))", name)
+                b.wait("it is checked", "done(a)", name)
+            b.wait("no popup and no time left", "!document.querySelector('.timer-popup, .task-timer-left')")
+            t.open_task(hostile)
+            b.wait("Start is off", "button('Start', dialog())?.disabled")
+            t.close_dialog()
+    finally:
+        b.resize(1200, 900)
+
+
+def more_actions(t):
+    """The actions "Change the title" and "Notify my devices" in the dialog (TK014)."""
+    b = t.b
+    try:
+        t.in_new_tag("machine", "Wash", "Other")
+        session = t.app.login(t.password)
+        tasks = t.app.call("list_tasks", session, view="all")["active"]
+        handle = next(task["id"] for task in tasks if task["title"] == "Wash")
+        create, change, notify = "Create a new task", "Change the title", "Notify my devices"
+        section = "document.getElementById('detail-timer-actions-heading')?.parentElement"
+        lines = f"all('.action-line', {section})"
+        # Per action: its type, then the visible fields.
+        shown = (f"{lines}.map((li) => [text(li.querySelector('select').selectedOptions[0]),"
+                 " ...all('input', li).filter(seen).map((input) => input.value)])")
+        title, days = (f"{lines}[%d]?.querySelector('{field}')" for field in (":scope > input", ".action-days input"))
+        note = f"all('p', {section}).filter(seen).map(text)"
+        popup = "all('.timer-popup .reminder-title').filter(seen).map(text)"
+        field = "value('detail-title')"
+        b.resize(1200, 1500)
+
+        def choose(number, kind):
+            b.click(f"action {number + 1}: {kind}", f"all('option', {lines}[{number}]).find((el) => text(el) === a)", kind)
+
+        def stored_is(*expected):
+            """The stored actions (type, title, days), once the page has saved them."""
+            t.saved()
+            found = t.app.call("get_task_detail", session, task=handle)["timer_actions"]
+            found = [(a["kind"], a["text"], a["days"]) for a in found]
+            if found != list(expected):
+                raise CheckFailed(f"stored actions: expected {expected!r}, found {found!r}")
+
+        def opened():
+            """Loads the page and opens the task; nobody answers a question about
+            notifications, so no push service is asked."""
+            b.reload()
+            b.js("void (window.__asked = 0, Notification.requestPermission = async () => { window.__asked++; return 'denied'; })")
+            t.open_task("Wash")
+
+        def ends_soon(after):
+            """The timer ends in `after` seconds; the open page knows that."""
+            t.app.call("start_timer", session, task=handle, minutes=5)
+            t.database.change_timers(f"ends_at = now() + interval '{after} seconds', ended_at = NULL")
+            b.reload()
+
+        with t.step("each type shows only its own fields, is saved and is there after a reload"):
+            opened()
+            for number in range(3):
+                b.click("Add action", f"button('Add action', {section})")
+            b.wait_equal("the new lines", [[create, "", ""]] * 3, shown)
+            b.type("the title", title % 0, "Dry")
+            b.type("the days", days % 0, "2" + TAB)
+            choose(1, change)
+            b.wait_equal("the fields", [[create, "Dry", "2"], [change, ""], [create, "", ""]], shown)
+            b.type("the new title", title % 1, "Hang up" + TAB)
+            b.expect("notifications are not asked for yet", "window.__asked === 0")
+            choose(2, notify)
+            expected = [[create, "Dry", "2"], [change, "Hang up"], [notify]]
+            b.wait_equal("the fields", expected, shown)
+            b.wait("notifications are asked for", "window.__asked === 1")
+            b.wait("the page says that they are blocked", f"{note}.some((p) => p.startsWith('Notifications are blocked'))")
+            stored_is(("create_task", "Dry", 2), ("change_title", "Hang up", None), ("notify", "", None))
+            opened()
+            b.wait_equal("the same after a reload", expected, shown)
+            b.expect("opening asks nothing", "window.__asked === 0")
+        with t.step("switching back and forth keeps what was typed and stores only what is shown"):
+            choose(0, notify)
+            stored_is(("notify", "", None), ("change_title", "Hang up", None), ("notify", "", None))
+            b.wait_equal("no days, no hint about days", False, f"{note}.some((p) => p.startsWith('The days'))")
+            choose(0, change)
+            b.wait_equal("the title is back", [change, "Dry"], f"{shown}[0]")
+            stored_is(("change_title", "Dry", None), ("change_title", "Hang up", None), ("notify", "", None))
+            choose(0, create)
+            b.wait_equal("the days are back", [create, "Dry", "2"], f"{shown}[0]")
+            choose(2, change)
+            b.wait_equal("an empty title", [change, ""], f"{shown}[2]")
+            stored_is(("create_task", "Dry", 2), ("change_title", "Hang up", None))
+            choose(2, notify)
+            stored_is(("create_task", "Dry", 2), ("change_title", "Hang up", None), ("notify", "", None))
+        with t.step("a tag in a new title says so and saves nothing, until it is gone"):
+            b.type("the new title", title % 1, " #home" + TAB)
+            b.wait_equal("the error", "Not saved: A new title can't have tags. Leave out the words with #.",
+                         "text(dialog().querySelector('.status-line'))")
+            b.wait("the note at the actions", f"{note}.includes('These actions were not saved.')")
+            b.expect("the typed title is still there", f"({title % 1}).value === 'Hang up #home'")
+            if t.app.call("get_task_detail", session, task=handle)["timer_actions"][1]["text"] != "Hang up":
+                raise CheckFailed("the stored action changed")
+            b.click("the new title", title % 1)
+            b.press(CONTROL, "a")
+            b.type("the new title", title % 1, "Hang up" + TAB)
+            stored_is(("create_task", "Dry", 2), ("change_title", "Hang up", None), ("notify", "", None))
+            b.wait("no note", f"!{note}.includes('These actions were not saved.')")
+            t.close_dialog()
+        with t.step("the timer ends while the dialog is open: the new title is there and in the list"):
+            ends_soon(after=8)
+            t.open_task("Wash")
+            b.expect("no popup yet", f"!{popup}.length")
+            b.wait_equal("the title in the dialog", "Hang up", field, timeout=25)
+            b.wait("the row and the created task", "active('Hang up') && active('Dry') && !active('Wash')")
+            b.wait_equal("the popup", ["Time is up: Hang up"], popup)
+            b.expect("the actions are still there", f"{lines}.length === 3")
+            t.close_dialog()
+        with t.step("a title that is being typed when the timer ends isn't lost"):
+            t.app.call("save_task_actions", session, task=handle, trigger="timer_ended",
+                       actions="change_title\t\tFold")
+            ends_soon(after=9)
+            t.open_task("Hang up")
+            b.press(END)
+            b.type("the title", "document.getElementById('detail-title')", " socks")
+            b.wait_equal("the row changes", True, "!!active('Fold')", timeout=25)
+            b.settle()
+            time.sleep(1)
+            b.expect("the typed title is there", f"{field} === 'Hang up socks'")
+            b.expect("the cursor is still there", "document.activeElement.id === 'detail-title'")
+            b.press(TAB)
+            t.saved()
+            b.wait("the list has the typed title", "active('Hang up socks') && !active('Fold')")
+            t.close_dialog()
+            b.reload()
+            b.wait("the same after a reload", "active('Hang up socks')")
+        with t.step("checking in the dialog shows the title the check gave; unchecking brings the old one back"):
+            t.app.call("save_task_actions", session, task=handle, trigger="completed",
+                       actions="change_title\t\tAll done")
+            t.open_task("Hang up socks")
+            box = "dialog().querySelector('.detail-done input')"
+            b.click("the checkbox", box)
+            b.wait_equal("the title in the dialog", "All done", field)
+            b.wait("the completed row", "done('All done')")
+            b.click("the checkbox", box)
+            b.wait_equal("the title in the dialog", "Hang up socks", field)
+            b.wait("the active row", "active('Hang up socks')")
+            t.close_dialog()
+    finally:
+        b.resize(1200, 900)
+
+
 def description(t):
     """Switching between the rendered description and its text (TK005)."""
     b = t.b
@@ -1377,28 +1841,29 @@ def tags(t):
         b.wait_equal("the offer", ["Create new tag zeq"], "options('title-tag-list')")
         b.expect("the list is a listbox", "document.getElementById('title-tag-list').role === 'listbox'")
         b.press(BACKSPACE)
-        b.wait_equal("the matching tag", ["#zebra"], "options('title-tag-list')")
+        b.wait_equal("the matching tag", ["zebra"], "options('title-tag-list')")
     with t.step("arrow and Enter take the tag, the next Enter creates the task with it"):
         b.press(DOWN)
         b.wait("the tag is marked for assistive technology",
                "text(document.getElementById(document.getElementById('title').getAttribute("
-               "'aria-activedescendant'))) === '#zebra'")
+               "'aria-activedescendant'))) === 'zebra'")
         b.press(ENTER)
         b.wait_equal("the completed text", "Use #zebra", field + ".value.trim()")
         b.wait_equal("the list is closed", [], "options('title-tag-list')")
         b.expect("the task is not created yet", "!active('Use')")
         b.press(ENTER)
-        b.wait_equal("the row has the tag", ["#zebra"], "all('.task-tag', active('Use')).map(text)")
+        b.wait_equal("the row has the tag", ["zebra"], "all('.task-tag', active('Use')).map(text)")
         b.reload()
-        b.wait_equal("the same after a reload", ["#zebra"], "all('.task-tag', active('Use')).map(text)")
+        b.wait_equal("the same after a reload", ["zebra"], "all('.task-tag', active('Use')).map(text)")
     with t.step("in the dialog, Escape closes the list first and the dialog second"):
         t.open_task("Use")
         b.press(END)
         b.type("the title field", "document.getElementById('detail-title')", " #zeb")
-        b.wait_equal("the list", ["#zebra"], "options('detail-title-list')")
+        b.wait_equal("the list", ["zebra"], "options('detail-title-list')")
         b.press(ESCAPE)
         b.wait_equal("the list is closed", [], "options('detail-title-list')")
         b.expect("the dialog is still open", "!!dialog()")
+        b.wait_equal("the chips", ["zebra"], "all('.chip', dialog()).map((chip) => text(chip.querySelector('span')))")
         t.close_dialog()
     b.go()
     t.look_for_errors()
@@ -1439,13 +1904,16 @@ def menu(t):
         b.go("/?view=tomorrow")
         b.wait("the task is in Tomorrow", "active('Delay me')?.querySelector('.task-due')")
         b.expect("the other task is not", "!active('Keep me')")
-    with t.step("Pin moves a tag to Pinned Views, Unpin back"):
+    with t.step("Pin moves a tag to Pinned Views with the outline of a tag, Unpin back"):
         for item, heading in (("Pin", "Pinned Views"), ("Unpin", "Tags")):
-            b.right_click("the tag in the pane", "paneLink('#menus')")
+            b.right_click("the tag in the pane", "paneTag('menus')")
             b.choose(item)
-            b.wait_equal(f"the heading after {item}", heading, "paneHeading('#menus')")
+            b.wait_equal(f"the heading after {item}", heading, "paneTagHeading('menus')")
             b.reload()
-            b.wait_equal("the same after a reload", heading, "paneHeading('#menus')")
+            b.wait_equal("the same after a reload", heading, "paneTagHeading('menus')")
+            b.wait_equal("the outline", [item == "Pin", "1px" if item == "Pin" else "0px"],
+                         "((el) => [el.classList.contains('task-tag'), getComputedStyle(el).borderTopWidth])"
+                         "(paneTag('menus').querySelector('span'))")
     with t.step("Shift+F10 opens the menu, arrows move in it, Escape returns the focus"):
         b.go()
         # A click on the title would open the dialog, so the focus starts on the
@@ -1543,7 +2011,7 @@ def views(t):
         b.type("the name", "document.getElementById('view-name')", "My view")
         b.click("the + button", "dialog().querySelector('.tag-add')")
         b.type("the tag field", "document.getElementById('view-tag-input')", "viewi")
-        b.wait_equal("the tags to choose", ["#viewing"], "options('view-tag-list')")
+        b.wait_equal("the tags to choose", ["viewing"], "options('view-tag-list')")
         b.press(DOWN)
         b.press(ENTER)
         b.wait_equal("the chosen tag", 1, "all('.chip', dialog()).length")
@@ -1592,7 +2060,7 @@ def edit_view(t):
 
     with t.step("Edit is in the menu of custom views and events only"):
         targets = {"view": "paneLink('Before')", "event": "paneEvent('Some event')",
-                   "tag": "paneLink('#vone')", "task": "titleOf(active('Task one'))"}
+                   "tag": "paneTag('vone')", "task": "titleOf(active('Task one'))"}
         for kind, target in targets.items():
             b.right_click(f"the {kind}", target)
             if b.js("!!menuItem('Edit')") != (kind in ("view", "event")):
@@ -1601,17 +2069,17 @@ def edit_view(t):
             b.wait("the menu is closed", "!document.querySelector('.context-menu')")
     with t.step("Edit opens the dialog with everything that is stored"):
         open_edit("Before")
-        b.wait_equal("the fields", ["Edit View", "Before", ["#vone"], *stored.values(), "any"], VIEW_FIELDS)
+        b.wait_equal("the fields", ["Edit View", "Before", ["vone"], *stored.values(), "any"], VIEW_FIELDS)
     with t.step("Save changes name and conditions; pane and list follow, also after a reload"):
         t.replace_text("the name", "view-name", "After")
         t.replace_text("the days", "view-window-days", "45")
         b.click("the x of the tag", "dialog().querySelector('.chip-remove')")
         b.click("the + button", "dialog().querySelector('.tag-add')")
         b.type("the tag field", "document.getElementById('view-tag-input')", "vtw")
-        b.wait_equal("the tags to choose", ["#vtwo"], "options('view-tag-list')")
+        b.wait_equal("the tags to choose", ["vtwo"], "options('view-tag-list')")
         b.press(DOWN)
         b.press(ENTER)
-        b.wait_equal("the chosen tag", ["#vtwo"], f"({VIEW_FIELDS})[2]")
+        b.wait_equal("the chosen tag", ["vtwo"], f"({VIEW_FIELDS})[2]")
         b.click("Save", "button('Save', dialog())")
         b.wait("the dialog is closed", "!dialog()")
         for _ in range(2):
@@ -1620,13 +2088,14 @@ def edit_view(t):
             b.expect("the old name is gone", "!paneLink('Before')")
             b.expect("the address is the same", "location.pathname + location.search === a", path)
             b.reload()
-    changed = ["Edit View", "After", ["#vtwo"], *(stored | {"window_days": "45"}).values(), "any"]
+    changed = ["Edit View", "After", ["vtwo"], *(stored | {"window_days": "45"}).values(), "any"]
     with t.step("a taken name shows the error and keeps the input"):
         open_edit("After")
         b.wait_equal("the fields", changed, VIEW_FIELDS)
         t.replace_text("the name", "view-name", "taken")
         b.click("Save", "button('Save', dialog())")
-        b.wait_equal("the error", "You already have a view with that name.",
+        b.wait_equal("the error", "You already have a view or event with that name. "
+                     "Old events that are hidden are listed in the settings.",
                      "text(all('.error-banner', dialog()).find(seen))")
         b.wait_equal("the fields", ["Edit View", "taken", *changed[2:]], VIEW_FIELDS)
         t.close_dialog()
@@ -1663,15 +2132,7 @@ def event(t):
     tag_view = b.js("location.search")
     due = "text(active('Take out the trash')?.querySelector('.task-due'))"
 
-    def pick(field, date):
-        """Picks a day in the calendar of the open dialog."""
-        b.click(f"the {field} button", f"document.getElementById('{field}_button')")
-        day = "dialog().querySelector(`.calendar-day[aria-label=\"${a}\"]`)"
-        b.wait("the calendar", "dialog().querySelector('.calendar')")
-        if not b.js(day, date.isoformat()):
-            b.click("the next month", "dialog().querySelector('.calendar [aria-label=\"Next month\"]')")
-        b.click(f"the day {date}", day, date.isoformat())
-        b.wait("the calendar is closed", "!dialog().querySelector('.calendar')")
+    pick = t.pick_date
 
     def tick():
         b.click("the paused task", "all('.event-pauses label', dialog())"
@@ -1704,7 +2165,7 @@ def event(t):
     old = b.wait("the due date of the new row", due)
     end, week = today + datetime.timedelta(days=2), today + datetime.timedelta(days=7)
     moved = week.isoformat() if week.year != today.year else week.isoformat()[5:]
-    stored = ["Edit Event", "Trip", ["#away"], today.isoformat(), end.isoformat(),
+    stored = ["Edit Event", "Trip", ["away"], today.isoformat(), end.isoformat(),
               ["Take out the trash"], False, "Save"]
 
     with t.step("creating an event moves the paused task to its first date after it"):
@@ -1715,7 +2176,7 @@ def event(t):
         pick("event_end", end)
         b.click("the + button", "dialog().querySelector('.tag-add')")
         b.type("the tag field", "document.getElementById('event-tag-input')", "awa")
-        b.wait_equal("the tags to choose", ["#away"], "options('event-tag-list')")
+        b.wait_equal("the tags to choose", ["away"], "options('event-tag-list')")
         b.press(DOWN)
         b.press(ENTER)
         b.wait_equal("the chosen tag", 1, "all('.chip', dialog()).length")
@@ -1791,6 +2252,515 @@ def event(t):
         due_is(old, "the old due date")
 
 
+def any_length(t):
+    """An event template without a length, and the end date it leaves open (EV002)."""
+    b = t.b
+    t.in_new_tag("business", "Not in an event")
+    today = datetime.date.fromisoformat(b.js("new Date().toLocaleDateString('sv')"))
+    day = lambda n: today + datetime.timedelta(days=n)
+    text_of = lambda date: date.isoformat() if date else ""
+    dates = "['event_start', 'event_end'].map((name) => dialog().querySelector(`[name=${name}]`).value)"
+    item = "text(all('.template-item').find((el) => text(el).startsWith(a)))"
+
+    def open_templates():
+        b.command("WebDriver:Navigate", {"url": b.base + "/templates"})
+        b.wait("the code of the page runs", "codeRuns()")
+
+    def template(name):
+        b.click(f"the template {name}", "all('option', document.getElementById('event-template')).find((el) => text(el) === a)", name)
+        b.wait_equal("the name", "" if name == "None" else name, "value('event-name')")
+
+    def dates_are(start, end):
+        b.settle()
+        b.wait_equal("the dates", [text_of(start), text_of(end)], dates)
+
+    def new_event():
+        """The dialog with nothing left from before."""
+        b.reload()
+        b.click("Create new Event", "button('Create new Event')")
+        b.wait("the templates", "all('option', document.getElementById('event-template')).length >= 3")
+
+    other = t.app.login(t.password)
+    t.app.call("save_event_template", other, id="", name="Fixed trip", length_days="3",
+               tags=t.tag_handle("business"), pauses="", tasks="")
+    with t.step("a template is saved with an empty length, which its hint allows, and reads Any length"):
+        open_templates()
+        b.click("the button for a new event template",
+                "document.getElementById('event-templates-heading').parentElement.querySelector(':scope > button')")
+        t.replace_text("the name", "event-template-name", "Open trip")
+        b.wait_equal("the hint of the length", "Leave empty if it differs from time to time.",
+                     "text(document.getElementById(document.getElementById('event-template-length').getAttribute('aria-describedby')))")
+        b.click("the + button", "dialog().querySelector('.tag-add')")
+        b.type("the tag field", "document.getElementById('event-template-tag-input')", "busin")
+        b.wait_equal("the tags to choose", ["business"], "options('event-template-tag-list')")
+        b.press(DOWN)
+        b.press(ENTER)
+        b.wait_equal("the chosen tag", 1, "all('.chip', dialog()).length")
+        b.click("Save", "button('Save', dialog())")
+        b.wait("the dialog is closed", "!dialog()")
+        b.wait("Any length in the list", f"{item}?.includes('Any length')", "Open trip")
+        b.expect("the other one has its days", f"{item}.includes('3 days')", "Fixed trip")
+    with t.step("Edit gives it a length and takes it away again"):
+        for length, shown in (("5", "5 days"), ("", "Any length")):
+            b.click("Edit", "button('Edit', all('.template-item').find((el) => text(el).startsWith('Open trip')))")
+            b.wait_equal("the name", "Open trip", "value('event-template-name')")
+            if length:
+                b.expect("the length is empty", "value('event-template-length') === ''")
+                t.replace_text("the length", "event-template-length", length)
+            else:
+                b.expect("the length is there", "value('event-template-length') === '5'")
+                t.replace_text("the length", "event-template-length", BACKSPACE)
+            b.click("Save", "button('Save', dialog())")
+            b.wait("the dialog is closed", "!dialog()")
+            b.wait(f"{shown} in the list", f"{item}?.includes('{shown}')", "Open trip")
+    handle = next(e["id"] for e in t.app.call("list_templates", other)["events"] if e["name"] == "Open trip")
+    t.app.call("save_event_template", other, id=handle, name="Open trip", length_days="", pauses="",
+               tags=t.tag_handle("business"),
+               tasks="1\tPack\nduring\t1\tMeet\nduring\t200\tReport\nafter\t0\tUnpack")
+    with t.step("an end date chosen by hand stays when the template without a length is chosen first"):
+        new_event()
+        t.pick_date("event_start", today)
+        t.pick_date("event_end", day(5))
+        template("Open trip")
+        dates_are(today, day(5))
+        t.pick_date("event_start", day(1))
+        dates_are(day(1), day(5))
+    with t.step("a template with a length fills in the end date, the one without clears it"):
+        new_event()
+        t.pick_date("event_start", today)
+        template("Fixed trip")
+        dates_are(today, day(2))
+        template("Open trip")
+        dates_are(today, None)
+        template("Fixed trip")
+        dates_are(today, day(2))
+    with t.step("an end date chosen by hand after a template with a length stays too"):
+        new_event()
+        template("Fixed trip")
+        t.pick_date("event_start", today)
+        t.pick_date("event_end", day(5))
+        template("Open trip")
+        dates_are(today, day(5))
+    with t.step("an end date from a length is cleared with None in between as well"):
+        new_event()
+        t.pick_date("event_start", today)
+        template("Fixed trip")
+        template("None")
+        template("Open trip")
+        dates_are(today, None)
+    with t.step("Use leaves the end date empty when the start is picked, and it is required"):
+        open_templates()
+        b.click("Use", "button('Use', all('.template-item').find((el) => text(el).startsWith('Open trip')))")
+        b.wait_equal("the name", "Open trip", "value('event-name')")
+        t.pick_date("event_start", today)
+        dates_are(today, None)
+        b.click("Create", "button('Create', dialog())")
+        b.wait("the error", "all('.error-banner', dialog()).some((el) => seen(el) && text(el))")
+        dates_are(today, None)
+    with t.step("the event gets its tasks, During after the end due on the last day"):
+        t.pick_date("event_end", day(3))
+        b.click("Create", "button('Create', dialog())")
+        b.wait_path("/[?]view=event:[0-9a-f-]{36}")
+        want = {"Pack": day(-1), "Meet": day(1), "Report": day(3), "Unpack": day(4)}
+        for title, date in want.items():
+            b.wait(f"the task {title}", "active(a)", title)
+            t.open_task(title)
+            b.wait_equal(f"the due date of {title}", date.isoformat(), "dialog().querySelector('[name=detail_due]').value")
+            t.close_dialog()
+
+
+# The open template dialogs, found by their label (the choice dialog opens on top).
+TASK_TEMPLATE = "document.querySelector('dialog[open][aria-label=\"Task template\"]')"
+EVENT_TEMPLATE = "document.querySelector('dialog[open][aria-label=\"Event template\"]')"
+CHOOSE_TASKS = "document.querySelector('dialog[open][aria-label=\"Choose tasks\"]')"
+
+
+def labelled(root, label):
+    """The element with this aria-label in `root` (a JavaScript expression)."""
+    return f"{root}?.querySelector('[aria-label=\"{label}\"]')"
+
+
+def template_subtasks(t):
+    """Subtasks in task and event templates (TK015)."""
+    b = t.b
+    t.in_new_tag("camping", "Tent")
+    b.go()
+    t.add_task("Pack bag #gear")
+    other = t.app.login(t.password)
+    tag = t.tag_handle("camping")
+    pack = next(x["id"] for x in t.app.call("list_tasks", other, view="all")["active"] if x["title"] == "Pack bag")
+    for title in ("Socks", "Stove"):
+        t.app.call("create_subtask", other, parent=pack, title=title)
+    item = "all('.template-item').find((el) => text(el).startsWith(a))"
+
+    def fields(root):
+        """The text fields of the lines of a dialog: [label, value]."""
+        return f"all('.template-line input[type=text]', {root}).map((el) => [el.getAttribute('aria-label'), el.value])"
+
+    def open_templates():
+        b.command("WebDriver:Navigate", {"url": b.base + "/templates"})
+        b.wait("the code of the page runs", "codeRuns()")
+
+    def new_template(heading):
+        b.click(f"the button for a new {heading}",
+                f"document.getElementById('{heading.replace(' ', '-')}s-heading').parentElement.querySelector(':scope > button')")
+
+    def type_in(root, label, value):
+        b.type(label, labelled(root, label), value)
+
+    with t.step("the task template dialog adds and removes subtasks, and an empty one is left out at Save"):
+        open_templates()
+        new_template("task template")
+        b.type("the text", "document.getElementById('template-text')", "Clean house")
+        b.expect("no subtask yet", f"!seen({TASK_TEMPLATE}.querySelector('.template-line-list'))")
+        for _ in range(3):
+            b.click("Add subtask", f"button('Add subtask', {TASK_TEMPLATE})")
+        for n, value in ((1, "Kitchen"), (2, "Bath"), (3, "Attic")):
+            type_in(TASK_TEMPLATE, f"Subtask {n}", value)
+        b.click("× of subtask 2", labelled(TASK_TEMPLATE, "Remove subtask 2"))
+        b.wait_equal("the subtasks are numbered again", [["Subtask 1", "Kitchen"], ["Subtask 2", "Attic"]],
+                     fields(TASK_TEMPLATE))
+        b.click("Add subtask", f"button('Add subtask', {TASK_TEMPLATE})")
+        b.click("Save", f"button('Save', {TASK_TEMPLATE})")
+        b.wait("the dialog is closed", "!dialog()")
+        b.wait_equal("the list says how many", True, f"text({item}).includes('2 subtasks')", "Clean house")
+        saved = next(x for x in t.app.call("list_templates", other)["tasks"] if x["text"] == "Clean house")
+        if saved["subtasks"] != ["Kitchen", "Attic"]:
+            raise CheckFailed(f"stored subtasks: {saved['subtasks']!r}")
+    with t.step("after a reload Edit shows the subtasks, and a change is saved"):
+        b.reload()
+        b.wait("the code of the page runs", "codeRuns()")
+        b.click("Edit", f"button('Edit', {item})", "Clean house")
+        b.wait_equal("the subtasks", [["Subtask 1", "Kitchen"], ["Subtask 2", "Attic"]],
+                     fields(TASK_TEMPLATE))
+        type_in(TASK_TEMPLATE, "Subtask 2", " #dust")
+        b.click("Save", f"button('Save', {TASK_TEMPLATE})")
+        b.wait("the dialog is closed", "!dialog()")
+        b.reload()
+        b.wait("the code of the page runs", "codeRuns()")
+        b.click("Edit", f"button('Edit', {item})", "Clean house")
+        b.wait_equal("the changed subtask", [["Subtask 1", "Kitchen"], ["Subtask 2", "Attic #dust"]],
+                     fields(TASK_TEMPLATE))
+        b.click("Cancel", f"button('Cancel', {TASK_TEMPLATE})")
+        b.wait("the dialog is closed", "!dialog()")
+    with t.step("a template's tag is shown without # in the list and in the menu of the create form, its field keeps it"):
+        t.app.call("save_task_template", other, id="", text="Air <b>it</b> #gear", description="",
+                   due_offset="", start_offset="")
+        b.reload()
+        b.wait("the code of the page runs", "codeRuns()")
+        shown = "[text(a), all('.task-tag', a).map(text)]"
+        b.wait_equal("the template", ["Air <b>it</b> gear", ["gear"]],
+                     f"((a) => {shown})({item}?.querySelector('.template-text'))", "Air")
+        b.click("Edit", f"button('Edit', {item})", "Air")
+        b.wait_equal("the text as typed", "Air <b>it</b> #gear", "value('template-text')")
+        b.click("Cancel", f"button('Cancel', {TASK_TEMPLATE})")
+        b.wait("the dialog is closed", "!dialog()")
+        b.click("Delete", f"button('Delete', {item})", "Air")
+        b.wait_equal("the question has only the title", "Delete template Air <b>it</b>?", "text(dialog()?.querySelector('h2'))")
+        b.click("Cancel", "button('Cancel', dialog())")
+        b.wait("the dialog is closed", "!dialog()")
+        b.go()
+        b.click("the templates button", "document.getElementById('template-button')")
+        entry = "menuItems().find((el) => text(el).startsWith('Air'))"
+        b.wait_equal("the menu entry", ["Air <b>it</b> gear", ["gear"]],
+                     f"((a) => a && {shown})({entry})")
+        b.click("the menu entry", entry)
+        b.wait_equal("the tag of the new task", ["gear"], "active(a) ? all('.task-tag', active(a)).map(text) : null",
+                     "Air <b>it</b>")
+        open_templates()
+    with t.step("Create task makes the task with its subtasks under it, in order"):
+        b.click("Create task", f"button('Create task', {item})", "Clean house")
+        b.wait_path("/[?]view=all&notice=from_template")
+        b.hydrated()
+        b.wait_equal("the subtasks are under the task", ["Clean house", "Clean house"],
+                     "['Kitchen', 'Attic'].map(parentName)")
+        b.expect("in order", "names(activeRows()).indexOf('Kitchen') < names(activeRows()).indexOf('Attic')")
+    with t.step("Add subtask on an event template line puts it under that line, after its subtasks"):
+        open_templates()
+        new_template("event template")
+        t.replace_text("the name", "event-template-name", "Camping trip")
+        t.replace_text("the length", "event-template-length", "3")
+        b.click("the + button", f"{EVENT_TEMPLATE}.querySelector('.tag-add')")
+        b.type("the tag field", "document.getElementById('event-template-tag-input')", "campi")
+        b.wait_equal("the tags to choose", ["camping"], "options('event-template-tag-list')")
+        b.press(DOWN)
+        b.press(ENTER)
+        b.wait_equal("the chosen tag", 1, f"all('.chip', {EVENT_TEMPLATE}).length")
+        b.click("Add task", f"button('Add task', {EVENT_TEMPLATE})")
+        type_in(EVENT_TEMPLATE, "Task 1", "Book site")
+        b.click("Add task", f"button('Add task', {EVENT_TEMPLATE})")
+        type_in(EVENT_TEMPLATE, "Task 2", "Drive")
+        b.click("Add subtask to task 1", labelled(EVENT_TEMPLATE, "Add subtask to task 1"))
+        type_in(EVENT_TEMPLATE, "Task 1: subtask 1", "Call ranger")
+        b.click("Add subtask to task 1", labelled(EVENT_TEMPLATE, "Add subtask to task 1"))
+        type_in(EVENT_TEMPLATE, "Task 1: subtask 2", "Pay fee")
+        b.wait_equal("the lines", [["Task 1", "Book site"], ["Task 1: subtask 1", "Call ranger"],
+                                   ["Task 1: subtask 2", "Pay fee"], ["Task 2", "Drive"]],
+                     fields(EVENT_TEMPLATE))
+        b.expect("a subtask line has no phase and no days",
+                 f"!{EVENT_TEMPLATE}.querySelector('.template-subline select, .template-subline input[type=number]')")
+    with t.step("removing a task line removes its subtasks"):
+        b.click("Add subtask to task 2", labelled(EVENT_TEMPLATE, "Add subtask to task 2"))
+        type_in(EVENT_TEMPLATE, "Task 2: subtask 1", "Fuel")
+        b.click("× of task 2", labelled(EVENT_TEMPLATE, "Remove task 2"))
+        b.wait_equal("the lines", [["Task 1", "Book site"], ["Task 1: subtask 1", "Call ranger"],
+                                   ["Task 1: subtask 2", "Pay fee"]],
+                     fields(EVENT_TEMPLATE))
+        b.click("× of a subtask", labelled(EVENT_TEMPLATE, "Remove subtask 1 of task 1"))
+        b.wait_equal("the subtask is gone, the next one renumbered",
+                     [["Task 1", "Book site"], ["Task 1: subtask 1", "Pay fee"]],
+                     fields(EVENT_TEMPLATE))
+        b.click("Add subtask to task 1", labelled(EVENT_TEMPLATE, "Add subtask to task 1"))
+        type_in(EVENT_TEMPLATE, "Task 1: subtask 2", "Call ranger")
+    with t.step("Choose tasks brings the subtasks of a chosen task along"):
+        b.click("Add task", f"button('Add task', {EVENT_TEMPLATE})")
+        b.click("Add subtask to task 2", labelled(EVENT_TEMPLATE, "Add subtask to task 2"))
+        type_in(EVENT_TEMPLATE, "Task 2: subtask 1", "Lost with its empty task")
+        b.click("Choose tasks", f"button('Choose tasks', {EVENT_TEMPLATE})")
+        choice = f"all('label', {CHOOSE_TASKS}).find((el) => text(el).startsWith(a))"
+        b.wait_equal("the task shows its subtasks", "Pack bag gear · 2 subtasks", f"text({choice})", "Pack bag")
+        b.click("the task", f"{choice}.querySelector('input')", "Pack bag")
+        b.click("Add 1", f"button('Add 1', {CHOOSE_TASKS})")
+        b.wait("the choice is closed", f"!{CHOOSE_TASKS}")
+        b.wait_equal("the lines", [["Task 1", "Book site"], ["Task 1: subtask 1", "Pay fee"],
+                                   ["Task 1: subtask 2", "Call ranger"],
+                                   ["Task 2", ""], ["Task 2: subtask 1", "Lost with its empty task"],
+                                   ["Task 3", "Pack bag #gear"], ["Task 3: subtask 1", "Socks"],
+                                   ["Task 3: subtask 2", "Stove"]],
+                     fields(EVENT_TEMPLATE))
+    with t.step("Save leaves out the empty task line with its subtasks, and the list counts the tasks only"):
+        b.click("Save", f"button('Save', {EVENT_TEMPLATE})")
+        b.wait("the dialog is closed", "!dialog()")
+        b.wait_equal("the summary", True, f"text({item}).includes('3 days · 2 tasks')", "Camping trip")
+        saved = next(x for x in t.app.call("list_templates", other)["events"] if x["name"] == "Camping trip")
+        lines = [[x["text"], x["subtask"]] for x in saved["tasks"]]
+        want = [["Book site", False], ["Pay fee", True], ["Call ranger", True],
+                ["Pack bag #gear", False], ["Socks", True], ["Stove", True]]
+        if lines != want:
+            raise CheckFailed(f"stored lines: {lines!r}")
+        b.reload()
+        b.wait("the code of the page runs", "codeRuns()")
+        b.click("Edit", f"button('Edit', {item})", "Camping trip")
+        b.wait_equal("the lines after a reload", [["Task 1", "Book site"], ["Task 1: subtask 1", "Pay fee"],
+                                                  ["Task 1: subtask 2", "Call ranger"], ["Task 2", "Pack bag #gear"],
+                                                  ["Task 2: subtask 1", "Socks"], ["Task 2: subtask 2", "Stove"]],
+                     fields(EVENT_TEMPLATE))
+        b.click("Cancel", f"button('Cancel', {EVENT_TEMPLATE})")
+        b.wait("the dialog is closed", "!dialog()")
+    full = "\n".join(["before\t\tFull"] + ["sub\t\tline"] * 47)
+    t.app.call("save_event_template", other, id="", name="Almost full", length_days="3", tags=tag, pauses="",
+               tasks=full)
+    with t.step("Choose tasks counts the subtasks against the room left"):
+        b.reload()
+        b.wait("the code of the page runs", "codeRuns()")
+        b.click("Edit", f"button('Edit', {item})", "Almost full")
+        b.wait_equal("48 lines", 48, f"all('.template-line', {EVENT_TEMPLATE}).length")
+        b.click("Choose tasks", f"button('Choose tasks', {EVENT_TEMPLATE})")
+        choice = f"all('label', {CHOOSE_TASKS}).find((el) => text(el).startsWith(a))"
+        b.click("the task with two subtasks", f"{choice}.querySelector('input')", "Pack bag")
+        b.wait_equal("no room for three lines", "There is room for 2 more lines. Each subtask takes a line too.", f"text({CHOOSE_TASKS}.querySelector('[role=status]'))")
+        b.expect("Add is off", f"button('Add 1', {CHOOSE_TASKS}).disabled")
+        b.click("the task again", f"{choice}.querySelector('input')", "Pack bag")
+        b.click("a task without subtasks", f"{choice}.querySelector('input')", "Tent")
+        b.wait("Add is on", f"!button('Add 1', {CHOOSE_TASKS}).disabled")
+        b.click("Add 1", f"button('Add 1', {CHOOSE_TASKS})")
+        b.wait_equal("49 lines", 49, f"all('.template-line', {EVENT_TEMPLATE}).length")
+        b.click("Add subtask to task 2", labelled(EVENT_TEMPLATE, "Add subtask to task 2"))
+        b.wait_equal("50 lines", 50, f"all('.template-line', {EVENT_TEMPLATE}).length")
+        b.expect("no room for more", f"button('Add task', {EVENT_TEMPLATE}).disabled"
+                 f" && {labelled(EVENT_TEMPLATE, 'Add subtask to task 1')}.disabled")
+        b.click("Cancel", f"button('Cancel', {EVENT_TEMPLATE})")
+        b.wait("the dialog is closed", "!dialog()")
+    with t.step("the create-event dialog shows the subtask lines indented"):
+        b.click("Use", f"button('Use', {item})", "Camping trip")
+        b.wait_equal("the name", "Camping trip", "value('event-name')")
+        # The line without when a task is due (muted). Its `#` is checked in the next step.
+        shown = ("all('.template-lines li', dialog()).map((li) => { const line = li.cloneNode(true);"
+                 " line.querySelector('.muted')?.remove();"
+                 " return [text(line).replace('#', ''), li.classList.contains('template-subline')]; })")
+        b.wait_equal("the lines", [["Book site", False], ["Pay fee", True], ["Call ranger", True],
+                                   ["Pack bag gear", False], ["Socks", True], ["Stove", True]], shown)
+        b.expect("a subtask line is indented",
+                 "parseFloat(getComputedStyle(dialog().querySelector('.template-subline')).marginLeft) > "
+                 "parseFloat(getComputedStyle(dialog().querySelector('.template-lines li')).marginLeft)")
+    with t.step("the create-event dialog shows the tags of a template line without #"):
+        b.expect("no line has a #", "!text(dialog().querySelector('.template-lines')).includes('#')")
+    with t.step("the event of the template gets the subtasks"):
+        today = datetime.date.fromisoformat(b.js("new Date().toLocaleDateString('sv')"))
+        t.pick_date("event_start", today)
+        b.click("Create", "button('Create', dialog())")
+        b.wait_path("/[?]view=event:[0-9a-f-]{36}")
+        b.wait_equal("the subtasks are under their tasks", ["Book site", "Book site", "Pack bag", "Pack bag"],
+                     "['Pay fee', 'Call ranger', 'Socks', 'Stove'].map(parentName)")
+        b.expect("in order", "names(activeRows()).indexOf('Pay fee') < names(activeRows()).indexOf('Call ranger')")
+
+
+def old_events(t):
+    """The hidden old events in the settings, and removing them (EV004, EV005)."""
+    b = t.b
+    t.in_new_tag("gone", "Souvenirs")
+    other = t.app.login(t.password)
+    tag = t.tag_handle("gone")
+    # 50 wide characters without a space: the longest name there is.
+    long = "W" * 50
+    trip = t.add_event(other, "Old trip", tag, "2020-05-01", "2020-05-04")
+    t.add_event(other, long, tag, "2020-06-01", "2020-06-04")
+    section = "document.getElementById('old-events-heading').parentElement"
+    listed = f"all('.old-events li', {section}).map(text)"
+    both = ["Old trip 2020-05-01 – 2020-05-04", f"{long} 2020-06-01 – 2020-06-04"]
+    none = f"text({section}).includes('No old events are hidden.')"
+    fits = "document.documentElement.scrollWidth <= innerWidth"
+
+    with t.step("an old event with an open task is in the pane, not in the settings"):
+        b.go("/settings")
+        b.wait("the text", none)
+        b.expect("there is no button", "!button('Remove hidden events')")
+        b.expect("the event is in the pane", "paneEvent('Old trip')")
+    with t.step("with its task done it is in the settings, not in the pane; its link opens it"):
+        b.go(f"/?view=event:{trip}")
+        b.click("the checkbox", "boxOf(active('Souvenirs'))")
+        b.wait("the task is done", "done('Souvenirs')")
+        b.expect("the open event stays in the pane", "paneEvent('Old trip')")
+        b.go("/settings")
+        b.wait_equal("the listed events", both, listed)
+        b.wait("neither is in the pane", "paneLink('All') && !paneEvent('Old trip') && !paneEvent('WWW')")
+        b.click("the link", "button('Old trip')")
+        b.wait_path(f"/[?]view=event:{trip}")
+        b.wait("the event", "all('h2').some((el) => text(el) === 'Old trip') && done('Souvenirs')")
+        b.wait("it is in the pane", "paneEvent('Old trip') && !paneEvent('WWW')")
+    with t.step("a long name does not make the page or the dialog wider than a narrow window"):
+        try:
+            b.resize(500, 800)
+            b.go("/settings")
+            b.wait("the window is narrow", "innerWidth <= 700")
+            b.wait_equal("the listed events", both, listed)
+            b.expect("the page fits", fits)
+            b.click("Remove hidden events", "button('Remove hidden events')")
+            b.wait("the dialog", "seen(dialog())")
+            b.expect("the page still fits", fits)
+            b.expect("the dialog fits", "dialog().getBoundingClientRect().left >= 0"
+                     " && dialog().getBoundingClientRect().right <= innerWidth")
+            t.close_dialog()
+        finally:
+            b.resize(1200, 900)
+    with t.step("Remove hidden events asks first; Cancel keeps them"):
+        b.click("Remove hidden events", "button('Remove hidden events')")
+        b.wait_equal("the question", "Remove 2 old events?", "text(dialog()?.querySelector('h2'))")
+        b.expect("the explanation", "text(dialog()).includes('Their tasks are kept. This cannot be undone.')")
+        b.click("Cancel", "button('Cancel', dialog())")
+        b.wait("the dialog is closed", "!dialog()")
+        b.reload()
+        b.wait_equal("the listed events", both, listed)
+    with t.step("Remove empties the list without loading the page again"):
+        b.js("void (window.__before = true)")
+        b.click("Remove hidden events", "button('Remove hidden events')")
+        b.click("Remove", "button('Remove', dialog())")
+        b.wait("the text", f"!dialog() && {none}")
+        b.expect("the button is gone", "!button('Remove hidden events')")
+        b.expect("it is the same page", "window.__before")
+        b.reload()
+        b.wait("the same after a reload", none)
+    with t.step("the task of the events is still in All"):
+        b.go()
+        b.wait("the task", "done('Souvenirs')")
+
+
+def completed(t):
+    """The completed tasks in the settings: the setting, Uncheck, Delete and Undo (TK016)."""
+    b = t.b
+    hostile = "<img src=x onerror=alert(1)> done"
+    long = "L" * 120
+    t.in_new_tag("finished", "Finished chore", hostile, long)
+    for title in ("Finished chore", hostile, long):
+        b.click(f"the checkbox of {title[:20]!r}", "boxOf(active(a))", title)
+        b.wait(f"{title[:20]!r} is done", "done(a)", title)
+    section = "document.getElementById('completed-heading')?.parentElement"
+    select = "document.getElementById('keep-completed')"
+    rows = f"all('.completed-task', {section})"
+    row = f"{rows}.find((li) => text(li.querySelector('.completed-title')).startsWith(a))"
+    summary = f"text({section}?.querySelector('summary'))"
+    fits = "document.documentElement.scrollWidth <= innerWidth"
+
+    def choose(value):
+        b.click("the select", select)
+        b.click(f"the option {value}", f"{select}.querySelector(`option[value=${{a}}]`)", value)
+        b.press(ESCAPE)
+
+    def open_list():
+        b.wait("the list", f"{section}?.querySelector('details')")
+        if not b.js(f"{section}.querySelector('details').open"):
+            b.click("the summary", f"{section}.querySelector('summary')")
+        b.wait("the list is open", f"{section}.querySelector('details').open")
+
+    def shoot(name):
+        b.js(f"{section}.scrollIntoView({{block: 'start'}})")
+        b.settle()
+        print(f"          screenshot: {b.screenshot(f'completed {name}')}")
+
+    with t.step("the section has the setting, One month at first, and the list closed"):
+        b.go("/settings")
+        b.wait_equal("the heading", "Completed tasks", f"text({section}?.querySelector('h2'))")
+        b.wait_equal("the setting", "month", f"{select}?.value")
+        b.wait_equal("the summary", "Completed in the last month", summary)
+        b.expect("the list is closed", f"!{section}.querySelector('details').open")
+        b.expect("the tasks are not shown yet", f"!seen({rows}[0])")
+    with t.step("the list has the checked tasks with the day; the hostile title is text"):
+        open_list()
+        b.wait("the three tasks", f"{row} && {row.replace('(a)', '(b)')}", "Finished chore", long)
+        b.expect("the hostile title is text", f"{row}", hostile)
+        b.expect("no image", f"!{section}.querySelector('img')")
+        b.wait_equal("the tag", ["finished"], f"all('.task-tag', {row}).map(text)", "Finished chore")
+        b.expect("the day, and no #",
+                 f"/Today|\\d/.test(text({row})) && !text({row}).includes('#')", "Finished chore")
+    with t.step("screenshots at 1200 and 500 pixels; the page fits the narrow window"):
+        shoot("1200")
+        try:
+            b.resize(500, 800)
+            b.wait("the window is narrow", "innerWidth <= 700")
+            b.settle()
+            b.expect("the page fits", fits)
+            b.expect("each row fits",
+                     f"{rows}.every((li) => li.getBoundingClientRect().right <= innerWidth)")
+            shoot("500")
+        finally:
+            b.resize(1200, 900)
+    with t.step("Never remove is saved, says so and survives a reload"):
+        choose("never")
+        b.wait("the note", f"text({section}).includes('Completed tasks are kept until you delete them.')")
+        b.wait_equal("the summary", "All completed tasks", summary)
+        b.reload()
+        b.wait_equal("the setting after a reload", "never", f"{select}?.value")
+        b.wait_equal("the summary after a reload", "All completed tasks", summary)
+    with t.step("One month again is saved with the note about 24 hours"):
+        choose("month")
+        b.wait("the note", f"text({section}).includes('removed in 24 hours')")
+        b.reload()
+        b.wait_equal("the setting after a reload", "month", f"{select}?.value")
+    with t.step("Uncheck takes the task out of the list; it is open again"):
+        open_list()
+        b.click("Uncheck", f"button('Uncheck', {row})", "Finished chore")
+        b.wait("the row is gone", f"!{row}", "Finished chore")
+        b.expect("the other rows are still there", row, long)
+    with t.step("the list stays open after Uncheck"):
+        b.expect("the list is open", f"{section}.querySelector('details').open")
+    with t.step("Delete shows Undo; Undo brings the task back"):
+        open_list()
+        b.click("Delete", f"button('Delete', {row})", hostile)
+        b.wait("the row is gone", f"!{row}", hostile)
+        b.wait("the Undo banner", f"button('Undo', {section})")
+        b.click("Undo", f"button('Undo', {section})")
+        b.wait("the banner is gone", f"!button('Undo', {section})")
+        open_list()
+        b.wait("the row is back", row, hostile)
+        b.expect("still no image", f"!{section}.querySelector('img')")
+        b.reload()
+        open_list()
+        b.wait("the same after a reload", f"{row} && !{row.replace('(a)', '(b)')}", hostile, "Finished chore")
+    with t.step("the unchecked task is open in its tag view"):
+        b.go()
+        b.wait("the open task", "active('Finished chore')")
+
+
 def pauses(t):
     """Select all in the list of repeating tasks to pause, in events and templates (EV001, EV002)."""
     b = t.b
@@ -1821,7 +2791,7 @@ def pauses(t):
     def add_tag(prefix):
         b.click("the + button", "dialog().querySelector('.tag-add')")
         b.type("the tag field", f"document.getElementById('{prefix}-tag-input')", "pausi")
-        b.wait_equal("the tags to choose", ["#pausing"], f"options('{prefix}-tag-list')")
+        b.wait_equal("the tags to choose", ["pausing"], f"options('{prefix}-tag-list')")
         b.press(DOWN)
         b.press(ENTER)
         b.wait_equal("the chosen tag", 1, "all('.chip', dialog()).length")
@@ -1908,7 +2878,7 @@ def rename_tag(t):
     b.go()
     t.add_task("Under the sub tag #renaming/mail")
     t.add_task("Under the main tag #renaming")
-    b.click("the tag in the pane", "paneLink('#renaming')")
+    b.click("the tag in the pane", "paneTag('renaming')")
     b.wait_path("/[?]view=tag:[0-9a-f-]{36}")
     address = b.js("location.search")
     b.wait("both tasks", "activeRows().length === 2")
@@ -1916,18 +2886,18 @@ def rename_tag(t):
     def all_follow(main, sub):
         """The pane, the rows and the open tag view have the new names, saved too."""
         for _ in range(2):
-            b.wait("the pane has the name", "paneLink(a)?.ariaCurrent === 'page'", f"#{main}")
-            b.wait_equal("the tags of the rows", [[f"#{main}"], [f"#{main}/{sub}"]],
+            b.wait("the pane has the name", "paneTag(a)?.ariaCurrent === 'page'", main)
+            b.wait_equal("the tags of the rows", [[main], [f"{main}/{sub}"]],
                          "['main', 'sub'].map((k) => all('.task-tag', active(`Under the ${k} tag`)).map(text))")
-            b.wait_equal("the sub tags line", [f"#{main}/{sub}"], "all('.sub-tags a').map(text)")
-            b.expect("the old name is nowhere", "!document.querySelector('main').innerText.includes('#renaming')")
+            b.wait_equal("the sub tags line", [f"{main}/{sub}"], "all('.sub-tags a').map(text)")
+            b.expect("the old name is nowhere", "!document.querySelector('main').innerText.includes('renaming')")
             b.expect("the address is the same", "location.search === a", address)
             b.reload()
 
     with t.step("a main tag typed with # is renamed, its sub tag follows"):
-        b.right_click("the tag in the pane", "paneLink('#renaming')")
+        b.right_click("the tag in the pane", "paneTag('renaming')")
         b.choose("Rename")
-        b.wait_equal("the heading", "Rename tag #renaming", "text(dialog()?.querySelector('h2'))")
+        b.wait_equal("the heading", "Rename tag renaming", "text(dialog()?.querySelector('h2'))")
         b.wait_equal("the old name in the field", "renaming", "document.getElementById('tag-new-name').value")
         t.replace_text("the new name", "tag-new-name", "#renamed")
         b.click("Save", "button('Save', dialog())")
@@ -1937,7 +2907,7 @@ def rename_tag(t):
         b.right_click("the sub tag", "document.querySelector('.sub-tags a')")
         b.choose("Rename")
         b.wait_equal("the old name in the field", "mail", "document.getElementById('tag-new-name')?.value")
-        b.wait("its parent is shown", "text(dialog()).includes('Sub tag of #renamed')")
+        b.wait("its parent is shown", "text(dialog()).includes('Sub tag of renamed')")
         t.replace_text("the new name", "tag-new-name", "post" + ENTER)
         b.wait("the dialog is closed", "!dialog()")
         all_follow("renamed", "post")
@@ -1966,17 +2936,17 @@ def delete_tag(t):
     gone = "These have no other rule or tag, so they are deleted too:"
     kept = "These also use the tag. They are kept, without it:"
     expected = {
-        subs: ["#leaving/mail"],
+        subs: ["leaving/mail"],
         gone: sorted(["View Only leaving", f"View {hostile}", "Event Leaving event"]),
         kept: ["Event Staying event", "View Both tags"],
     }
-    pane = ("[paneLink('#leaving'), paneLink('Only leaving'), paneLink(a), paneEvent('Leaving event'),"
-            " paneLink('#staying'), paneLink('Both tags'), paneEvent('Staying event')].map(Boolean)")
+    pane = ("[paneTag('leaving'), paneLink('Only leaving'), paneLink(a), paneEvent('Leaving event'),"
+            " paneTag('staying'), paneLink('Both tags'), paneEvent('Staying event')].map(Boolean)")
 
     def open_delete():
-        b.right_click("the tag in the pane", "paneLink('#leaving')")
+        b.right_click("the tag in the pane", "paneTag('leaving')")
         b.choose("Delete")
-        b.wait_equal("the heading", "Delete tag #leaving?", "text(dialog()?.querySelector('h2'))")
+        b.wait_equal("the heading", "Delete tag leaving?", "text(dialog()?.querySelector('h2'))")
 
     with t.step("the dialog lists the sub tags, what is deleted too and what is kept"):
         open_delete()
@@ -2012,7 +2982,7 @@ def delete_tag(t):
             b.reload()
     with t.step("the tasks stay, without the tag"):
         b.go()
-        tasks = {"Keeps the other tag": ["#staying"], "Stays without its tag": [], "Stays without its sub tag": []}
+        tasks = {"Keeps the other tag": ["staying"], "Stays without its tag": [], "Stays without its sub tag": []}
         for task, left in tasks.items():
             b.wait_equal(f"the tags of {task!r}", left, "active(a) ? all('.task-tag', active(a)).map(text) : null", task)
 
@@ -2289,6 +3259,64 @@ def theme(t):
             b.wait_equal("the chosen option", value, "document.querySelector('input[name=theme]:checked')?.value")
 
 
+def guide(t):
+    """The user guide of the running version at /doc (DOC001)."""
+    b = t.b
+    b.go("/settings")
+    version = b.js("text(document.getElementById('about-heading').parentElement.querySelector('p')).split(' ').pop()")
+    here = "[location.pathname, text(document.querySelector('.doc-menu [aria-current=page]')), text(document.querySelector('h1'))]"
+    with t.step("Documentation for this version in About opens the guide, not the app's Page not found"):
+        b.js("void (window.__before = true)")
+        b.click("the link", "button('Documentation for this version')")
+        b.wait_equal("the address, the marked page and the heading", ["/doc", "Bocka", "Bocka"], here)
+        b.expect("it is a page of its own", "!window.__before && !document.querySelector('script, .home-layout')")
+        b.expect("the version of the settings",
+                 "text(document.querySelector('main')).endsWith(`Documentation for Bocka version ${a}`)", version)
+        b.expect("its stylesheet is used", "getComputedStyle(document.querySelector('.doc-layout')).display === 'grid'")
+    with t.step("a link in the menu and a link in the text open other pages, at the heading"):
+        b.click("Installation", "button('Installation', document.getElementById('doc-menu'))")
+        b.wait_equal("the page", ["/doc/installation", "Installation", "Installation"], here)
+        b.click("Settings in the text", "button('Settings', document.querySelector('.doc-text'))")
+        b.wait_equal("the page", ["/doc/settings", "Settings", "Settings"], here)
+        b.wait_equal("the heading", "Backup and restore", "text(document.querySelector(':target'))")
+    with t.step("a narrow window has the text first and All pages leads to the menu"):
+        try:
+            b.resize(500, 800)
+            b.wait("the window is narrow", "innerWidth <= 700")
+            b.expect("the page fits", "document.documentElement.scrollWidth <= innerWidth")
+            b.click("All pages", "button('All pages')")
+            b.wait_equal("the menu is the target", "doc-menu", "document.querySelector(':target')?.id")
+        finally:
+            b.resize(1200, 900)
+    with t.step("Back to Bocka leads to the app"):
+        b.click("Back to Bocka", "button('Back to Bocka')")
+        b.wait_path("/")
+        b.hydrated()
+        b.wait("the pane", "paneLink('Today')")
+    icon = "document.querySelector('.pane-footer .docs-icon')"
+    with t.step("the book in the left pane opens the guide from the home page"):
+        b.expect("templates, documentation, settings, side by side",
+                 "((links) => links.map((el) => el.ariaLabel).join() === 'Templates,Documentation,Settings'"
+                 " && links.every((el) => seen(el) && el.getBoundingClientRect().top === links[0].getBoundingClientRect().top))"
+                 "(all('.pane-footer a'))")
+        b.js("void (window.__before = true)")
+        b.click("the book", icon)
+        b.wait_equal("the address, the marked page and the heading", ["/doc", "Bocka", "Bocka"], here)
+        b.expect("it is a page of its own", "!window.__before && !document.querySelector('script, .home-layout')")
+    with t.step("in a narrow window the book is in the menu"):
+        try:
+            b.resize(500, 800)
+            b.go()
+            b.wait("the window is narrow", "innerWidth <= 700")
+            b.expect("the book is hidden", f"!seen({icon})")
+            b.click("the hamburger", "document.getElementById('menu-button')")
+            b.wait("the book is shown", f"seen({icon})")
+            b.click("the book", icon)
+            b.wait_equal("the address, the marked page and the heading", ["/doc", "Bocka", "Bocka"], here)
+        finally:
+            b.resize(1200, 900)
+
+
 def password(t):
     """Changing the password with a wrong current one (AU007)."""
     b = t.b
@@ -2333,7 +3361,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, repeat, calendar, edit, description, tags, menu, delay, views, edit_view, event, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
+SCENARIOS = [create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, completed, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, guide, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------

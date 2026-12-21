@@ -1,12 +1,10 @@
 # Subtasks in templates
 
-Status: not built yet (planned).
-
 ## User Story
 As a user I have tasks with subtasks that I do again and again. I would like templates for tasks and for events to include the subtasks, so that using a template creates them too.
 
 ### Decisions
-Design in [templates.md](../design/templates.md) "Subtasks in templates". Owner decision (2026-12-20): both kinds of template hold subtasks. "Save as template" includes them, using a template creates them, and they can be edited on the Templates page.
+Design in [templates.md](../design/templates.md) "Subtasks in templates". Owner decision (2026-12-20): both kinds of template hold subtasks. "Save as template" includes them, using a template creates them, and they can be edited on the Templates page. Owner decision (2026-12-20): subtasks that are already checked are included too, as open ones. A subtask line holds only its title and tags (team decision).
 
 ## Abuse Cases
 
@@ -44,13 +42,13 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 
 | Abuse case | Preventive | Detective |
 |---|---|---|
-| A1 | At most 50 subtasks per task and per task template, and 50 lines in all per event template, subtasks counted. Every created task counts towards `task_total` and `task_limit`; a task template use counts all its tasks towards `task_rate`; event templates stay bound by `view_rate`. | Tests at the limits; the existing limit logs. |
+| A1 | At most 50 subtasks per task and per task template, and 50 lines in all per event template, subtasks counted. Every created task counts towards `task_total` and `task_limit`; a task template use is checked once against `task_rate` and its tasks count in that window; event templates stay bound by `view_rate`. | Tests at the limits; the existing limit logs. |
 | A2 | The same rule functions for the text of every line; a subtask line must follow a task line and can't have its own; a database `CHECK` as second layer; the restore checker uses the same functions; text only as text nodes. | Tests for each value at save, at use and in a restored backup. |
 | A3 | Parent and subtasks are created in one transaction: all or nothing. | Tests that a failing limit writes nothing. |
 | A4 | No new way in: the functions of TK008 and EV002 with their Origin guard, session and handles. | Their tests, also run with subtask lines. |
 
 ### Validation checks (tests)
-- Save as template from a task with subtasks, and from an event whose tasks have subtasks: the template holds them in the same order under the right parent; the tasks are unchanged.
+- Save as template from a task with subtasks (checked ones included), and from an event whose tasks have subtasks: the template holds them in the same order under the right parent; the tasks are unchanged.
 - Use: parent and subtasks are created, linked and in order; completed subtasks of the original come back as open ones.
 - Edit: adding, changing and removing subtask lines round-trips; removing a task line removes its subtask lines.
 - Each value in A2 gives its error code and writes nothing.

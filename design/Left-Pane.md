@@ -12,3 +12,7 @@ Tags
 
 | Create new View |
 
+
+(Bottom of the left pane)
+
+<Template button> <Docs button (Link to local docs)> <Setting button>

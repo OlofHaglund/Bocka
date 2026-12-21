@@ -62,7 +62,12 @@ async fn serve() {
         std::env::var("VAPID_CONTACT").ok().as_deref(),
     )
     .unwrap_or_else(|err| panic!("cannot prepare web push: {err}"));
-    reminders::scheduler::spawn(pool.clone(), std::sync::Arc::new(push_sender));
+    let push_sender = std::sync::Arc::new(push_sender);
+    reminders::scheduler::spawn(pool.clone(), push_sender.clone());
+    // Notifications of the action "Notify my devices" (TK014).
+    reminders::outbox::spawn(pool.clone(), push_sender);
+    // Task timers (TK013): their actions run when the time is up.
+    bocka::tasks::timer_store::spawn(pool.clone());
 
     let conf = get_configuration(None).expect("invalid Leptos configuration");
     let leptos_options = conf.leptos_options;

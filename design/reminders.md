@@ -71,7 +71,8 @@ different valid value. The cookie rules are unchanged.
 - **Sending:** encrypted (`aes128gcm`) with VAPID, TTL 24 hours, timeout 10
   seconds per request, using a maintained Rust crate. Payload JSON:
   `{"title": "Due: <task title>", "time": "HH:MM"}` (owner decision: the title
-  is shown). No handle, no other task data.
+  is shown). No handle, no other task data. The action "Notify
+  my devices" ([timer.md](timer.md)) sends `{"title", "body"}` with a fixed text.
 - **Password change (AU007) and CLI reset (AU008) delete all push
   subscriptions**, like sessions, so a device that was logged in with the old
   password stops receiving titles.

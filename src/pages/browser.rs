@@ -180,6 +180,7 @@ const DISMISSED = 'reminders_dismissed';
 function dismissed_list() {
   try { return JSON.parse(localStorage.getItem(DISMISSED) || '[]'); } catch (e) { return []; }
 }
+export function now_seconds() { return Math.floor(Date.now() / 1000); }
 export function reminder_dismissed(key) { return dismissed_list().includes(key); }
 export function dismiss_reminder(key) {
   try {
@@ -285,6 +286,9 @@ export function focus_id(id) {
         pub fn install_long_press();
         /// True when the reminder `key` was dismissed in this browser.
         pub fn reminder_dismissed(key: &str) -> bool;
+        /// The device's clock in Unix seconds.
+        #[wasm_bindgen(js_name = now_seconds)]
+        pub fn now_seconds_js() -> f64;
         /// Remembers in this browser that the reminder `key` was dismissed.
         pub fn dismiss_reminder(key: &str);
         /// Calls `done` whenever the service worker posts a push message to the page.
@@ -345,6 +349,11 @@ pub fn unsubscribe_push(done: impl FnOnce(String) + 'static) {
 pub fn on_push_message(done: impl Fn() + 'static) {
     let callback = wasm_bindgen::closure::Closure::<dyn Fn()>::new(done).into_js_value();
     imp::on_push_message_js(&callback);
+}
+
+/// The device's clock in Unix seconds; 0 on the server.
+pub fn now_seconds() -> i64 {
+    now_seconds_js() as i64
 }
 
 /// Sets `open` to false when a pointer press lands outside every element that
@@ -477,6 +486,10 @@ mod noop {
     /// Never dismissed outside the browser.
     pub fn reminder_dismissed(_: &str) -> bool {
         false
+    }
+    /// Always 0 outside the browser.
+    pub fn now_seconds_js() -> f64 {
+        0.0
     }
     /// No-op outside the browser.
     pub fn dismiss_reminder(_: &str) {}

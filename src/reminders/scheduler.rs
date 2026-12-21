@@ -41,6 +41,21 @@ pub struct RunReport {
     pub removed: u32,
 }
 
+impl RunReport {
+    /// Logs the counts of a pass, named `what`.
+    pub(super) fn log(&self, what: &str) {
+        log!(
+            "{what}: notified={} stale={} skipped={} delivered={} failed={} removed_subscriptions={}",
+            self.notified,
+            self.stale,
+            self.skipped,
+            self.delivered,
+            self.failed,
+            self.removed
+        );
+    }
+}
+
 /// A task selected for a reminder: internal id, due date and reminder time (text),
 /// and whether it is stale.
 type DueRow = (i64, String, String, bool);
@@ -87,47 +102,61 @@ pub async fn run_once<S: PushSender>(
         };
         let payload =
             serde_json::json!({"title": format!("Due: {title}"), "time": time}).to_string();
-        for subscription in &subscriptions {
-            if unreachable.contains(&subscription.id) {
-                continue;
-            }
-            let stored = match sender.send(subscription, &payload).await {
-                Ok(200..=299) => {
-                    report.delivered += 1;
-                    record(pool, subscription.id, true).await
-                }
-                Ok(404 | 410) => {
-                    report.removed += 1;
-                    record(pool, subscription.id, false).await
-                }
-                Ok(status) => {
-                    report.failed += 1;
-                    warn!("push refused by the push service: status={status}");
-                    Ok(())
-                }
-                Err(e) => {
-                    report.failed += 1;
-                    unreachable.insert(subscription.id);
-                    warn!("push not sent: {e:?}");
-                    Ok(())
-                }
-            };
-            if let Err(e) = stored {
-                warn!("push result not stored: {e}");
-            }
-        }
+        send_to_all(
+            pool,
+            sender,
+            &subscriptions,
+            &payload,
+            &mut unreachable,
+            &mut report,
+        )
+        .await;
         report.notified += 1;
     }
-    log!(
-        "reminders: notified={} stale={} skipped={} delivered={} failed={} removed_subscriptions={}",
-        report.notified,
-        report.stale,
-        report.skipped,
-        report.delivered,
-        report.failed,
-        report.removed
-    );
+    report.log("reminders");
     Ok(report)
+}
+
+/// Sends one `payload` to every device of `subscriptions` and counts the answers in
+/// `report`. A 404 or 410 deletes the subscription; a device that cannot be reached is
+/// added to `unreachable` and skipped from then on.
+pub(super) async fn send_to_all<S: PushSender>(
+    pool: &PgPool,
+    sender: &S,
+    subscriptions: &[Subscription],
+    payload: &str,
+    unreachable: &mut HashSet<i64>,
+    report: &mut RunReport,
+) {
+    for subscription in subscriptions {
+        if unreachable.contains(&subscription.id) {
+            continue;
+        }
+        let stored = match sender.send(subscription, payload).await {
+            Ok(200..=299) => {
+                report.delivered += 1;
+                record(pool, subscription.id, true).await
+            }
+            Ok(404 | 410) => {
+                report.removed += 1;
+                record(pool, subscription.id, false).await
+            }
+            Ok(status) => {
+                report.failed += 1;
+                warn!("push refused by the push service: status={status}");
+                Ok(())
+            }
+            Err(e) => {
+                report.failed += 1;
+                unreachable.insert(subscription.id);
+                warn!("push not sent: {e:?}");
+                Ok(())
+            }
+        };
+        if let Err(e) = stored {
+            warn!("push result not stored: {e}");
+        }
+    }
 }
 
 /// Selects the active tasks with a reminder whose fire time (due date plus reminder
@@ -217,6 +246,8 @@ pub fn spawn<S: PushSender + 'static>(pool: PgPool, sender: Arc<S>) -> tokio::ta
             // Expired sessions and old login attempts, also when nobody logs in.
             if last_cleanup.is_none_or(|at| at.elapsed() >= CLEANUP_INTERVAL) {
                 crate::auth::service::cleanup(&pool).await;
+                // Tasks checked more than a month ago (TK016).
+                crate::tasks::completed::remove_old_logged(&pool).await;
                 last_cleanup = Some(tokio::time::Instant::now());
             }
             if let Err(e) = run_once(&pool, sender.as_ref(), None).await {

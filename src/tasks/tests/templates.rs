@@ -40,7 +40,7 @@ use crate::tasks::{
 };
 
 /// The error code of a result, `"ok"` for success.
-fn code<T>(r: &Result<T, TaskError>) -> String {
+pub(super) fn code<T>(r: &Result<T, TaskError>) -> String {
     r.as_ref()
         .map_or_else(|e| e.code().to_owned(), |_| "ok".to_owned())
 }
@@ -114,7 +114,7 @@ pub(super) async fn save_et(
 }
 
 /// Inserts a tag directly, created long ago (outside every rate window).
-async fn old_tag(pool: &PgPool, name: &str) -> (i64, String) {
+pub(super) async fn old_tag(pool: &PgPool, name: &str) -> (i64, String) {
     sqlx::query_as(
         "INSERT INTO tags (name, name_key, created_at) VALUES ($1, lower($1), '2020-01-01')
          RETURNING id, public_id::text",
@@ -214,7 +214,7 @@ type TemplateDump = (
 
 /// Everything templates, tasks, tags and events store: a dump to prove that a
 /// call wrote nothing.
-async fn world(pool: &PgPool) -> String {
+pub(super) async fn world(pool: &PgPool) -> String {
     let templates: Vec<TemplateDump> = sqlx::query_as(
         "SELECT text, description, due_offset, start_offset, remind_at::text,
                 extract(epoch FROM updated_at)::float8 FROM task_templates ORDER BY id",
@@ -222,7 +222,7 @@ async fn world(pool: &PgPool) -> String {
     .fetch_all(pool)
     .await
     .unwrap();
-    let events: Vec<(String, i32, f64)> = sqlx::query_as(
+    let events: Vec<(String, Option<i32>, f64)> = sqlx::query_as(
         "SELECT name, length_days, extract(epoch FROM updated_at)::float8
            FROM event_templates ORDER BY id",
     )
@@ -279,7 +279,7 @@ async fn task_row(
 }
 
 /// The handle of the task with internal id `id`.
-async fn handle_of(pool: &PgPool, id: i64) -> String {
+pub(super) async fn handle_of(pool: &PgPool, id: i64) -> String {
     sqlx::query_scalar("SELECT public_id::text FROM tasks WHERE id = $1")
         .bind(id)
         .fetch_one(pool)
@@ -295,7 +295,7 @@ fn titles(tasks: &[TaskView]) -> Vec<&str> {
 }
 
 /// An event form.
-fn ev<'a>(
+pub(super) fn ev<'a>(
     name: &'a str,
     start: &'a str,
     end: &'a str,
@@ -346,16 +346,19 @@ fn task_lines_are_parsed_as_documented() {
                 text: "Pack #travel".into(),
                 days_before: Some(3),
                 phase: Phase::Before,
+                subtask: false,
             },
             TemplateLine {
                 text: "Buy tickets".into(),
                 days_before: None,
                 phase: Phase::Before,
+                subtask: false,
             },
             TemplateLine {
                 text: "No tab here".into(),
                 days_before: None,
                 phase: Phase::Before,
+                subtask: false,
             },
         ]
     );
@@ -397,6 +400,7 @@ fn task_template_validation_order() {
         start_offset: "0",
         recur: WEEKLY_MON,
         remind: "23:55",
+        subtasks: "",
         ..Default::default()
     })
     .unwrap();
@@ -428,6 +432,7 @@ async fn task_template_round_trips_through_the_list(pool: PgPool) {
             ..Default::default()
         },
         remind: "07:00",
+        subtasks: "",
     };
     let saved = save_tt(&pool, form).await.unwrap();
     assert_eq!(saved.text, "Water the flowers #home #Garden");
@@ -549,6 +554,7 @@ async fn task_template_rules_give_their_codes_and_write_nothing(pool: PgPool) {
         (
             TaskTemplateForm {
                 remind: "07:00",
+                subtasks: "",
                 ..tt("t", "", "")
             },
             "remind_needs_due",
@@ -556,6 +562,7 @@ async fn task_template_rules_give_their_codes_and_write_nothing(pool: PgPool) {
         (
             TaskTemplateForm {
                 remind: "07:03",
+                subtasks: "",
                 ..tt("t", "1", "")
             },
             "remind_invalid",
@@ -563,6 +570,7 @@ async fn task_template_rules_give_their_codes_and_write_nothing(pool: PgPool) {
         (
             TaskTemplateForm {
                 remind: "24:00",
+                subtasks: "",
                 ..tt("t", "1", "")
             },
             "remind_invalid",
@@ -570,6 +578,7 @@ async fn task_template_rules_give_their_codes_and_write_nothing(pool: PgPool) {
         (
             TaskTemplateForm {
                 remind: "7am",
+                subtasks: "",
                 ..tt("t", "1", "")
             },
             "remind_invalid",
@@ -682,6 +691,7 @@ async fn using_a_task_template_creates_the_task(pool: PgPool) {
             start_offset: "1",
             recur: WEEKLY_MON,
             remind: "07:00",
+            subtasks: "",
         },
     )
     .await
@@ -1104,6 +1114,7 @@ async fn edit_replaces_all_fields_and_delete_removes_the_rule(pool: PgPool) {
             start_offset: "2",
             recur: WEEKLY_MON,
             remind: "09:00",
+            subtasks: "",
         },
     )
     .await
@@ -1321,7 +1332,7 @@ async fn event_template_round_trips_through_the_list(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(saved.name, "vacation");
-    assert_eq!(saved.length_days, 14);
+    assert_eq!(saved.length_days, Some(14));
     let names: Vec<&str> = saved.tags.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["pack", "Trip"]);
     assert_eq!(saved.pauses, vec![p1.clone()]);
@@ -1380,7 +1391,6 @@ async fn event_template_rules_give_their_codes_and_write_nothing(pool: PgPool) {
         (et("v", "0", &tag, "", ""), "template_length"),
         (et("v", "367", &tag, "", ""), "template_length"),
         (et("v", "10000", &tag, "", ""), "template_length"),
-        (et("v", "", &tag, "", ""), "template_length"),
         (et("v", "-1", &tag, "", ""), "template_length"),
         (et("v", "two", &tag, "", ""), "template_length"),
         (et("v", "3", "", "", ""), "event_tags"),
@@ -1436,7 +1446,108 @@ async fn event_template_rules_give_their_codes_and_write_nothing(pool: PgPool) {
     let saved = save_et(&pool, et("work", "366", &tag, &rec, &lines50))
         .await
         .unwrap();
-    assert_eq!((saved.length_days, saved.tasks.len()), (366, 50));
+    assert_eq!((saved.length_days, saved.tasks.len()), (Some(366), 50));
+}
+
+/// EV002 "Unknown length": an empty (or blank) length is stored as none and listed
+/// so. An edit takes it away and gives it back; without it a During line may have 0
+/// to 365 days, with it the limit of the length is back and a refused edit writes
+/// nothing.
+#[sqlx::test]
+async fn an_event_template_may_have_no_length(pool: PgPool) {
+    let (_, tag) = old_tag(&pool, "Trip").await;
+    let long = "during\t200\tReport\nduring\t365\tLast\nduring\t0\tArrive";
+    let refused = save_et(&pool, et("Work trip", "7", &tag, "", long)).await;
+    assert_eq!(code(&refused), "template_offset");
+    let blank = save_et(&pool, et("Blank", "  ", &tag, "", ""))
+        .await
+        .unwrap();
+    assert_eq!(blank.length_days, None);
+    let t = save_et(&pool, et("Work trip", "7", &tag, "", "during\t6\tReport"))
+        .await
+        .unwrap();
+    assert_eq!(t.length_days, Some(7));
+    let edit = async |length: &str, lines: &str| {
+        let form = et("Work trip", length, &tag, "", lines);
+        ts::save_event_template(&pool, &t.id, &form, Some(NOW)).await
+    };
+    let edited = edit("", long).await.unwrap();
+    assert_eq!((&edited.id, edited.length_days), (&t.id, None));
+    let days: Vec<_> = edited.tasks.iter().map(|l| l.days_before).collect();
+    assert_eq!(days, [Some(200), Some(365), Some(0)]);
+    let list = ts::list(&pool).await.unwrap();
+    assert!(list.events.contains(&edited));
+    let before = world(&pool).await;
+    for (length, lines, want) in [
+        ("7", long, "template_offset"),
+        ("200", "during\t200\tReport", "template_offset"),
+        ("0", "", "template_length"),
+        ("", "during\t366\tReport", "template_offset"),
+        ("", "start_day\t1\tReport", "template_offset"),
+    ] {
+        assert_eq!(
+            code(&edit(length, lines).await),
+            want,
+            "{length:?} {lines:?}"
+        );
+    }
+    assert_eq!(world(&pool).await, before);
+    let back = edit("201", "during\t200\tReport").await.unwrap();
+    assert_eq!(back.length_days, Some(201));
+}
+
+/// EV002 "Using such a template": the end date has to be chosen (`date_invalid`
+/// without one, nothing written); During tasks after the end are due on the last
+/// day, for an event of one day and of several. "Save as template" from such an event
+/// stores the length of the event.
+#[sqlx::test]
+async fn using_a_template_without_a_length(pool: PgPool) {
+    let (_, tag) = old_tag(&pool, "Trip").await;
+    let lines =
+        "1\tPack\nstart_day\t0\tArrive\nduring\t2\tMeet\nduring\t200\tReport\nafter\t0\tUnpack";
+    let t = save_et(&pool, et("Work trip", "", &tag, "", lines))
+        .await
+        .unwrap();
+    let before = world(&pool).await;
+    let no_end = ev("Open", "2027-01-10", "", &tag, "");
+    let r = create_event_from(&pool, &no_end, Some(&t.id), Some(NOW)).await;
+    assert_eq!(code(&r), "date_invalid");
+    assert_eq!(world(&pool).await, before);
+    for (n, end, want) in [
+        (
+            0,
+            "2027-01-10",
+            ["01-09", "01-10", "01-10", "01-10", "01-11"],
+        ),
+        (
+            1,
+            "2027-01-13",
+            ["01-09", "01-10", "01-12", "01-13", "01-14"],
+        ),
+    ] {
+        let name = format!("Trip {n}");
+        let form = ev(&name, "2027-01-10", end, &tag, "");
+        let event = create_event_from(&pool, &form, Some(&t.id), Some(NOW + 100 * n))
+            .await
+            .unwrap();
+        let due: Vec<(String, String)> = sqlx::query_as(
+            "SELECT title, to_char(due_date, 'YYYY-MM-DD') FROM tasks ORDER BY id DESC LIMIT 5",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        for (title, day) in ["Pack", "Arrive", "Meet", "Report", "Unpack"]
+            .iter()
+            .zip(want)
+        {
+            let made = due.iter().find(|d| d.0 == *title).unwrap();
+            assert_eq!(made.1, format!("2027-{day}"), "{title}, end {end}");
+        }
+        let saved = ts::save_event_as_template(&pool, &event.id, Some(NOW + 1000 + 100 * n))
+            .await
+            .unwrap();
+        assert_eq!(saved.length_days, Some([1, 4][n as usize]));
+    }
 }
 
 /// EV002: editing an event template replaces all fields (tags, pauses, lines) and
@@ -1456,7 +1567,10 @@ async fn edit_replaces_the_event_template(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(edited.id, t.id);
-    assert_eq!((edited.name.as_str(), edited.length_days), ("TRIP", 5));
+    assert_eq!(
+        (edited.name.as_str(), edited.length_days),
+        ("TRIP", Some(5))
+    );
     assert_eq!(
         edited
             .tags
@@ -1975,7 +2089,10 @@ async fn save_event_as_template_takes_the_events_state(pool: PgPool) {
     let saved = ts::save_event_as_template(&pool, &event.id, Some(NOW + 1))
         .await
         .unwrap();
-    assert_eq!((saved.name.as_str(), saved.length_days), ("Holiday", 7));
+    assert_eq!(
+        (saved.name.as_str(), saved.length_days),
+        ("Holiday", Some(7))
+    );
     assert_eq!(
         saved
             .tags

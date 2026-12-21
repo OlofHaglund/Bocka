@@ -351,6 +351,12 @@ async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
         "list_parent_candidates",
         // TK011 delaying.
         "delay_task",
+        // TK012 actions.
+        "save_task_actions",
+        // TK013 timers.
+        "start_timer",
+        "stop_timer",
+        "list_timers",
         // VL004 pinning.
         "set_pinned",
         // VL005 editing a view.
@@ -359,17 +365,24 @@ async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
         // EV003 editing an event.
         "get_event",
         "update_event",
+        // EV005 removing old events.
+        "list_old_events",
+        "delete_old_events",
         // TA004 renaming and deleting a tag.
         "get_tag_usage",
         "rename_tag",
         "delete_tag",
+        // TK016 old completed tasks.
+        "list_completed",
+        "set_keep_completed",
+        "reopen_task",
     ];
     for p in &paths {
         let name = p
             .trim_start_matches("/api/")
             .trim_end_matches(|c: char| c.is_ascii_digit());
         assert!(!name.contains("setting"), "unexpected server function {p}");
-        if ["task", "tag", "view", "pin", "event"]
+        if ["task", "tag", "view", "pin", "event", "timer"]
             .iter()
             .any(|k| name.contains(k))
         {

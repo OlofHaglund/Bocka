@@ -16,6 +16,7 @@ use super::{
     context_menu::{DelayOffer, MenuRequest, MenuTarget},
     date_picker::short_date,
     subtasks::SubtaskConfirm,
+    timers::TimerLeft,
 };
 use crate::tasks::{
     api::{SetTaskCompleted, TagView, TaskRef, TaskView},
@@ -163,6 +164,7 @@ fn TaskRow(
         format!("task-title-{id}")
     };
     let handle = id.clone();
+    let timer_task = id.clone();
     let (view_for_subtasks, today_for_subtasks) = (view.clone(), today.clone());
     let nested_parent = id.clone();
     let menu_target = MenuTarget::Task {
@@ -273,6 +275,7 @@ fn TaskRow(
                         <span class="task-remind-time">{time}</span>
                     </span>
                 })}
+                {(!checked).then(|| view! { <TimerLeft task=timer_task/> })}
                 {event_marker.map(|m| view! { <span class="event-marker">{m}</span> })}
             </span>
             {(!subtasks.is_empty()).then(|| view! {
@@ -413,15 +416,14 @@ fn ParentNote(parent: TaskRef, open_task: Callback<String>) -> impl IntoView {
 }
 
 /// The tags of a row as links to their views (`/?view=tag:<uuid>`, built from the
-/// handle only); the name is the text node `#name`. Not inside the title button,
+/// handle only); the name is a text node. Not inside the title button,
 /// so a click on a tag does not open the detail view.
 #[component]
 fn TaskTags(tags: Vec<TagView>) -> impl IntoView {
     view! {
         <For each=move || tags.clone() key=|tag| tag.clone() children=|tag| {
             let href = format!("/?view=tag:{}", tag.id);
-            let text = format!("#{}", tag.name);
-            view! { <a class="task-tag" href=href>{text}</a> }
+            view! { <a class="task-tag" href=href>{tag.name}</a> }
         }/>
     }
 }

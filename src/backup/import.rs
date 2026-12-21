@@ -13,12 +13,15 @@ use sqlx::{PgConnection, PgPool};
 
 use super::check::{Checked, CheckedRule, CheckedTask};
 use crate::tasks::{
+    action_store,
+    actions::Trigger,
     custom_views::NewView,
     error::TaskError,
     service::lock_instance,
     tag_store::ensure_parent,
     tags::ancestor_names,
-    template_store::{insert_event_template_links, insert_template_rule},
+    template_store::{insert_event_template_links, insert_template_rule, insert_template_subtasks},
+    timer_store, title_store,
 };
 
 /// How many records of each kind a restore replaced or inserted.
@@ -180,7 +183,7 @@ pub(crate) async fn link_parents(
     Ok(())
 }
 
-/// Inserts one task row and returns its internal id. `reminded_for` stays empty
+/// Inserts one task row with its actions (TK012) and timer (TK013) and returns its internal id. `reminded_for` stays empty
 /// ([`mark_passed_reminders`] sets it afterwards).
 pub(crate) async fn insert_task(
     conn: &mut PgConnection,
@@ -205,6 +208,14 @@ pub(crate) async fn insert_task(
     .bind(&task.last_completed_at)
     .fetch_one(&mut *conn)
     .await?;
+    action_store::insert(conn, id, Trigger::Completed, &task.actions).await?;
+    action_store::insert(conn, id, Trigger::TimerEnded, &task.timer_actions).await?;
+    if let Some(minutes) = task.timer_minutes {
+        timer_store::insert_minutes(conn, id, minutes).await?;
+    }
+    if let Some(original) = &task.title_before {
+        title_store::insert_original(conn, id, original).await?;
+    }
     Ok(id)
 }
 
@@ -376,6 +387,7 @@ async fn insert_templates(
         if let Some(rule) = template.rule {
             insert_template_rule(conn, id, rule).await?;
         }
+        insert_template_subtasks(conn, id, &template.subtasks).await?;
     }
     for item in &checked.event_templates {
         let template = &item.template;
