@@ -8,7 +8,7 @@
 
 use leptos::{prelude::*, task::spawn_local};
 
-use super::dialog::Modal;
+use super::{dialog::Modal, tag_chips::TypedText};
 use crate::tasks::{
     api::error_code,
     messages::task_error_message,
@@ -86,7 +86,7 @@ pub fn TaskChoiceDialog(
                             }
                         });
                     }/>
-                <span>{text}<span class="muted">{subtasks}</span></span>
+                <span><TypedText text=text/><span class="muted">{subtasks}</span></span>
             </label>
         }
     };

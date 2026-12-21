@@ -425,9 +425,11 @@ const parentName = (name) => {
 const menuItems = () => all('.context-menu [role=menuitem]');
 const menuItem = (label) => menuItems().find((el) => text(el) === label);
 const paneLink = (label) => all('#left-pane .pane-list a').find((el) => text(el) === label);
+// A tag, by its name without `#`: a view or an event may have the same name.
+const paneTag = (label) => all('#left-pane .pane-list a[href*="view=tag:"]').find((el) => text(el) === label);
 // The same for an event, whose link also holds its dates.
 const paneEvent = (label) => all('#left-pane .pane-list a').find((el) => text(el).startsWith(label));
-const paneHeading = (label) => text(paneLink(label)?.closest('ul').previousElementSibling);
+const paneTagHeading = (label) => text(paneTag(label)?.closest('ul').previousElementSibling);
 const options = (id) => {
   const list = document.getElementById(id);
   return seen(list) ? all('[role=option]', list).map(text) : [];
@@ -800,7 +802,7 @@ class Run:
 
     def add_task(self, title):
         """Types a task into the create form and presses Enter; waits for its row
-        and the emptied field. Tags (`#word`) are not part of the shown title."""
+        and the emptied field. Tags (typed as `#word`) are not part of the title."""
         shown = re.sub(r"\s*#\S+", "", title)
         self.b.type("the create field", "document.getElementById('title')", title)
         if "#" in title:
@@ -815,7 +817,7 @@ class Run:
         only its own tasks."""
         self.b.go()
         self.add_task(f"{titles[0]} #{tag}")
-        self.b.click(f"the tag #{tag} in the pane", "paneLink(a)", f"#{tag}")
+        self.b.click(f"the tag {tag} in the pane", "paneTag(a)", tag)
         self.b.wait_path("/[?]view=tag:[0-9a-f-]{36}")
         self.b.wait_equal("only the first task is listed", [titles[0]], "names(activeRows())")
         for title in titles[1:]:
@@ -838,7 +840,7 @@ class Run:
 
     def tag_handle(self, tag):
         """The handle of a tag in the pane, for requests over HTTP."""
-        return self.b.wait(f"the tag #{tag} in the pane", "paneLink(a)?.href.split('tag:')[1]", f"#{tag}")
+        return self.b.wait(f"the tag {tag} in the pane", "paneTag(a)?.href.split('tag:')[1]", tag)
 
     def add_view(self, session, name, tag_handles, **conditions):
         """Creates a custom view over HTTP."""
@@ -1466,7 +1468,7 @@ def actions(t):
                 b.wait_equal("[active, completed]", [["Hang up"], []], rows)
             b.reload()
             b.wait_equal("the same after a reload", [["Hang up"], []], rows)
-            b.expect("its tag is gone", "!paneLink('#closet')")
+            b.expect("its tag is gone", "!paneTag('closet')")
     finally:
         b.resize(1200, 900)
 
@@ -1839,28 +1841,29 @@ def tags(t):
         b.wait_equal("the offer", ["Create new tag zeq"], "options('title-tag-list')")
         b.expect("the list is a listbox", "document.getElementById('title-tag-list').role === 'listbox'")
         b.press(BACKSPACE)
-        b.wait_equal("the matching tag", ["#zebra"], "options('title-tag-list')")
+        b.wait_equal("the matching tag", ["zebra"], "options('title-tag-list')")
     with t.step("arrow and Enter take the tag, the next Enter creates the task with it"):
         b.press(DOWN)
         b.wait("the tag is marked for assistive technology",
                "text(document.getElementById(document.getElementById('title').getAttribute("
-               "'aria-activedescendant'))) === '#zebra'")
+               "'aria-activedescendant'))) === 'zebra'")
         b.press(ENTER)
         b.wait_equal("the completed text", "Use #zebra", field + ".value.trim()")
         b.wait_equal("the list is closed", [], "options('title-tag-list')")
         b.expect("the task is not created yet", "!active('Use')")
         b.press(ENTER)
-        b.wait_equal("the row has the tag", ["#zebra"], "all('.task-tag', active('Use')).map(text)")
+        b.wait_equal("the row has the tag", ["zebra"], "all('.task-tag', active('Use')).map(text)")
         b.reload()
-        b.wait_equal("the same after a reload", ["#zebra"], "all('.task-tag', active('Use')).map(text)")
+        b.wait_equal("the same after a reload", ["zebra"], "all('.task-tag', active('Use')).map(text)")
     with t.step("in the dialog, Escape closes the list first and the dialog second"):
         t.open_task("Use")
         b.press(END)
         b.type("the title field", "document.getElementById('detail-title')", " #zeb")
-        b.wait_equal("the list", ["#zebra"], "options('detail-title-list')")
+        b.wait_equal("the list", ["zebra"], "options('detail-title-list')")
         b.press(ESCAPE)
         b.wait_equal("the list is closed", [], "options('detail-title-list')")
         b.expect("the dialog is still open", "!!dialog()")
+        b.wait_equal("the chips", ["zebra"], "all('.chip', dialog()).map((chip) => text(chip.querySelector('span')))")
         t.close_dialog()
     b.go()
     t.look_for_errors()
@@ -1901,13 +1904,16 @@ def menu(t):
         b.go("/?view=tomorrow")
         b.wait("the task is in Tomorrow", "active('Delay me')?.querySelector('.task-due')")
         b.expect("the other task is not", "!active('Keep me')")
-    with t.step("Pin moves a tag to Pinned Views, Unpin back"):
+    with t.step("Pin moves a tag to Pinned Views with the outline of a tag, Unpin back"):
         for item, heading in (("Pin", "Pinned Views"), ("Unpin", "Tags")):
-            b.right_click("the tag in the pane", "paneLink('#menus')")
+            b.right_click("the tag in the pane", "paneTag('menus')")
             b.choose(item)
-            b.wait_equal(f"the heading after {item}", heading, "paneHeading('#menus')")
+            b.wait_equal(f"the heading after {item}", heading, "paneTagHeading('menus')")
             b.reload()
-            b.wait_equal("the same after a reload", heading, "paneHeading('#menus')")
+            b.wait_equal("the same after a reload", heading, "paneTagHeading('menus')")
+            b.wait_equal("the outline", [item == "Pin", "1px" if item == "Pin" else "0px"],
+                         "((el) => [el.classList.contains('task-tag'), getComputedStyle(el).borderTopWidth])"
+                         "(paneTag('menus').querySelector('span'))")
     with t.step("Shift+F10 opens the menu, arrows move in it, Escape returns the focus"):
         b.go()
         # A click on the title would open the dialog, so the focus starts on the
@@ -2005,7 +2011,7 @@ def views(t):
         b.type("the name", "document.getElementById('view-name')", "My view")
         b.click("the + button", "dialog().querySelector('.tag-add')")
         b.type("the tag field", "document.getElementById('view-tag-input')", "viewi")
-        b.wait_equal("the tags to choose", ["#viewing"], "options('view-tag-list')")
+        b.wait_equal("the tags to choose", ["viewing"], "options('view-tag-list')")
         b.press(DOWN)
         b.press(ENTER)
         b.wait_equal("the chosen tag", 1, "all('.chip', dialog()).length")
@@ -2054,7 +2060,7 @@ def edit_view(t):
 
     with t.step("Edit is in the menu of custom views and events only"):
         targets = {"view": "paneLink('Before')", "event": "paneEvent('Some event')",
-                   "tag": "paneLink('#vone')", "task": "titleOf(active('Task one'))"}
+                   "tag": "paneTag('vone')", "task": "titleOf(active('Task one'))"}
         for kind, target in targets.items():
             b.right_click(f"the {kind}", target)
             if b.js("!!menuItem('Edit')") != (kind in ("view", "event")):
@@ -2063,17 +2069,17 @@ def edit_view(t):
             b.wait("the menu is closed", "!document.querySelector('.context-menu')")
     with t.step("Edit opens the dialog with everything that is stored"):
         open_edit("Before")
-        b.wait_equal("the fields", ["Edit View", "Before", ["#vone"], *stored.values(), "any"], VIEW_FIELDS)
+        b.wait_equal("the fields", ["Edit View", "Before", ["vone"], *stored.values(), "any"], VIEW_FIELDS)
     with t.step("Save changes name and conditions; pane and list follow, also after a reload"):
         t.replace_text("the name", "view-name", "After")
         t.replace_text("the days", "view-window-days", "45")
         b.click("the x of the tag", "dialog().querySelector('.chip-remove')")
         b.click("the + button", "dialog().querySelector('.tag-add')")
         b.type("the tag field", "document.getElementById('view-tag-input')", "vtw")
-        b.wait_equal("the tags to choose", ["#vtwo"], "options('view-tag-list')")
+        b.wait_equal("the tags to choose", ["vtwo"], "options('view-tag-list')")
         b.press(DOWN)
         b.press(ENTER)
-        b.wait_equal("the chosen tag", ["#vtwo"], f"({VIEW_FIELDS})[2]")
+        b.wait_equal("the chosen tag", ["vtwo"], f"({VIEW_FIELDS})[2]")
         b.click("Save", "button('Save', dialog())")
         b.wait("the dialog is closed", "!dialog()")
         for _ in range(2):
@@ -2082,7 +2088,7 @@ def edit_view(t):
             b.expect("the old name is gone", "!paneLink('Before')")
             b.expect("the address is the same", "location.pathname + location.search === a", path)
             b.reload()
-    changed = ["Edit View", "After", ["#vtwo"], *(stored | {"window_days": "45"}).values(), "any"]
+    changed = ["Edit View", "After", ["vtwo"], *(stored | {"window_days": "45"}).values(), "any"]
     with t.step("a taken name shows the error and keeps the input"):
         open_edit("After")
         b.wait_equal("the fields", changed, VIEW_FIELDS)
@@ -2159,7 +2165,7 @@ def event(t):
     old = b.wait("the due date of the new row", due)
     end, week = today + datetime.timedelta(days=2), today + datetime.timedelta(days=7)
     moved = week.isoformat() if week.year != today.year else week.isoformat()[5:]
-    stored = ["Edit Event", "Trip", ["#away"], today.isoformat(), end.isoformat(),
+    stored = ["Edit Event", "Trip", ["away"], today.isoformat(), end.isoformat(),
               ["Take out the trash"], False, "Save"]
 
     with t.step("creating an event moves the paused task to its first date after it"):
@@ -2170,7 +2176,7 @@ def event(t):
         pick("event_end", end)
         b.click("the + button", "dialog().querySelector('.tag-add')")
         b.type("the tag field", "document.getElementById('event-tag-input')", "awa")
-        b.wait_equal("the tags to choose", ["#away"], "options('event-tag-list')")
+        b.wait_equal("the tags to choose", ["away"], "options('event-tag-list')")
         b.press(DOWN)
         b.press(ENTER)
         b.wait_equal("the chosen tag", 1, "all('.chip', dialog()).length")
@@ -2286,7 +2292,7 @@ def any_length(t):
                      "text(document.getElementById(document.getElementById('event-template-length').getAttribute('aria-describedby')))")
         b.click("the + button", "dialog().querySelector('.tag-add')")
         b.type("the tag field", "document.getElementById('event-template-tag-input')", "busin")
-        b.wait_equal("the tags to choose", ["#business"], "options('event-template-tag-list')")
+        b.wait_equal("the tags to choose", ["business"], "options('event-template-tag-list')")
         b.press(DOWN)
         b.press(ENTER)
         b.wait_equal("the chosen tag", 1, "all('.chip', dialog()).length")
@@ -2437,6 +2443,31 @@ def template_subtasks(t):
                      fields(TASK_TEMPLATE))
         b.click("Cancel", f"button('Cancel', {TASK_TEMPLATE})")
         b.wait("the dialog is closed", "!dialog()")
+    with t.step("a template's tag is shown without # in the list and in the menu of the create form, its field keeps it"):
+        t.app.call("save_task_template", other, id="", text="Air <b>it</b> #gear", description="",
+                   due_offset="", start_offset="")
+        b.reload()
+        b.wait("the code of the page runs", "codeRuns()")
+        shown = "[text(a), all('.task-tag', a).map(text)]"
+        b.wait_equal("the template", ["Air <b>it</b> gear", ["gear"]],
+                     f"((a) => {shown})({item}?.querySelector('.template-text'))", "Air")
+        b.click("Edit", f"button('Edit', {item})", "Air")
+        b.wait_equal("the text as typed", "Air <b>it</b> #gear", "value('template-text')")
+        b.click("Cancel", f"button('Cancel', {TASK_TEMPLATE})")
+        b.wait("the dialog is closed", "!dialog()")
+        b.click("Delete", f"button('Delete', {item})", "Air")
+        b.wait_equal("the question has only the title", "Delete template Air <b>it</b>?", "text(dialog()?.querySelector('h2'))")
+        b.click("Cancel", "button('Cancel', dialog())")
+        b.wait("the dialog is closed", "!dialog()")
+        b.go()
+        b.click("the templates button", "document.getElementById('template-button')")
+        entry = "menuItems().find((el) => text(el).startsWith('Air'))"
+        b.wait_equal("the menu entry", ["Air <b>it</b> gear", ["gear"]],
+                     f"((a) => a && {shown})({entry})")
+        b.click("the menu entry", entry)
+        b.wait_equal("the tag of the new task", ["gear"], "active(a) ? all('.task-tag', active(a)).map(text) : null",
+                     "Air <b>it</b>")
+        open_templates()
     with t.step("Create task makes the task with its subtasks under it, in order"):
         b.click("Create task", f"button('Create task', {item})", "Clean house")
         b.wait_path("/[?]view=all&notice=from_template")
@@ -2451,7 +2482,7 @@ def template_subtasks(t):
         t.replace_text("the length", "event-template-length", "3")
         b.click("the + button", f"{EVENT_TEMPLATE}.querySelector('.tag-add')")
         b.type("the tag field", "document.getElementById('event-template-tag-input')", "campi")
-        b.wait_equal("the tags to choose", ["#camping"], "options('event-template-tag-list')")
+        b.wait_equal("the tags to choose", ["camping"], "options('event-template-tag-list')")
         b.press(DOWN)
         b.press(ENTER)
         b.wait_equal("the chosen tag", 1, f"all('.chip', {EVENT_TEMPLATE}).length")
@@ -2487,7 +2518,7 @@ def template_subtasks(t):
         type_in(EVENT_TEMPLATE, "Task 2: subtask 1", "Lost with its empty task")
         b.click("Choose tasks", f"button('Choose tasks', {EVENT_TEMPLATE})")
         choice = f"all('label', {CHOOSE_TASKS}).find((el) => text(el).startsWith(a))"
-        b.wait_equal("the task shows its subtasks", "Pack bag #gear · 2 subtasks", f"text({choice})", "Pack bag")
+        b.wait_equal("the task shows its subtasks", "Pack bag gear · 2 subtasks", f"text({choice})", "Pack bag")
         b.click("the task", f"{choice}.querySelector('input')", "Pack bag")
         b.click("Add 1", f"button('Add 1', {CHOOSE_TASKS})")
         b.wait("the choice is closed", f"!{CHOOSE_TASKS}")
@@ -2540,17 +2571,21 @@ def template_subtasks(t):
                  f" && {labelled(EVENT_TEMPLATE, 'Add subtask to task 1')}.disabled")
         b.click("Cancel", f"button('Cancel', {EVENT_TEMPLATE})")
         b.wait("the dialog is closed", "!dialog()")
-    with t.step("the create-event dialog shows the subtask lines indented, and the event gets the subtasks"):
+    with t.step("the create-event dialog shows the subtask lines indented"):
         b.click("Use", f"button('Use', {item})", "Camping trip")
         b.wait_equal("the name", "Camping trip", "value('event-name')")
-        # The line's own text (a task line also shows when it is due, in a span).
-        shown = ("all('.template-lines li', dialog()).map((li) => [[...li.childNodes].filter((n) => n.nodeType === 3)"
-                 ".map((n) => n.textContent).join('').trim(), li.classList.contains('template-subline')])")
+        # The line without when a task is due (muted). Its `#` is checked in the next step.
+        shown = ("all('.template-lines li', dialog()).map((li) => { const line = li.cloneNode(true);"
+                 " line.querySelector('.muted')?.remove();"
+                 " return [text(line).replace('#', ''), li.classList.contains('template-subline')]; })")
         b.wait_equal("the lines", [["Book site", False], ["Pay fee", True], ["Call ranger", True],
-                                   ["Pack bag #gear", False], ["Socks", True], ["Stove", True]], shown)
+                                   ["Pack bag gear", False], ["Socks", True], ["Stove", True]], shown)
         b.expect("a subtask line is indented",
                  "parseFloat(getComputedStyle(dialog().querySelector('.template-subline')).marginLeft) > "
                  "parseFloat(getComputedStyle(dialog().querySelector('.template-lines li')).marginLeft)")
+    with t.step("the create-event dialog shows the tags of a template line without #"):
+        b.expect("no line has a #", "!text(dialog().querySelector('.template-lines')).includes('#')")
+    with t.step("the event of the template gets the subtasks"):
         today = datetime.date.fromisoformat(b.js("new Date().toLocaleDateString('sv')"))
         t.pick_date("event_start", today)
         b.click("Create", "button('Create', dialog())")
@@ -2674,8 +2709,9 @@ def completed(t):
         b.wait("the three tasks", f"{row} && {row.replace('(a)', '(b)')}", "Finished chore", long)
         b.expect("the hostile title is text", f"{row}", hostile)
         b.expect("no image", f"!{section}.querySelector('img')")
-        b.expect("the tag and the day",
-                 f"text({row}).includes('#finished') && /Today|\\d/.test(text({row}))", "Finished chore")
+        b.wait_equal("the tag", ["finished"], f"all('.task-tag', {row}).map(text)", "Finished chore")
+        b.expect("the day, and no #",
+                 f"/Today|\\d/.test(text({row})) && !text({row}).includes('#')", "Finished chore")
     with t.step("screenshots at 1200 and 500 pixels; the page fits the narrow window"):
         shoot("1200")
         try:
@@ -2755,7 +2791,7 @@ def pauses(t):
     def add_tag(prefix):
         b.click("the + button", "dialog().querySelector('.tag-add')")
         b.type("the tag field", f"document.getElementById('{prefix}-tag-input')", "pausi")
-        b.wait_equal("the tags to choose", ["#pausing"], f"options('{prefix}-tag-list')")
+        b.wait_equal("the tags to choose", ["pausing"], f"options('{prefix}-tag-list')")
         b.press(DOWN)
         b.press(ENTER)
         b.wait_equal("the chosen tag", 1, "all('.chip', dialog()).length")
@@ -2842,7 +2878,7 @@ def rename_tag(t):
     b.go()
     t.add_task("Under the sub tag #renaming/mail")
     t.add_task("Under the main tag #renaming")
-    b.click("the tag in the pane", "paneLink('#renaming')")
+    b.click("the tag in the pane", "paneTag('renaming')")
     b.wait_path("/[?]view=tag:[0-9a-f-]{36}")
     address = b.js("location.search")
     b.wait("both tasks", "activeRows().length === 2")
@@ -2850,18 +2886,18 @@ def rename_tag(t):
     def all_follow(main, sub):
         """The pane, the rows and the open tag view have the new names, saved too."""
         for _ in range(2):
-            b.wait("the pane has the name", "paneLink(a)?.ariaCurrent === 'page'", f"#{main}")
-            b.wait_equal("the tags of the rows", [[f"#{main}"], [f"#{main}/{sub}"]],
+            b.wait("the pane has the name", "paneTag(a)?.ariaCurrent === 'page'", main)
+            b.wait_equal("the tags of the rows", [[main], [f"{main}/{sub}"]],
                          "['main', 'sub'].map((k) => all('.task-tag', active(`Under the ${k} tag`)).map(text))")
-            b.wait_equal("the sub tags line", [f"#{main}/{sub}"], "all('.sub-tags a').map(text)")
-            b.expect("the old name is nowhere", "!document.querySelector('main').innerText.includes('#renaming')")
+            b.wait_equal("the sub tags line", [f"{main}/{sub}"], "all('.sub-tags a').map(text)")
+            b.expect("the old name is nowhere", "!document.querySelector('main').innerText.includes('renaming')")
             b.expect("the address is the same", "location.search === a", address)
             b.reload()
 
     with t.step("a main tag typed with # is renamed, its sub tag follows"):
-        b.right_click("the tag in the pane", "paneLink('#renaming')")
+        b.right_click("the tag in the pane", "paneTag('renaming')")
         b.choose("Rename")
-        b.wait_equal("the heading", "Rename tag #renaming", "text(dialog()?.querySelector('h2'))")
+        b.wait_equal("the heading", "Rename tag renaming", "text(dialog()?.querySelector('h2'))")
         b.wait_equal("the old name in the field", "renaming", "document.getElementById('tag-new-name').value")
         t.replace_text("the new name", "tag-new-name", "#renamed")
         b.click("Save", "button('Save', dialog())")
@@ -2871,7 +2907,7 @@ def rename_tag(t):
         b.right_click("the sub tag", "document.querySelector('.sub-tags a')")
         b.choose("Rename")
         b.wait_equal("the old name in the field", "mail", "document.getElementById('tag-new-name')?.value")
-        b.wait("its parent is shown", "text(dialog()).includes('Sub tag of #renamed')")
+        b.wait("its parent is shown", "text(dialog()).includes('Sub tag of renamed')")
         t.replace_text("the new name", "tag-new-name", "post" + ENTER)
         b.wait("the dialog is closed", "!dialog()")
         all_follow("renamed", "post")
@@ -2900,17 +2936,17 @@ def delete_tag(t):
     gone = "These have no other rule or tag, so they are deleted too:"
     kept = "These also use the tag. They are kept, without it:"
     expected = {
-        subs: ["#leaving/mail"],
+        subs: ["leaving/mail"],
         gone: sorted(["View Only leaving", f"View {hostile}", "Event Leaving event"]),
         kept: ["Event Staying event", "View Both tags"],
     }
-    pane = ("[paneLink('#leaving'), paneLink('Only leaving'), paneLink(a), paneEvent('Leaving event'),"
-            " paneLink('#staying'), paneLink('Both tags'), paneEvent('Staying event')].map(Boolean)")
+    pane = ("[paneTag('leaving'), paneLink('Only leaving'), paneLink(a), paneEvent('Leaving event'),"
+            " paneTag('staying'), paneLink('Both tags'), paneEvent('Staying event')].map(Boolean)")
 
     def open_delete():
-        b.right_click("the tag in the pane", "paneLink('#leaving')")
+        b.right_click("the tag in the pane", "paneTag('leaving')")
         b.choose("Delete")
-        b.wait_equal("the heading", "Delete tag #leaving?", "text(dialog()?.querySelector('h2'))")
+        b.wait_equal("the heading", "Delete tag leaving?", "text(dialog()?.querySelector('h2'))")
 
     with t.step("the dialog lists the sub tags, what is deleted too and what is kept"):
         open_delete()
@@ -2946,7 +2982,7 @@ def delete_tag(t):
             b.reload()
     with t.step("the tasks stay, without the tag"):
         b.go()
-        tasks = {"Keeps the other tag": ["#staying"], "Stays without its tag": [], "Stays without its sub tag": []}
+        tasks = {"Keeps the other tag": ["staying"], "Stays without its tag": [], "Stays without its sub tag": []}
         for task, left in tasks.items():
             b.wait_equal(f"the tags of {task!r}", left, "active(a) ? all('.task-tag', active(a)).map(text) : null", task)
 
@@ -3223,6 +3259,42 @@ def theme(t):
             b.wait_equal("the chosen option", value, "document.querySelector('input[name=theme]:checked')?.value")
 
 
+def guide(t):
+    """The user guide of the running version at /doc (DOC001)."""
+    b = t.b
+    b.go("/settings")
+    version = b.js("text(document.getElementById('about-heading').parentElement.querySelector('p')).split(' ').pop()")
+    here = "[location.pathname, text(document.querySelector('.doc-menu [aria-current=page]')), text(document.querySelector('h1'))]"
+    with t.step("Documentation for this version in About opens the guide, not the app's Page not found"):
+        b.js("void (window.__before = true)")
+        b.click("the link", "button('Documentation for this version')")
+        b.wait_equal("the address, the marked page and the heading", ["/doc", "Bocka", "Bocka"], here)
+        b.expect("it is a page of its own", "!window.__before && !document.querySelector('script, .home-layout')")
+        b.expect("the version of the settings",
+                 "text(document.querySelector('main')).endsWith(`Documentation for Bocka version ${a}`)", version)
+        b.expect("its stylesheet is used", "getComputedStyle(document.querySelector('.doc-layout')).display === 'grid'")
+    with t.step("a link in the menu and a link in the text open other pages, at the heading"):
+        b.click("Installation", "button('Installation', document.getElementById('doc-menu'))")
+        b.wait_equal("the page", ["/doc/installation", "Installation", "Installation"], here)
+        b.click("Settings in the text", "button('Settings', document.querySelector('.doc-text'))")
+        b.wait_equal("the page", ["/doc/settings", "Settings", "Settings"], here)
+        b.wait_equal("the heading", "Backup and restore", "text(document.querySelector(':target'))")
+    with t.step("a narrow window has the text first and All pages leads to the menu"):
+        try:
+            b.resize(500, 800)
+            b.wait("the window is narrow", "innerWidth <= 700")
+            b.expect("the page fits", "document.documentElement.scrollWidth <= innerWidth")
+            b.click("All pages", "button('All pages')")
+            b.wait_equal("the menu is the target", "doc-menu", "document.querySelector(':target')?.id")
+        finally:
+            b.resize(1200, 900)
+    with t.step("Back to Bocka leads to the app"):
+        b.click("Back to Bocka", "button('Back to Bocka')")
+        b.wait_path("/")
+        b.hydrated()
+        b.wait("the pane", "paneLink('Today')")
+
+
 def password(t):
     """Changing the password with a wrong current one (AU007)."""
     b = t.b
@@ -3267,7 +3339,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, completed, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, password, logout]
+SCENARIOS = [create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, completed, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, guide, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------

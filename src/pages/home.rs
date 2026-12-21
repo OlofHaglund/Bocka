@@ -495,8 +495,7 @@ fn tag_family(
     }
     let link = |tag: TagView| {
         let href = format!("/?view=tag:{}", tag.id);
-        let text = format!("#{}", tag.name);
-        view! { <a class="task-tag" href=href>{text}</a> }
+        view! { <a class="task-tag" href=href>{tag.name}</a> }
     };
     let parent = parent.map(|tag| {
         view! { <p class="tag-parent">"in "{link(tag)}</p> }

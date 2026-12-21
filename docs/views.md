@@ -24,7 +24,7 @@ To change a view, right-click it in the left pane and choose **Edit**. On a phon
 
 ## Tag views and sub tags
 
-Click a tag to see all tasks with that tag. A tag can have sub tags, written with `/`, for example `#trip` and `#trip/packing` (up to three levels). Only main tags are listed in the left pane. The view of a tag shows its own tasks and the tasks of all its sub tags, with links to the sub tags above the list. Custom views and events that use a tag include its sub tags too.
+Click a tag to see all tasks with that tag. A tag can have sub tags, written with `/`, for example `trip` and `trip/packing` (up to three levels). Only main tags are listed in the left pane. The view of a tag shows its own tasks and the tasks of all its sub tags, with links to the sub tags above the list. Custom views and events that use a tag include its sub tags too.
 
 You can pin a sub tag to get it in the left pane as well.
 
@@ -32,7 +32,7 @@ You can pin a sub tag to get it in the left pane as well.
 
 Right-click a tag and choose **Rename** or **Delete**. On a phone, press and hold it instead. For a sub tag, open its main tag and right-click the sub tag above the list.
 
-- **Rename** changes the name everywhere: on tasks, in views, events, templates and actions. Sub tags follow, so renaming `#trip` to `#travel` turns `#trip/packing` into `#travel/packing`.
+- **Rename** changes the name everywhere: on tasks, in views, events, templates and actions. Sub tags follow, so renaming `trip` to `travel` turns `trip/packing` into `travel/packing`.
 - **Delete** takes the tag and its sub tags off all tasks. The tasks are kept. You first see which views, events and event templates use the tag. Those that have no other rule or tag are deleted too, and the list shows which ones. Deleting a tag cannot be undone.
 
 ## Pinned views

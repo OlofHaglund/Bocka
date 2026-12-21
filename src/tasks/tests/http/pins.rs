@@ -66,9 +66,10 @@ fn pane_links(html: &str) -> (Option<Vec<String>>, Vec<String>) {
     (pinned.map(|(_, list)| hrefs(list)), hrefs(rest))
 }
 
-/// VL004: a view, an event, a main tag and a sub tag move to Pinned Views, first
+/// VL004, `design/tags.md` "Showing tags": a view, an event, a main tag and a sub tag move to Pinned Views, first
 /// pinned first, and leave their own list; every page with the pane shows them;
-/// unpinning all gives the first page back, without the heading.
+/// unpinning all gives the first page back, without the heading. Only the pinned tags,
+/// shown without `#`, have the outline that tells them from a view.
 #[sqlx::test]
 async fn pinned_entries_move_to_the_top_and_back(pool: PgPool) {
     let token = login(&pool).await;
@@ -104,14 +105,16 @@ async fn pinned_entries_move_to_the_top_and_back(pool: PgPool) {
     let top = pane(&html).split("<h2>Views</h2>").next().unwrap();
     let top = top.replace("<!>", "");
     for text in [
-        "#work/client</a>",
-        "My event",
+        "<span class=\"task-tag\">work/client</span></a>",
+        ">My event</span>",
         "pane-dates",
-        "#plain</a>",
-        "My view</a>",
+        "<span class=\"task-tag\">plain</span></a>",
+        ">My view</span></a>",
     ] {
         assert!(top.contains(text), "{text} in {top}");
     }
+    assert_eq!(pane(&html).matches("task-tag").count(), 2, "{top}");
+    assert!(!top.contains('#'), "{top}");
     assert_eq!(
         top.matches("<li data-menu").count(),
         4,

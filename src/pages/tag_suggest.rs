@@ -215,7 +215,7 @@ pub fn SuggestList(
                     move || state.active.get().as_ref() == Some(&entry)
                 };
                 let text = match &entry {
-                    Suggestion::Tag(tag) => format!("#{}", tag.name),
+                    Suggestion::Tag(tag) => tag.name.clone(),
                     Suggestion::Create(name) => format!("Create new tag {name}"),
                 };
                 let is_selected = selected.clone();

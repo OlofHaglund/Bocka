@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use leptos::{html, prelude::*, task::spawn_local, wasm_bindgen::JsCast, web_sys::Element};
 
-use super::{browser, context_menu::MenuPopup};
+use super::{browser, context_menu::MenuPopup, tag_chips::TypedText};
 use crate::tasks::{
     api::error_code,
     messages::task_error_message,
@@ -88,7 +88,7 @@ pub fn TemplateButton(action: ServerAction<CreateTaskFromTemplate>, view: String
                                 template: id.clone(),
                                 view: view.get_value(),
                             });
-                        }>{template.text}</button>
+                        }><TypedText text=template.text/></button>
                     </li>
                 }
             })

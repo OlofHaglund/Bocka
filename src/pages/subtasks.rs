@@ -139,7 +139,7 @@ pub fn SubtaskSection(
                     let (check_id, open_id) = (id.clone(), id);
                     let tags = tags
                         .into_iter()
-                        .map(|tag| view! { <span class="task-tag">{format!("#{}", tag.name)}</span> })
+                        .map(|tag| view! { <span class="task-tag">{tag.name}</span> })
                         .collect_view();
                     view! {
                         <li>

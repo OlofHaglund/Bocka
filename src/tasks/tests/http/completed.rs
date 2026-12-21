@@ -17,6 +17,7 @@ use super::{
 use crate::tasks::{
     completed_api::{ListCompleted, ReopenTask, SetKeepCompleted},
     delete_api::{DeleteTask, UndoDeleteTask},
+    tests::insert_tag,
 };
 
 /// Inserts a task checked `ago` before the database's now (SQL interval; `None`:
@@ -156,6 +157,42 @@ async fn hostile_titles_are_text_in_the_section(pool: PgPool) {
     assert!(!html.contains("<b>parent"));
     for t in tags(&html) {
         assert!(!t.contains("alert(1)"), "{t}");
+    }
+}
+
+/// `design/tags.md` "Showing tags": the section shows the tags of a task by their
+/// names without `#`, sub tags with the full name, each with the outline of a tag.
+/// TK016-A4: a hostile name is text.
+#[sqlx::test]
+async fn tags_are_shown_without_the_hash(pool: PgPool) {
+    let token = login(&pool).await;
+    let router = super::app(&pool);
+    let hostile = "<img src=x onerror=alert(1)>";
+    let task = super::sub_tags::tagged(&pool, "Tagged one", &["work/client", "Home"]).await;
+    let (tag, _) = insert_tag(&pool, hostile).await;
+    sqlx::query(
+        "WITH t AS (UPDATE tasks SET completed_at = now() - interval '1 hour'
+                     WHERE public_id = $1::uuid RETURNING id)
+         INSERT INTO task_tags (task_id, tag_id) SELECT id, $2 FROM t",
+    )
+    .bind(&task)
+    .bind(tag)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let part = section(&router, &token).await;
+    let shown: Vec<&str> = part
+        .split("<span class=\"task-tag\">")
+        .skip(1)
+        .map(|rest| rest.split("</span>").next().unwrap())
+        .collect();
+    assert_eq!(
+        shown,
+        ["&lt;img src=x onerror=alert(1)&gt;", "Home", "work/client"]
+    );
+    assert!(!part.contains('#'), "{part}");
+    for t in tags(&part) {
+        assert!(!t.contains("onerror"), "{t}");
     }
 }
 

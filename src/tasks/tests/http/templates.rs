@@ -999,6 +999,92 @@ async fn templates_page_escapes_hostile_text(pool: PgPool) {
     }
 }
 
+/// `design/tags.md` "Showing tags": the Templates page shows a task template as its
+/// title followed by its tags without `#`, each with the outline of a tag; a `#` that
+/// makes no tag stays, and a text that breaks the title rules is shown as it is. The
+/// stored text and the answer of `list_templates` keep the text as typed. TK008-A2:
+/// hostile texts are still escaped.
+#[sqlx::test]
+async fn templates_page_shows_tags_without_the_hash(pool: PgPool) {
+    let token = login(&pool).await;
+    let router = super::app(&pool);
+    let hostile = "<img src=x onerror=alert(1)>";
+    let too_deep = format!("{hostile} #a/b/c/d");
+    let cases = [
+        ("Water #plants", "Water", vec!["plants"]),
+        (
+            "Pack #travel the #trip/packing bag",
+            "Pack the bag",
+            vec!["travel", "trip/packing"],
+        ),
+        ("Learn C# in room #!", "Learn C# in room #!", vec![]),
+        (
+            "<b>x</b> #home \"q\"",
+            "&lt;b&gt;x&lt;/b&gt; \"q\"",
+            vec!["home"],
+        ),
+        (
+            // Not possible through the form: written to the table below.
+            too_deep.as_str(),
+            "&lt;img src=x onerror=alert(1)&gt; #a/b/c/d",
+            vec![],
+        ),
+    ];
+    let mut ids = Vec::new();
+    for (text, _, _) in &cases {
+        let hostile = *text == too_deep;
+        let id = task_template(&pool, if hostile { "later" } else { text }, "").await;
+        if hostile {
+            sqlx::query("UPDATE task_templates SET text = $2 WHERE public_id = $1::uuid")
+                .bind(&id)
+                .bind(text)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        ids.push(id);
+    }
+    let r = send(&router, Call::get("/templates").session(&token)).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert!(!r.body.contains("<img src=x"), "raw markup in the body");
+    let html = markup(&r.body);
+    for ((text, title, names), id) in cases.iter().zip(&ids) {
+        let entry = html
+            .split(&format!("<span id=\"tt-{id}\" class=\"template-text\">"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("{text}: no entry in {html}"));
+        let entry = entry.split("<span class=\"muted").next().unwrap();
+        // `<!>` separates two text nodes.
+        let entry = entry.replace("<!>", "");
+        let tags: String = names
+            .iter()
+            .map(|name| format!(" <span class=\"task-tag\">{name}</span>"))
+            .collect();
+        assert_eq!(entry, format!("{title}{tags}</span>"), "{text}");
+    }
+    for t in tags(&html) {
+        assert!(!t.contains("onerror"), "{t}");
+    }
+
+    let mut want: Vec<&str> = cases.iter().map(|(text, _, _)| *text).collect();
+    want.sort();
+    let stored: Vec<String> = sqlx::query_scalar("SELECT text FROM task_templates")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    let r = send(&router, api(ListTemplates::PATH, "", &token)).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let list: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+    let listed = list["tasks"].as_array().unwrap().iter();
+    let listed: Vec<String> = listed
+        .map(|t| t["text"].as_str().unwrap().to_owned())
+        .collect();
+    for (what, mut texts) in [("stored", stored), ("list_templates", listed)] {
+        texts.sort();
+        assert_eq!(texts, want, "{what}");
+    }
+}
+
 /// TK008 "Rendering": the pane has the Templates link next to the settings
 /// icon; `aria-current="page"` only on `/templates`.
 #[sqlx::test]

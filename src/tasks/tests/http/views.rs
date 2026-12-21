@@ -421,8 +421,8 @@ async fn pane_lists_custom_views_after_the_defaults(pool: PgPool) {
             "Today</a>",
             "Tomorrow</a>",
             "All</a>",
-            ">First view</a>",
-            ">Second view</a>",
+            ">First view</span></a>",
+            ">Second view</span></a>",
         ]
         .iter()
         .map(|s| views.find(s).unwrap_or_else(|| panic!("{path}: {s}")))

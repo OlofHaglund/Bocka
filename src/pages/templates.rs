@@ -19,6 +19,7 @@ use super::{
     event_dialog::{EventDialog, EventDialogState},
     left_pane::{LeftPane, MenuButton, PANE_ID},
     pinning::{PinError, Pinning},
+    tag_chips::TypedText,
     tag_dialogs::{TagDialog, TagDialogState},
     template_dialogs::{EventTemplateDialog, TaskTemplateDialog},
     template_menu::{TemplateSavedBanner, TemplateSaving},
@@ -27,6 +28,7 @@ use super::{
 use crate::tasks::{
     api::{error_code, list_tasks},
     messages::task_error_message,
+    tags::parse_title,
     template_api::{
         CreateTaskFromTemplate, EventTemplate, TaskTemplate, delete_template, list_templates,
     },
@@ -37,7 +39,7 @@ use crate::tasks::{
 struct DeleteTarget {
     /// The template's handle.
     id: String,
-    /// The text or name, shown as a text node.
+    /// The title or name, shown as a text node.
     name: String,
 }
 
@@ -192,7 +194,8 @@ fn TaskTemplateSection(
                 (label(&edit_id), label(&delete_id), label(&create_id));
             let target = DeleteTarget {
                 id: template.id.clone(),
-                name: template.text.clone(),
+                name: parse_title(&template.text)
+                    .map_or_else(|_| template.text.clone(), |parsed| parsed.title),
             };
             let id = template.id.clone();
             let summary = match template.subtasks.len() {
@@ -209,7 +212,7 @@ fn TaskTemplateSection(
             let text = template.text.clone();
             view! {
                 <li class="template-item">
-                    <span id=text_id class="template-text">{text}</span>
+                    <span id=text_id class="template-text"><TypedText text=text/></span>
                     <span class="muted template-summary">{summary}</span>
                     <span class="template-actions">
                         <button type="button" id=edit_id class="secondary" aria-labelledby=edit_label

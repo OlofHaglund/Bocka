@@ -364,8 +364,9 @@ button.task-title:hover { color: var(--text); background: var(--bg); }
 .task-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.75rem; font-size: 0.875rem; }
 /* An overdue active task (design/views.md, TK002): its due date in the error colour. */
 .task-due.overdue { color: var(--error); }
-.task-tag { text-decoration: none; }
-.task-tag:hover { text-decoration: underline; }
+/* A tag is shown without its `#` (design/tags.md), so it gets an outline. */
+.task-tag { padding: 0 0.4rem; text-decoration: none; border: 1px solid var(--border); border-radius: 4px; }
+a.task-tag:hover { text-decoration: underline; }
 .completed-area { margin-top: 1.5rem; }
 .completed-area h2 { margin: 0 0 0.5rem; font-size: 1rem; color: var(--muted); }
 .completed-area button.task-title { text-decoration: line-through; color: var(--muted); }

@@ -24,7 +24,11 @@ fn task_line(
     on_delete: Callback<String>,
     busy: RwSignal<bool>,
 ) -> impl IntoView + use<> {
-    let tags: String = task.tags.iter().map(|t| format!(" #{}", t.name)).collect();
+    let tags = task
+        .tags
+        .into_iter()
+        .map(|tag| view! { " "<span class="task-tag">{tag.name}</span> })
+        .collect_view();
     let parent = task.parent.map(|p| format!(" in: {p}"));
     let day = format!(" {}", short_date(&task.completed_on, today));
     let (reopen, delete) = (task.id.clone(), task.id);

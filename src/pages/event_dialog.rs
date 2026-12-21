@@ -24,7 +24,7 @@ use super::{
     date_picker::DateField,
     dialog::Modal,
     pause_list::PauseList,
-    tag_chips::TagChips,
+    tag_chips::{TagChips, TypedText},
     tag_suggest::{CreateEntry, Suggestion, TagPicker},
 };
 use crate::tasks::{
@@ -347,10 +347,10 @@ pub fn EventDialog(state: EventDialogState, #[prop(into)] today: Signal<String>)
                         <p class="muted">"These tasks will be created:"</p>
                         <ul>
                             {t.tasks.into_iter().map(|line| if line.subtask {
-                                view! { <li class="template-subline">{line.text}</li> }.into_any()
+                                view! { <li class="template-subline"><TypedText text=line.text/></li> }.into_any()
                             } else {
                                 view! {
-                                    <li>{line.text}" "<span class="muted">{days_text(&line.phase, line.days_before)}</span></li>
+                                    <li><TypedText text=line.text/>" "<span class="muted">{days_text(&line.phase, line.days_before)}</span></li>
                                 }.into_any()
                             }).collect_view()}
                         </ul>

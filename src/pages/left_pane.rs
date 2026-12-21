@@ -139,7 +139,7 @@ pub fn LeftPane(
 }
 
 /// One link of the pane with its context menu (right-click, long press, menu key):
-/// a custom view, an event with its dates, or a tag as `#name`. `current` is the
+/// a custom view, an event with its dates, or a tag. `current` is the
 /// value of the view being shown.
 fn pane_item(
     item: PinnedItem,
@@ -171,12 +171,14 @@ fn pane_item(
         ),
         PinnedItem::Tag(TagView { id, name }) => (
             format!("tag:{id}"),
-            format!("#{name}"),
+            name,
             None,
             MenuTarget::Tag { id, pinned },
         ),
     };
     let is_current = value == current;
+    // Among the pinned views only its look tells a tag from a view.
+    let class = (pinned && matches!(target, MenuTarget::Tag { .. })).then_some("task-tag");
     let on_key = target.clone();
     view! {
         <li data-menu=""
@@ -187,7 +189,7 @@ fn pane_item(
                         on_menu.run(request);
                     }
                 }>
-                {text}
+                <span class=class>{text}</span>
                 {dates.map(|dates| view! { <span class="muted pane-dates">{dates}</span> })}
             </a>
         </li>

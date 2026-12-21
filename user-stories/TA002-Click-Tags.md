@@ -99,6 +99,6 @@ Database tests (in `src/tasks/tests/tag_view.rs`):
 - The response of `/?view=tag:<uuid>` has `Cache-Control: private, no-store`.
 
 Rendering tests (SSR HTML):
-- The pane's Tags list has one link per tag (with or without active tasks), `href="/?view=tag:<uuid>"`, text `#name`, `aria-current="page"` on the current one; tag links in rows have the same form; the tag link in a row is not inside the title button.
+- The pane's Tags list has one link per tag (with or without active tasks), `href="/?view=tag:<uuid>"`, text the tag's name without `#`, `aria-current="page"` on the current one; tag links in rows have the same form; the tag link in a row is not inside the title button.
 - A hostile tag name (inserted in the table for the test) is escaped text, in no attribute; hostile `view` values are not in the response.
 - No tag name appears in any URL.

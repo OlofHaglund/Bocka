@@ -1,4 +1,4 @@
-//! HTTP tests for sub tags (TA003): the "Sub tags" line and the "in #parent" link
+//! HTTP tests for sub tags (TA003): the "Sub tags" line and the "in parent" link
 //! of a tag view in the server-rendered page, the pane with main tags only,
 //! `list_tasks` with `sub_tags` and `parent_tag`, `add_task_tag`,
 //! `search_tags` and `create_task` with `/` names, and hostile names in the new
@@ -52,7 +52,8 @@ pub(super) fn pane(html: &str) -> &str {
     &html[start..end]
 }
 
-/// The text of each `<a ...>text</a>` in `html`, with its `href`.
+/// The text of each `<a ...>text</a>` in `html` without the tags in it, with its
+/// `href`.
 pub(super) fn links(html: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut rest = html;
@@ -60,9 +61,11 @@ pub(super) fn links(html: &str) -> Vec<(String, String)> {
         let open_end = rest[start..].find('>').unwrap() + start;
         let close = rest[open_end..].find("</a>").unwrap() + open_end;
         let open = &rest[start + 1..open_end];
-        let text = rest[open_end + 1..close]
-            .replace("<!-- -->", "")
-            .replace("<!>", "");
+        let inside = &rest[open_end..close];
+        let text = inside
+            .split('<')
+            .map(|part| part.split_once('>').map_or(part, |(_, text)| text))
+            .collect();
         out.push((attr(open, "href").unwrap_or("").to_owned(), text));
         rest = &rest[close..];
     }
@@ -81,8 +84,8 @@ async fn tag_page(router: &axum::Router, token: &str, handle: &str) -> String {
 }
 
 /// TA003, TA003-A4: the view of `a` has a "Sub tags" line with a link to `a/b`
-/// and `a/b/c` (text `#` + full name, `href` from the handle) and no parent
-/// link; the view of `a/b` links to `a` ("in #a") and lists `a/b/c`; the view of
+/// and `a/b/c` (text the full name without `#`, `href` from the handle) and no parent
+/// link; the view of `a/b` links to `a` ("in a") and lists `a/b/c`; the view of
 /// `a/b/c` has only the parent link; a tag without family and other views have
 /// no block; the pane lists only `a`.
 #[sqlx::test]
@@ -107,13 +110,18 @@ async fn sub_tags_line_and_parent_link(pool: PgPool) {
     assert_eq!(
         links(block),
         [
-            (format!("/?view=tag:{ab}"), "#a/b".to_owned()),
-            (format!("/?view=tag:{abc}"), "#a/b/c".to_owned()),
+            (format!("/?view=tag:{ab}"), "a/b".to_owned()),
+            (format!("/?view=tag:{abc}"), "a/b/c".to_owned()),
         ]
     );
     // The row is in the main tag's view and shows the full name.
     assert!(html.contains("ROW-SUB"));
-    assert!(html.contains("#a/b/c"));
+    let row = html.split("ROW-SUB").nth(1).unwrap();
+    assert_eq!(
+        links(row)[0],
+        (format!("/?view=tag:{abc}"), "a/b/c".to_owned())
+    );
+    assert!(!html.contains("#a"), "a tag is shown with its #");
     assert!(!html.contains("ROW-PLAIN"));
     // The pane: main tags only.
     let pane_links: Vec<String> = links(pane(&html))
@@ -121,7 +129,7 @@ async fn sub_tags_line_and_parent_link(pool: PgPool) {
         .filter(|(href, _)| href.starts_with("/?view=tag:"))
         .map(|(_, text)| text)
         .collect();
-    assert_eq!(pane_links, ["#a", "#plain"]);
+    assert_eq!(pane_links, ["a", "plain"]);
 
     let html = tag_page(&router, &token, &ab).await;
     let block = family(&html).expect("tag-family block");
@@ -131,8 +139,8 @@ async fn sub_tags_line_and_parent_link(pool: PgPool) {
     assert_eq!(
         links(block),
         [
-            (format!("/?view=tag:{a}"), "#a".to_owned()),
-            (format!("/?view=tag:{abc}"), "#a/b/c".to_owned()),
+            (format!("/?view=tag:{a}"), "a".to_owned()),
+            (format!("/?view=tag:{abc}"), "a/b/c".to_owned()),
         ]
     );
 
@@ -141,7 +149,7 @@ async fn sub_tags_line_and_parent_link(pool: PgPool) {
     assert!(tag_with_class(block, "sub-tags").is_none(), "{block}");
     assert_eq!(
         links(block),
-        [(format!("/?view=tag:{ab}"), "#a/b".to_owned())]
+        [(format!("/?view=tag:{ab}"), "a/b".to_owned())]
     );
 
     let plain = tag_handle(&pool, "plain").await;
@@ -187,7 +195,7 @@ async fn hostile_names_in_the_family_links_are_text_only(pool: PgPool) {
         let block = family(&html).expect("tag-family block");
         assert!(
             block.contains("&lt;script&gt;alert(2)&lt;/script&gt;")
-                || block.contains("#&lt;img src=x onerror=alert(1)&gt;"),
+                || block.contains(">&lt;img src=x onerror=alert(1)&gt;</a>"),
             "{block}"
         );
         for t in tags(block) {

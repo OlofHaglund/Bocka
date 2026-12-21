@@ -416,15 +416,14 @@ fn ParentNote(parent: TaskRef, open_task: Callback<String>) -> impl IntoView {
 }
 
 /// The tags of a row as links to their views (`/?view=tag:<uuid>`, built from the
-/// handle only); the name is the text node `#name`. Not inside the title button,
+/// handle only); the name is a text node. Not inside the title button,
 /// so a click on a tag does not open the detail view.
 #[component]
 fn TaskTags(tags: Vec<TagView>) -> impl IntoView {
     view! {
         <For each=move || tags.clone() key=|tag| tag.clone() children=|tag| {
             let href = format!("/?view=tag:{}", tag.id);
-            let text = format!("#{}", tag.name);
-            view! { <a class="task-tag" href=href>{text}</a> }
+            view! { <a class="task-tag" href=href>{tag.name}</a> }
         }/>
     }
 }

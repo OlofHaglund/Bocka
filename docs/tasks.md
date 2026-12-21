@@ -7,7 +7,7 @@ nav_order: 3
 
 ## Quick Add
 
-From the simple task addition bar at the top you can add new tasks. Tags can be added to tasks from the addition bar with `#`. Existing tags are provided to select from. If none is selected a new tag will be created.
+From the simple task addition bar at the top you can add new tasks. Tags can be added to tasks from the addition bar with `#`. Existing tags are provided to select from. If none is selected a new tag will be created. The `#` is only for typing: tags are shown without it.
 
 ## Due Date, Start Date, Reminders and Recurrence
 
