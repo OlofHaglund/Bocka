@@ -43,7 +43,7 @@ Bocka, a self-hosted to-do list web application. Leptos 0.8 (Rust, SSR + hydrati
 - `user-stories/`: user stories with abuse cases and mitigations.
 - `SECURITY.md`: how to report vulnerabilities, scope.
 - `.cargo/audit.toml`: `cargo audit` ignores, each with its reason.
-- `design/`: UI designs (`Home-Screen.md`, `login-screen.md`, `TK001-create-task.md`, `TK002-task.md`, `Left-Pane.md`) and shared specifications (`task-model.md`, `conventions.md`, `views.md`, `tags.md`, `events.md`, `recurrence.md`, `reminders.md`, `settings.md`, `backup-format.md`, `deleting.md`, `templates.md`, `deployment.md`, `release.md`, `pwa.md`, `actions.md`, `timer.md`, `documentation.md`).
+- `design/`: UI designs (`Home-Screen.md`, `login-screen.md`, `TK001-create-task.md`, `TK002-task.md`, `Left-Pane.md`) and shared specifications (`task-model.md`, `conventions.md`, `views.md`, `tags.md`, `events.md`, `recurrence.md`, `reminders.md`, `settings.md`, `backup-format.md`, `deleting.md`, `templates.md`, `deployment.md`, `release.md`, `pwa.md`, `actions.md`, `timer.md`, `documentation.md`, and the draft `local-first.md`).
 
 ## Ways of Working
 
