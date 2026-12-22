@@ -159,7 +159,9 @@ button.secondary:hover { color: var(--on-primary); background: var(--primary-hov
   grid-template-columns: 14rem minmax(0, 1fr);
   gap: 1.5rem;
   max-width: 64rem;
-  margin: 1rem auto;
+  /* No top or bottom margin: the body's padding is the space, so the pane
+     (100vh - 2rem high) makes the page exactly as high as the window. */
+  margin: 0 auto;
 }
 .left-pane h2 {
   margin: 1rem 0 0.25rem;
