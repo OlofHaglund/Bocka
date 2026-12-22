@@ -255,3 +255,87 @@ impl Reply {
             .map(str::to_owned)
     }
 }
+
+/// The server's own router with `root` as the site root, so that the user guide
+/// (DOC001) is served from `<root>/doc` of a test's own fixture, never from a real
+/// Jekyll build in `target/site`.
+pub(crate) fn app_at(pool: &PgPool, root: &std::path::Path) -> Router {
+    let options = LeptosOptions::builder()
+        .output_name("bocka")
+        .site_root(root.to_str().unwrap())
+        .build();
+    crate::router::build(AuthState::new(pool.clone(), false).unwrap(), options)
+}
+
+/// A text that is in every file of the fixture guide, to tell that an answer has
+/// documentation in it.
+pub(crate) const GUIDE_MARK: &str = "FIXTURE-GUIDE";
+/// The text of the files next to the guide's folder, which must never be served
+/// under `/doc`.
+pub(crate) const SECRET_MARK: &str = "FIXTURE-SECRET";
+
+/// A site root in a temporary folder of its own, removed on drop. With a guide it has
+/// a small `doc/` tree as Jekyll builds it (first page, a sub folder with its
+/// `index.html`, pages, the search data, a script and a stylesheet) and, next to that
+/// folder, files with [`SECRET_MARK`].
+pub(crate) struct SiteRoot {
+    /// The site root.
+    pub(crate) path: std::path::PathBuf,
+}
+
+impl SiteRoot {
+    /// A site root with the fixture guide (`with_guide`) or without a `doc/` folder.
+    pub(crate) fn new(with_guide: bool) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "bocka-guide-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        for name in ["secret.txt", "Cargo.toml", ".env"] {
+            std::fs::write(path.join(name), format!("{SECRET_MARK} {name}")).unwrap();
+        }
+        if with_guide {
+            let page = |name: &str| {
+                format!(
+                    "<!DOCTYPE html><html><head><title>{name}</title></head><body>\
+                     <a href=\"/\">Back to Bocka</a><h1>{name}</h1><p>{GUIDE_MARK} {name}</p>\
+                     <p>Documentation for Bocka version {}</p></body></html>",
+                    env!("CARGO_PKG_VERSION")
+                )
+            };
+            for (file, text) in [
+                ("doc/index.html", page("first page")),
+                ("doc/tasks.html", page("tasks page")),
+                ("doc/installation/index.html", page("installation page")),
+                ("doc/installation/docker.html", page("docker page")),
+                (
+                    "doc/assets/js/search-data.json",
+                    format!("{{\"0\": {{\"title\": \"{GUIDE_MARK} search\"}}}}"),
+                ),
+                (
+                    "doc/assets/js/just-the-docs.js",
+                    format!("// {GUIDE_MARK} script"),
+                ),
+                (
+                    "doc/assets/css/just-the-docs-default.css",
+                    format!("/* {GUIDE_MARK} style */"),
+                ),
+            ] {
+                let file = path.join(file);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, text).unwrap();
+            }
+        }
+        SiteRoot { path }
+    }
+}
+
+impl Drop for SiteRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}

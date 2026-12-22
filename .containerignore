@@ -13,3 +13,5 @@ compose.yaml
 Containerfile
 .containerignore
 .dockerignore
+# A local build of the guide: the image builds its own (DOC001).
+public/doc/

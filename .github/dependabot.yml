@@ -6,3 +6,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  # The gems of the guide at /doc (DOC001, design/documentation.md).
+  - package-ecosystem: bundler
+    directory: /doc-build
+    schedule:
+      interval: weekly

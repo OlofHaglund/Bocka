@@ -18,6 +18,7 @@ compose and with Kubernetes.
 ## Image
 
 - Build stage: the Rust toolchain from `rust-toolchain.toml` (with the `wasm32-unknown-unknown` target) and `cargo-leptos`, then `cargo leptos build --release`.
+- Guide stage: `ruby:3.4-bookworm` builds `docs/` with Jekyll into `/app/site/doc` ([documentation.md](documentation.md)); nothing of Ruby reaches the image.
 - Runtime stage: distroless (`gcr.io/distroless/cc-debian12`, PB001): glibc, CA certificates and nothing else, no shell and no package manager. The server binary is at `/usr/local/bin/bocka` and the site at `/app/site`. It runs as a non-root user (`USER 10001:10001`, numeric; the base has no such passwd entry, which the app does not need). No secrets.
 - Environment: `LEPTOS_SITE_ROOT=/app/site`, `LEPTOS_SITE_ADDR=0.0.0.0:3000`. Migrations run at start (as today). `CMD`/`ENTRYPOINT` in exec form (no shell).
 - The same binary provides `bocka reset-password` (AU008), run through `exec`.

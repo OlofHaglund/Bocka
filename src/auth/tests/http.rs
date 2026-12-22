@@ -107,12 +107,12 @@ fn page_redirect_follows_the_route_table() {
         ("/password", false, true, Some("/setup")),
         // The user guide, with everything under it (DOC001-A3).
         ("/doc", false, false, Some("/setup")),
-        ("/doc/tasks", false, false, Some("/setup")),
+        ("/doc/tasks.html", false, false, Some("/setup")),
         ("/doc", true, false, Some("/login")),
-        ("/doc/tasks", true, false, Some("/login")),
+        ("/doc/tasks.html", true, false, Some("/login")),
         ("/doc/", true, false, Some("/login")),
         ("/doc", true, true, None),
-        ("/doc/tasks", true, true, None),
+        ("/doc/tasks.html", true, true, None),
     ];
     for (path, set_up, logged_in, want) in table {
         assert_eq!(
@@ -156,6 +156,34 @@ fn only_get_requests_are_redirected() {
     }
 }
 
+/// DOC001-A3: `HEAD` on the user guide is redirected like `GET`, since its answer
+/// would tell the length of a page; on other pages it is not.
+#[test]
+fn head_on_the_user_guide_is_redirected() {
+    let head = &Method::HEAD;
+    for path in [
+        "/doc",
+        "/doc/",
+        "/doc/tasks.html",
+        "/doc/assets/js/search-data.json",
+    ] {
+        assert_eq!(
+            page_redirect(head, path, false, false),
+            Some("/setup"),
+            "{path}"
+        );
+        assert_eq!(
+            page_redirect(head, path, true, false),
+            Some("/login"),
+            "{path}"
+        );
+        assert_eq!(page_redirect(head, path, true, true), None, "{path}");
+    }
+    for path in ["/docs", "/doc.html"] {
+        assert_eq!(page_redirect(head, path, true, false), None, "{path}");
+    }
+}
+
 /// The pages that carry state or credentials are `private`; static files are not.
 #[test]
 fn private_paths_are_the_auth_pages_home_and_api() {
@@ -168,7 +196,8 @@ fn private_paths_are_the_auth_pages_home_and_api() {
         "/api/x",
         "/doc",
         "/doc/",
-        "/doc/installation/docker",
+        "/doc/installation/docker.html",
+        "/doc/assets/js/search-data.json",
     ] {
         assert!(is_private(path), "{path}");
     }

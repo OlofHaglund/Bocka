@@ -24,6 +24,10 @@
 # /proc/<pid> of its host PID (UIDs mapped back through its uid_map), and the
 # Postgres container (which has a shell) through `podman exec`.
 #
+# The image checks also look at the user guide in /app/site/doc (DOC001): a page
+# for every docs/*.md with the version of Cargo.toml; kube and compose open /doc
+# over HTTP with and without a login.
+#
 # The kube scenario also logs in, changes the password, writes a task, sends
 # rejected input and logs out, and then searches the logs of both containers
 # (before and after the restart) for every password, session token, hash and task
@@ -63,6 +67,8 @@ KUBE_VOLUME="bocka-data"
 COMPOSE_PROJECT="bocka-smoke"
 COMPOSE_IMAGE="localhost/bocka:local"
 FS_CTR="bocka-smoke-fs"
+# The version of the checkout, which the guide at /doc must show (DOC001-A4).
+APP_VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
 EXPECT_LABELS="${SMOKE_EXPECT_LABELS:-0}"
 
 while [ $# -gt 0 ]; do
@@ -415,6 +421,67 @@ process_checks() {
   else fail DP001-A5 "$where: app CapEff '$cap', NoNewPrivs '$nnp' (expected 0000000000000000 and 1)"; fi
 }
 
+# ---- the user guide at /doc (DOC001) ---------------------------------------
+# guide_page MD: the built page of docs/MD, as Jekyll names it: `permalink: /` is
+# index.html, any other file its name with .html (installation/index.md stays index).
+guide_page() {
+  local md="$1"
+  if sed -n '2,/^---$/p' "docs/$md" | grep -qx 'permalink: /'; then echo index.html
+  else echo "${md%.md}.html"; fi
+}
+# guide_files_check DIR: every .md file under docs/ has its page in DIR, with the
+# footer of this version and the link back to the app.
+guide_files_check() {
+  local dir="$1" md page n=0 bad=""
+  while IFS= read -r md; do
+    page="$(guide_page "$md")"; n=$((n + 1))
+    if [ ! -f "$dir/$page" ]; then bad+=" $md:missing($page)"; continue; fi
+    grep -qF "Documentation for Bocka version $APP_VERSION</p>" "$dir/$page" || bad+=" $md:no-version"
+    grep -q '<a href="/"[^>]*> *Back to Bocka *</a>' "$dir/$page" || bad+=" $md:no-way-back"
+  done < <(cd docs && find . -name '*.md' | sed 's#^\./##' | sort)
+  [ "$n" -gt 0 ] && [ -z "$bad" ] && echo "$n pages" || { echo "$n files,$bad"; return 1; }
+}
+# guide_image_checks DIR: the guide in the image (extracted to DIR).
+guide_image_checks() {
+  local dir="$1"
+  check DOC001-A4 "image has the guide with a page for every docs/*.md, each with version $APP_VERSION and Back to Bocka" \
+    guide_files_check "$dir"
+  check DOC001-A4 "image guide has its search data and scripts (search-data.json, just-the-docs.js, lunr.min.js)" \
+    bash -c "test -s '$dir/assets/js/search-data.json' && test -s '$dir/assets/js/just-the-docs.js' && test -s '$dir/assets/js/vendor/lunr.min.js'"
+  check DOC001-A4 "image guide has no Markdown, CNAME, _config.yml or Gemfile" \
+    bash -c "! find '$dir' \\( -name '*.md' -o -name CNAME -o -name '_config.yml' -o -name 'Gemfile*' \\) | grep -q ."
+  check DOC001-A1 "image guide has no symbolic links (the file service would follow them)" \
+    bash -c "test -d '$dir' && ! find '$dir' -type l | grep -q ."
+  check DOC001-A2 "image guide pages have no inline script (other than JSON-LD data), event handler or javascript: link" \
+    bash -c "test -d '$dir' && ! grep -rhoiE '<script( [^>]*)?>[^<]|<script( [^>]*)?>\$| on[a-z]+=|javascript:' --include='*.html' '$dir' | grep -viE 'application/ld\\+json' | grep -q ."
+  check DOC001-A5 "image has no Ruby, gem or bundler" \
+    bash -c "! grep -E '(^|/)(ruby|gem|bundle|bundler|jekyll)\$|(^|/)usr/local/bundle/' '$WORK/fs.list'"
+}
+# guide_http_checks WHERE BASE TOKEN: /doc over HTTP with and without a login.
+guide_http_checks() {
+  local where="$1" base="$2" token="$3" t body
+  t="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 10 -H "Cookie: session=$token" "$base/doc" || true)"
+  t="${t/$base/}"
+  case "$t" in "3"??" /doc/") pass DOC001 "$where: /doc leads to /doc/ after login ($t)" ;; *) fail DOC001 "$where: /doc after login gave '$t', expected a redirect to /doc/" ;; esac
+  body="$(curl -s -w '\n%{http_code}' --max-time 10 -H "Cookie: session=$token" "$base/doc/" || true)"
+  if [ "${body##*$'\n'}" = 200 ] && grep -qF "Documentation for Bocka version $APP_VERSION</p>" <<<"$body"; then
+    pass DOC001-A4 "$where: /doc/ answers 200 after login with version $APP_VERSION"
+  else fail DOC001-A4 "$where: /doc/ after login gave ${body##*$'\n'} without 'Documentation for Bocka version $APP_VERSION'"; fi
+  t="$(curl -s -o /dev/null -w '%{http_code} %{content_type}' --max-time 10 -H "Cookie: session=$token" "$base/doc/assets/js/search-data.json" || true)"
+  case "$t" in "200 application/json"*) pass DOC001 "$where: the search data answers 200 ($t)" ;; *) fail DOC001 "$where: the search data gave '$t'" ;; esac
+  t="$(curl -s -D - -o /dev/null --max-time 10 -H "Cookie: session=$token" "$base/doc/tasks.html" | tr -d '\r' | grep -i '^content-security-policy:' || true)"
+  case "$t" in *"script-src 'self';"*"style-src 'self' 'unsafe-inline';"*) pass DOC001-A2 "$where: a guide page has the guide's policy" ;;
+    *) fail DOC001-A2 "$where: a guide page's policy is '$t'" ;; esac
+  for t in /doc/ /doc/tasks.html; do
+    body="$(curl -s -w '\n%{http_code} %{redirect_url}' --max-time 10 "$base$t" || true)"
+    case "${body##*$'\n'}" in
+      "3"??" $base/login") if grep -qF "$APP_VERSION" <<<"${body%$'\n'*}"; then fail DOC001-A3 "$where: $t logged out tells the version"
+                          else pass DOC001-A3 "$where: $t logged out leads to /login without the guide"; fi ;;
+      *) fail DOC001-A3 "$where: $t logged out gave '${body##*$'\n'}'" ;;
+    esac
+  done
+}
+
 # ---- scenario-independent checks ------------------------------------------
 image_checks() {
   local user hist envs cmd ep lbl v k
@@ -436,6 +503,9 @@ image_checks() {
        && podman export "$FS_CTR" | tar -t >"$WORK/fs.list" 2>>"$WORK/fs.err"; then
     # Directories keep their trailing slash, so `name$` patterns only match files and links.
     sed -i 's#^\./##' "$WORK/fs.list"
+    # The user guide's files, for guide_image_checks (DOC001).
+    mkdir -p "$WORK/image"
+    podman export "$FS_CTR" | tar -x -C "$WORK/image" app/site/doc 2>>"$WORK/fs.err" || true
     podman rm -f "$FS_CTR" >/dev/null 2>&1 && FS_CTR_CREATED=0
     check PB001-A4 "image filesystem listed from the host ($(wc -l <"$WORK/fs.list") entries)" test -s "$WORK/fs.list"
     check PB001-A4 "image contains the binary and the site (usr/local/bin/bocka, app/site)" \
@@ -456,6 +526,7 @@ image_checks() {
       bash -c "! grep -E '(^|/)(cargo|rustc|rustup|cargo-leptos)\$|^(usr/local/cargo|usr/local/rustup|root/\\.cargo|root/\\.rustup)(/|\$)' '$WORK/fs.list'"
     check DP001-A2 "image has no target/ build directory" \
       bash -c "! grep -E '(^|/)target/(release|debug)(/|\$)' '$WORK/fs.list'"
+    guide_image_checks "$WORK/image/app/site/doc"
   else
     fail PB001-A4 "could not list the image filesystem: $(tr '\n' ' ' <"$WORK/fs.err" | head -c 300)"
   fi
@@ -566,6 +637,7 @@ kube_checks() {
   # A6: data survives a pod restart; setup + task over HTTP
   if token="$(http_setup "$base")" && [ -n "$token" ]; then pass DP001-A6 "setup completed over HTTP (form action + Origin)"
   else fail DP001-A6 "setup over HTTP failed"; return; fi
+  guide_http_checks kube "$base" "$token"
   if http_create_task "$base" "$token" smoke-task; then :; fi
   n="$(podman exec "$KUBE_DB" psql -U todo -d todo -tAc "select count(*) from tasks where title='smoke-task'" 2>&1 || true)"
   [ "$n" = 1 ] && pass DP001-A6 "task created over HTTP is in the database" \
@@ -674,6 +746,7 @@ compose_checks() {
 
   if token="$(http_setup "$base")" && [ -n "$token" ]; then pass DP001-A6 "setup completed over HTTP"
   else fail DP001-A6 "setup over HTTP failed"; return; fi
+  guide_http_checks compose "$base" "$token"
   http_create_task "$base" "$token" smoke-task || true
   n="$(podman exec "$dbc" psql -U todo -d todo -tAc "select count(*) from tasks where title='smoke-task'" 2>&1 || true)"
   [ "$n" = 1 ] && pass DP001-A6 "task created over HTTP is in the database" || fail DP001-A6 "task not found (count='$n')"

@@ -35,6 +35,14 @@ Build Bocka
 cargo leptos build --release
 ```
 
+The user guide inside Bocka is built separately, in a container. Skip this if you don't need it: the guide is also on this website.
+
+```bash
+sudo dnf install -y podman
+scripts/docs.sh
+cargo leptos build --release
+```
+
 Run Bocka
 
 ```bash

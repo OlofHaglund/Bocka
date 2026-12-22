@@ -28,6 +28,7 @@ static ROUTES: LazyLock<Vec<AxumRouteListing>> = LazyLock::new(|| generate_route
 /// user guide and `/healthz`, with the session layer, the body limit and the security headers.
 pub fn build(auth_state: AuthState, leptos_options: LeptosOptions) -> Router {
     let pool = auth_state.pool.clone();
+    let site_root = leptos_options.site_root.clone();
     // Server functions get the pool, hashing service and proxy setting as context.
     let context_state = auth_state.clone();
     Router::new()
@@ -53,7 +54,7 @@ pub fn build(auth_state: AuthState, leptos_options: LeptosOptions) -> Router {
         // 128 KB limit so only the restore route has its own, larger one.
         .merge(backup::router(auth_state.clone()))
         // The user guide of this version (DOC001).
-        .merge(docs::router())
+        .merge(docs::router(&site_root))
         .layer(from_fn_with_state(auth_state, session_layer))
         .merge(health::router(pool))
         // Outermost: every response, including static files and `/healthz`.

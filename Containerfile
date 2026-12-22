@@ -23,6 +23,20 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && cp target/release/bocka /out/bocka \
     && cp -r target/site /out/site
 
+# ---- Guide stage: docs/ for /doc with Jekyll and Just the Docs (DOC001) ----
+# The gems are installed from doc-build/Gemfile.lock, with their checksums, before the
+# rest is copied, so the layer is reused until the lock file changes.
+FROM docker.io/library/ruby:3.4-bookworm AS docs
+WORKDIR /src
+COPY doc-build/Gemfile doc-build/Gemfile.lock doc-build/
+RUN BUNDLE_GEMFILE=/src/doc-build/Gemfile BUNDLE_FROZEN=true bundle install --quiet
+COPY Cargo.toml ./
+COPY doc-build doc-build
+COPY docs docs
+RUN mkdir -p /out/doc \
+    && VERSION="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)" \
+       doc-build/build.sh /src /out/doc
+
 # ---- Runtime stage: distroless, binary and site only (PB001) ----
 # glibc and CA certificates, no shell and no package manager. The build stage is
 # Debian 12 (bookworm), so the binary's glibc matches cc-debian12. There is no
@@ -33,6 +47,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM gcr.io/distroless/cc-debian12
 COPY --from=build /out/bocka /usr/local/bin/bocka
 COPY --from=build /out/site /app/site
+COPY --from=docs /out/doc /app/site/doc
 ENV LEPTOS_SITE_ROOT=/app/site \
     LEPTOS_SITE_ADDR=0.0.0.0:3000
 # Numeric user and group: the base has no passwd entry for them, which the app

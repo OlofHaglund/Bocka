@@ -36,6 +36,14 @@ fn one<'a>(reply: &'a Reply, name: &str) -> &'a str {
 
 /// Asserts the fixed headers and a single, well-formed CSP; returns the CSP.
 fn check_headers(label: &str, reply: &Reply) -> String {
+    check_fixed(label, reply);
+    let csp = one(reply, "content-security-policy").to_string();
+    assert_policy(label, &csp);
+    csp
+}
+
+/// Asserts the fixed headers (all but the Content-Security-Policy).
+fn check_fixed(label: &str, reply: &Reply) {
     let want = [
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "same-origin"),
@@ -62,9 +70,6 @@ fn check_headers(label: &str, reply: &Reply) -> String {
         reply.headers.get("strict-transport-security").is_none(),
         "{label}: the app must not send HSTS"
     );
-    let csp = one(reply, "content-security-policy").to_string();
-    assert_policy(label, &csp);
-    csp
 }
 
 /// The directive `name` of `csp`: its sources.
@@ -191,30 +196,109 @@ async fn pages_have_headers_nonce_and_no_inline_style(pool: PgPool) {
     }
 }
 
-/// The user guide (DOC001-A2): its pages, the "not found" page and the redirect have
-/// the headers with a policy without a nonce, so no inline script can run, and the
-/// pages have no script and no inline style.
+/// The Content-Security-Policy of the user guide (DOC001-A2), written out: the app's
+/// nonce-less policy with inline styles allowed (Just the Docs has a `<style>` in every
+/// page), and scripts only from the app's own address.
+const GUIDE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+     img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; \
+     frame-ancestors 'none'; object-src 'none'";
+
+/// The user guide (DOC001-A2): its pages, files, folder redirects and the fixed 404,
+/// also without a built guide, have the fixed headers and exactly the guide's policy:
+/// no `'unsafe-inline'` or `'unsafe-eval'` for scripts, no nonce, `'unsafe-inline'`
+/// only for styles. A logged-out request is redirected with the app's own policy.
 #[sqlx::test]
-async fn the_user_guide_has_headers_and_no_script(pool: PgPool) {
-    let router = app(&pool);
+async fn the_user_guide_has_its_policy_and_the_headers(pool: PgPool) {
+    let site = SiteRoot::new(true);
+    let bare = SiteRoot::new(false);
     let token = owner_session(&pool).await;
-    for (path, status) in [
-        ("/doc", StatusCode::OK),
-        ("/doc/tasks", StatusCode::OK),
-        ("/doc/installation/docker", StatusCode::OK),
-        ("/doc/nope", StatusCode::NOT_FOUND),
-        ("/doc/../settings", StatusCode::NOT_FOUND),
+    for (root, path, status) in [
+        (&site, "/doc", StatusCode::TEMPORARY_REDIRECT),
+        (&site, "/doc/tasks.html", StatusCode::OK),
+        (&site, "/doc/installation", StatusCode::TEMPORARY_REDIRECT),
+        (&site, "/doc/installation/", StatusCode::OK),
+        (&site, "/doc/assets/js/search-data.json", StatusCode::OK),
+        (&site, "/doc/assets/js/just-the-docs.js", StatusCode::OK),
+        (&site, "/doc/nope", StatusCode::NOT_FOUND),
+        (&site, "/doc/%ff", StatusCode::NOT_FOUND),
+        (&bare, "/doc/tasks.html", StatusCode::NOT_FOUND),
     ] {
+        let router = app_at(&pool, &root.path);
         let reply = send(&router, Call::get(path).session(&token)).await;
         assert_eq!(reply.status, status, "{path}");
-        check_plain(path, &reply);
-        for part in ["<script", "<style", "style=\""] {
-            assert!(!reply.body.contains(part), "{path}: {part}");
-        }
+        check_fixed(path, &reply);
+        let csp = one(&reply, "content-security-policy");
+        assert_eq!(csp, GUIDE_POLICY, "{path}");
+        let scripts = directive(csp, "script-src");
+        assert_eq!(scripts, ["'self'"], "{path}");
+        assert_eq!(
+            directive(csp, "style-src"),
+            ["'self'", "'unsafe-inline'"],
+            "{path}"
+        );
+        assert_eq!(csp.matches("'unsafe-inline'").count(), 1, "{path}");
+        assert!(
+            !csp.contains("'nonce-") && !csp.contains("unsafe-eval"),
+            "{path}"
+        );
+        assert_eq!(one(&reply, "cache-control"), "private, no-store", "{path}");
     }
-    let out = send(&router, Call::get("/doc")).await;
-    assert!(out.status.is_redirection(), "{}", out.status);
-    check_plain("/doc logged out", &out);
+    let router = app_at(&pool, &site.path);
+    let out = send(&router, Call::get("/doc/")).await;
+    assert!(redirects_to(&out, "/login"), "{}", out.status);
+    check_plain("/doc/ logged out", &out);
+}
+
+/// DOC001-A2, bug: the first page `/doc/` is not matched by the guide's route
+/// `/doc/{*path}` and is served by the app's static files, with the app's policy, so
+/// the inline `<style>` of Just the Docs is blocked there and the answers differ from
+/// the other pages of the guide.
+#[sqlx::test]
+async fn the_first_page_of_the_guide_has_the_guide_policy(pool: PgPool) {
+    let site = SiteRoot::new(true);
+    let bare = SiteRoot::new(false);
+    let token = owner_session(&pool).await;
+    for root in [&site, &bare] {
+        let router = app_at(&pool, &root.path);
+        let reply = send(&router, Call::get("/doc/").session(&token)).await;
+        check_fixed("/doc/", &reply);
+        assert_eq!(one(&reply, "content-security-policy"), GUIDE_POLICY);
+    }
+}
+
+/// DOC001-A2: the guide's policy is only on the guide. With a guide in the site root
+/// the app's pages keep their own policy with the page's nonce and no
+/// `'unsafe-inline'`, and other answers the nonce-less one.
+#[sqlx::test]
+async fn the_policy_of_the_pages_is_unchanged_next_to_the_guide(pool: PgPool) {
+    let site = SiteRoot::new(true);
+    let router = app_at(&pool, &site.path);
+    let token = owner_session(&pool).await;
+    for path in ["/", "/?view=all", "/settings", "/templates"] {
+        let reply = send(&router, Call::get(path).session(&token)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{path}");
+        let nonce = check_page(path, &reply);
+        assert_eq!(
+            one(&reply, "content-security-policy"),
+            content_security_policy(Some(&nonce)),
+            "{path}"
+        );
+    }
+    let login = send(&router, Call::get("/healthz")).await;
+    check_plain("/healthz", &login);
+    assert_eq!(
+        one(&login, "content-security-policy"),
+        content_security_policy(None)
+    );
+    // Only exactly `/doc` and below are the guide.
+    for path in ["/docs", "/doc.html", "/documentation"] {
+        let reply = send(&router, Call::get(path).session(&token)).await;
+        assert_ne!(
+            reply.headers.get("content-security-policy").unwrap(),
+            GUIDE_POLICY,
+            "{path}"
+        );
+    }
 }
 
 /// Two page requests get different nonces, and each page uses its own.

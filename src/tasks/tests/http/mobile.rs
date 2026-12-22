@@ -437,17 +437,11 @@ fn the_controls_are_hidden_above_700px() {
     // The top-level rule comes before the media block, so the block wins.
     assert!(at < css.find("@media (max-width: 700px)").unwrap());
     assert!(!css.contains("max-width: 40rem"));
-    // One block for the app; the other one is of the user guide only (DOC001).
+    // One block, of the app: the user guide (DOC001) has the stylesheets of its own
+    // build, none in this file.
     let blocks: Vec<&str> = css.split("@media (max-width: 700px) {").skip(1).collect();
-    assert_eq!(blocks.len(), 2);
-    let guide = blocks[1].split("\n}").next().unwrap();
-    let selectors = guide.lines().filter_map(|line| line.split_once('{'));
-    let selectors: Vec<&str> = selectors.map(|(selector, _)| selector.trim()).collect();
-    assert!(!selectors.is_empty());
-    assert!(
-        selectors.iter().all(|s| s.starts_with(".doc-")),
-        "{selectors:?}"
-    );
+    assert_eq!(blocks.len(), 1);
+    assert!(!css.contains(".doc-"), "a rule of the old guide is left");
     // No other width breakpoint shows or hides the mobile controls.
     for (i, _) in css.match_indices("@media") {
         let head = &css[i..i + css[i..].find('{').unwrap()];

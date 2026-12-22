@@ -152,6 +152,12 @@ Start Bocka
 cargo leptos watch
 ```
 
+Build the user guide for `/doc` (optional; Jekyll runs in a Ruby container, so only podman is needed). Run it again after changes in `docs/`; `cargo leptos watch` copies it into the site.
+
+```bash
+scripts/docs.sh         # docs/ into public/doc (git-ignored)
+```
+
 The app is reachable on http://127.0.0.1:3000/ reloads automatically when you change the code.
 
 Migrations run automatically at start. The first build takes several minutes.
@@ -168,7 +174,7 @@ cargo leptos build                           # catches errors clippy misses
 
 `scripts/db.sh test` starts a Postgres of its own and removes it afterwards, so it doesn't need `.env` or touch the development database. Add a name to run some of the tests: `scripts/db.sh test tasks::tests::tags`. `cargo test --features ssr` also works, against the development database, but takes about ten times as long.
 
-Test the app in a real browser (Firefox, without a window). It needs the development database and a current `cargo leptos build`, and takes about a minute.
+Test the app in a real browser (Firefox, without a window). It needs the development database, the guide (`scripts/docs.sh`) and a current `cargo leptos build`, and takes about a minute.
 
 ```bash
 scripts/browser-test.py

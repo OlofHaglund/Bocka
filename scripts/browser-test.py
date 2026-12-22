@@ -4,8 +4,10 @@
 Usage:
   scripts/browser-test.py [--build] [--only SCENARIO[,SCENARIO...]] [--list]
 
-  --build   run `cargo leptos build` first (otherwise the newest existing build
-            is tested: target/debug/bocka or target/release/bocka, target/site)
+  --build   run `scripts/docs.sh` (the user guide, with podman) and `cargo leptos
+            build` first (otherwise the newest existing build is tested:
+            target/debug/bocka or target/release/bocka, target/site with the guide
+            in target/site/doc)
   --only X  run only these scenarios (the first-run setup always runs)
   --list    list the scenarios and exit
 
@@ -146,6 +148,21 @@ def newest_build():
             f"WARNING: {len(newer)} source file(s) are newer than the build, e.g. "
             f"{newer[0].relative_to(ROOT)}: this tests the OLD build (use --build)"
         )
+    # The user guide (DOC001) is built by scripts/docs.sh from docs/ and doc-build/.
+    guide = site / "doc" / "index.html"
+    if not guide.is_file():
+        print("WARNING: target/site/doc has no guide: the guide scenario fails "
+              "(run scripts/docs.sh before cargo leptos build, or use --build)")
+    else:
+        newer = [
+            path
+            for source in ("docs", "doc-build", "Cargo.toml")
+            for path in ([ROOT / source] if (ROOT / source).is_file() else (ROOT / source).rglob("*"))
+            if path.is_file() and path.stat().st_mtime > guide.stat().st_mtime
+        ]
+        if newer:
+            print(f"WARNING: {newer[0].relative_to(ROOT)} is newer than the built guide in "
+                  "target/site/doc: run scripts/docs.sh and cargo leptos build (or use --build)")
     return binary, site
 
 
@@ -3260,32 +3277,75 @@ def theme(t):
 
 
 def guide(t):
-    """The user guide of the running version at /doc (DOC001)."""
+    """The user guide of the running version at /doc, built with Just the Docs (DOC001)."""
     b = t.b
     b.go("/settings")
     version = b.js("text(document.getElementById('about-heading').parentElement.querySelector('p')).split(' ').pop()")
-    here = "[location.pathname, text(document.querySelector('.doc-menu [aria-current=page]')), text(document.querySelector('h1'))]"
-    with t.step("Documentation for this version in About opens the guide, not the app's Page not found"):
+    # The address, the menu entries drawn as the current page (by the guide's inline
+    # <style>, so this also shows that its policy lets the style work) and the heading.
+    here = ("[location.pathname,"
+            " all('#site-nav a.nav-list-link').filter((el) => +getComputedStyle(el).fontWeight >= 600).map(text).join('|'),"
+            " text(document.querySelector('main h1'))]")
+    footer = "text(document.querySelector('footer p'))"
+    first = ["/doc/", "Bocka", "Bocka"]
+    # The <style> of Just the Docs in every page, which the guide's policy allows.
+    styled = "document.getElementById('jtd-nav-activation')?.sheet?.cssRules.length > 0"
+    with t.step("Documentation for this version in About opens the first page of the guide, not the app"):
         b.js("void (window.__before = true)")
         b.click("the link", "button('Documentation for this version')")
-        b.wait_equal("the address, the marked page and the heading", ["/doc", "Bocka", "Bocka"], here)
-        b.expect("it is a page of its own", "!window.__before && !document.querySelector('script, .home-layout')")
-        b.expect("the version of the settings",
-                 "text(document.querySelector('main')).endsWith(`Documentation for Bocka version ${a}`)", version)
-        b.expect("its stylesheet is used", "getComputedStyle(document.querySelector('.doc-layout')).display === 'grid'")
-    with t.step("a link in the menu and a link in the text open other pages, at the heading"):
-        b.click("Installation", "button('Installation', document.getElementById('doc-menu'))")
-        b.wait_equal("the page", ["/doc/installation", "Installation", "Installation"], here)
-        b.click("Settings in the text", "button('Settings', document.querySelector('.doc-text'))")
-        b.wait_equal("the page", ["/doc/settings", "Settings", "Settings"], here)
-        b.wait_equal("the heading", "Backup and restore", "text(document.querySelector(':target'))")
-    with t.step("a narrow window has the text first and All pages leads to the menu"):
+        b.wait_equal("the address, the marked page and the heading", first, here)
+        b.expect("it is a page of its own", "!window.__before && !document.querySelector('.home-layout')")
+        b.wait_equal("the footer has the version of the settings", f"Documentation for Bocka version {version}", footer)
+        b.expect("the theme's stylesheet is used",
+                 "[...document.styleSheets].some((sheet) => sheet.href?.endsWith('/doc/assets/css/just-the-docs-default.css')"
+                 " && sheet.cssRules.length > 100)")
+    with t.step("the inline style of the first page is applied"):
+        b.expect("the <style> of the page has rules", styled)
+    with t.step("links in the menu open other pages, each with the version"):
+        b.click("Installation", "button('Installation', document.getElementById('site-nav'))")
+        b.wait_equal("the page", ["/doc/installation/", "Installation", "Installation"], here)
+        b.wait_equal("the footer", f"Documentation for Bocka version {version}", footer)
+        b.click("Tasks", "button('Tasks', document.getElementById('site-nav'))")
+        b.wait_equal("the page", ["/doc/tasks.html", "Tasks", "Tasks"], here)
+        b.wait_equal("the footer", f"Documentation for Bocka version {version}", footer)
+        b.expect("the inline style of the page is applied", styled)
+    with t.step("the search finds a word of the guide, and a result opens its page"):
+        b.command("WebDriver:Navigate", {"url": b.base + "/doc/views.html"})
+        b.wait("the views page", "location.pathname === '/doc/views.html'")
+        # The search box reacts only once the search data is loaded.
+        b.wait("the search data is loaded", "performance.getEntriesByType('resource')"
+               ".some((entry) => entry.name.endsWith('/doc/assets/js/search-data.json') && entry.responseEnd > 0)")
+        b.settle()
+        b.type("the search box", "document.getElementById('search-input')", "Delay")
+        result = "all('#search-results a.search-result').find((el) => text(el).includes('Delay'))"
+        b.wait("a result with Delay", result)
+        b.click("the result", result)
+        b.wait("the tasks page at its heading",
+               "location.pathname === '/doc/tasks.html' && location.hash.startsWith('#delay')")
+        b.wait_equal("the heading", "Tasks", "text(document.querySelector('main h1'))")
+    # Just the Docs 0.12.0 throws when the focus leaves its search box for nothing
+    # (`updateSearchFocus` reads `relatedTarget.id`). Not the app's code: reported as a
+    # known bug; any other error stays for the console check at the end.
+    theirs = "TypeError: can't access property \"id\", nextFocusedElement is null"
+    errors = b.page_errors()
+    b.errors += [error for error in errors if theirs not in error]
+    with t.step("the search of the guide leaves no error in the console",
+                known_bug="Just the Docs 0.12.0: just-the-docs.js updateSearchFocus reads relatedTarget.id when the focus goes to nothing"):
+        found = [error for error in errors if theirs in error]
+        if found:
+            raise CheckFailed(found[0])
+    with t.step("a narrow window has the menu behind its button, and the page fits"):
         try:
             b.resize(500, 800)
-            b.wait("the window is narrow", "innerWidth <= 700")
+            b.wait("the window is narrow", "innerWidth <= 500")
             b.expect("the page fits", "document.documentElement.scrollWidth <= innerWidth")
-            b.click("All pages", "button('All pages')")
-            b.wait_equal("the menu is the target", "doc-menu", "document.querySelector(':target')?.id")
+            nav = "seen(button('Settings', document.getElementById('site-nav')))"
+            b.wait("the menu is hidden", f"!{nav}")
+            b.click("the menu button", "document.getElementById('menu-button')")
+            b.wait("the menu is shown", nav)
+            b.click("Settings", "button('Settings', document.getElementById('site-nav'))")
+            b.wait_equal("the page", "/doc/settings.html", "location.pathname")
+            b.expect("the page fits", "document.documentElement.scrollWidth <= innerWidth")
         finally:
             b.resize(1200, 900)
     with t.step("Back to Bocka leads to the app"):
@@ -3301,8 +3361,8 @@ def guide(t):
                  "(all('.pane-footer a'))")
         b.js("void (window.__before = true)")
         b.click("the book", icon)
-        b.wait_equal("the address, the marked page and the heading", ["/doc", "Bocka", "Bocka"], here)
-        b.expect("it is a page of its own", "!window.__before && !document.querySelector('script, .home-layout')")
+        b.wait_equal("the address, the marked page and the heading", first, here)
+        b.expect("it is a page of its own", "!window.__before && !document.querySelector('.home-layout')")
     with t.step("in a narrow window the book is in the menu"):
         try:
             b.resize(500, 800)
@@ -3312,9 +3372,45 @@ def guide(t):
             b.click("the hamburger", "document.getElementById('menu-button')")
             b.wait("the book is shown", f"seen({icon})")
             b.click("the book", icon)
-            b.wait_equal("the address, the marked page and the heading", ["/doc", "Bocka", "Bocka"], here)
+            b.wait_equal("the address and the heading", ["/doc/", "Bocka"],
+                         "[location.pathname, text(document.querySelector('main h1'))]")
         finally:
             b.resize(1200, 900)
+
+
+def page_height(t):
+    """Short pages are not higher or wider than the window (regression: 2rem to scroll)."""
+    b = t.b
+    # Early in the run, so the lists are short. The settings page is longer than
+    # 900 px, so it is looked at in a window high enough for all of it.
+    fits_high = "document.documentElement.scrollHeight <= innerHeight"
+    fits_wide = "document.documentElement.scrollWidth <= innerWidth"
+    try:
+        for path in ("/", "/?view=all", "/templates", "/settings"):
+            with t.step(f"{path} at desktop width can't be scrolled down"):
+                b.resize(1200, 900)
+                b.go(path)
+                # A window higher than what is on the page (the settings are longer
+                # than 900 px): then nothing may be left to scroll.
+                content = b.js("Math.ceil(document.querySelector('.home-layout > *:last-child')"
+                               "?.getBoundingClientRect().bottom ?? 0)")
+                if content > 700:
+                    b.resize(1200, content + 300)
+                b.wait("the window is wide", "innerWidth > 700")
+                try:
+                    b.wait("no vertical scroll", fits_high, timeout=2)
+                except CheckFailed as error:
+                    sizes = b.js("[document.documentElement.scrollHeight, innerHeight]")
+                    raise CheckFailed(f"{error}: scrollHeight {sizes[0]}, window {sizes[1]}") from None
+                b.expect("no horizontal scroll", fits_wide)
+        b.resize(500, 800)
+        for path in ("/", "/templates", "/settings"):
+            with t.step(f"{path} in the narrow layout can't be scrolled sideways"):
+                b.go(path)
+                b.wait("the window is narrow", "innerWidth <= 700")
+                b.wait("no horizontal scroll", fits_wide, timeout=2)
+    finally:
+        b.resize(1200, 900)
 
 
 def password(t):
@@ -3361,7 +3457,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, completed, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, guide, password, logout]
+SCENARIOS = [page_height, create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, completed, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, guide, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------
@@ -3371,7 +3467,7 @@ def arguments():
     parser = argparse.ArgumentParser(
         description="Browser regression test of the built app (see the top of this file)."
     )
-    parser.add_argument("--build", action="store_true", help="run `cargo leptos build` first")
+    parser.add_argument("--build", action="store_true", help="run `scripts/docs.sh` and `cargo leptos build` first")
     parser.add_argument("--only", default="", metavar="NAMES", help="scenarios to run, separated by commas")
     parser.add_argument("--list", action="store_true", help="list the scenarios and exit")
     options = parser.parse_args()
@@ -3391,6 +3487,9 @@ def test(options, undo):
     """Starts everything and runs the scenarios. Each started thing first puts its
     clean-up on `undo`."""
     if options.build:
+        # The guide first: `cargo leptos build` copies public/doc into target/site.
+        if subprocess.run([ROOT / "scripts" / "docs.sh"], cwd=ROOT).returncode != 0:
+            raise CannotRun("`scripts/docs.sh` failed")
         if subprocess.run(["cargo", "leptos", "build"], cwd=ROOT).returncode != 0:
             raise CannotRun("`cargo leptos build` failed")
     for tool in ("firefox", "podman"):
