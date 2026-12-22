@@ -4,12 +4,13 @@
 
 As a user I often have reoccuring events. I would like to be able to create a template that I can use to create new events.
 
-I would also like to select tasks I already have when I add tasks to an event template.
+I would also like to select tasks I already have when I add tasks to an event template. For tempaltes that will include tasks list them.
 
 For some templates I don't know the length of the event. Example: business trips can be everything from a few days to a week.
 
+
 ### Decisions
-Design in [templates.md](../design/templates.md). Owner decisions: a template holds the event (length, tags, paused tasks) and a list of tasks that are created with due dates relative to the event's start; using it asks for the start date; templates are made with "Save as template" from an event and created, edited and deleted on the Templates page (TK008); "select tasks" picks from the existing active tasks and copies their title and tags into new task lines; the length may be left empty when it differs from time to time (the rules for that were chosen by the team).
+Design in [templates.md](../design/templates.md). Owner decisions: a template holds the event (length, tags, paused tasks) and a list of tasks that are created with due dates relative to the event's start; using it asks for the start date; templates are made with "Save as template" from an event and created, edited and deleted on the Templates page (TK008); "select tasks" picks from the existing active tasks and copies their title and tags into new task lines; the length may be left empty when it differs from time to time (the rules for that were chosen by the team). The task lines of an event template are listed on the Templates page and in the create-event dialog when it is chosen (owner, 2026-12-22; design in templates.md "Listing the task lines").
 
 ## Abuse Cases
 
@@ -69,6 +70,8 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 | A6 | `list_task_choices` requires a session and only reads; texts are shown as text nodes only; a copied line passes the same rules as a typed one at save. | Tests: no session gives 401 and no data; a copied text is stored through the normal rules. |
 
 ### Validation checks (tests)
+- The Templates page lists each event template's task lines grouped by phase, with their days text and subtask lines; a template without lines shows none; a hostile text is shown as text.
+- In the create-event dialog the chosen template's lines are listed by phase; after a start (and end) date is chosen each line shows the due date the create gives it, which matches the created tasks, also for During lines in an event shorter than the template.
 - Save: valid template round-trips through `list_templates`; each rule gives its code and writes nothing (name empty, 51 characters, Cc/Cf, duplicate name in another case, length 0 and 367, no tag and 11 tags, unknown tag, non-recurring task, 51 task lines, a line with a bad text, days −1 and 366).
 - Use: `create_event` with the template and start S creates the event and one task per line, due S − N (none when N is none), with the line's tags plus the event's tags, no start date, rule or reminder; the tasks are in the event view; a line whose tags and the event's tags are more than 10 gives `tag_count`; a due date before 2000-01-01 gives `date_range`.
 - All or nothing: with `task_limit`, `task_total`, `tag_limit`, `event_limit` or `view_rate` reached, nothing is written (no event, no task, no tag).

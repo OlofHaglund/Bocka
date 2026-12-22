@@ -105,6 +105,46 @@ team.
   empty; each task must be in the file, `backup_refs` otherwise); an event
   template task line gets an optional `phase` (missing means `before`).
 
+## Repeating tasks in an event view (EV006)
+
+Owner (2026-12-22): a repeating task checked in an event moves on to its next
+date; when that date is after its phase it is not shown again among the event's
+active tasks with "Due date outside this phase". If the next date still fits
+(a daily task during the event), it stays. Chosen by the team:
+
+- **Rule**, in the event view's active list only: a task is left out when it
+  has an active repeat rule, `last_completed_at` is after the event's
+  `created_at`, and its due date is **after** the end of its phase: Before
+  after start − 1, On the start day after the start, During after the end.
+  After never leaves out a task. A due date before its phase, no due date, or
+  a task that was not checked since the event was created keeps the marker.
+- Computed at every read from the current dates (no column), so unchecking or
+  Undo, which restores the dates, shows the task again. Per event: in another
+  event the task follows that event's phase.
+- The task is still listed under the tasks completed today of the event view,
+  as before, and everywhere else (Today, All, tag views) as before.
+
+## Moving between phases (EV007)
+
+Owner (2026-12-22): move a task between the phase sections of an event view by
+dragging, or from its context menu. Chosen by the team:
+
+- **Dragging** uses TK010's drag (the grip, a long press on touch). While a
+  task (not a subtask) is dragged in an event view, the **other** phase
+  sections are drop targets (`drop-target` class, the whole section outside
+  the task rows); a task row stays the subtask target of TK010. Dropping on a
+  section calls `set_task_event_phase(task, event, phase)` for the event of the
+  view only. A subtask follows its parent and cannot be dragged to a section.
+- **Context menu** of a task in an event view (not in other views, not for a
+  subtask): "Move to Before", "Move to On the start day", "Move to During",
+  "Move to After", without its current phase.
+- After a move: the task is shown in its new section, and the banner
+  "Moved to <phase>." with **Undo** (10 seconds) sets the old phase back. The
+  due date is not changed; the marker shows when it doesn't fit.
+- Errors use the existing codes and texts of `set_task_event_phase`
+  (`task_gone`, `event_gone`, `event_not_member`, `event_phase`). No new
+  server function.
+
 ## Pausing
 
 - An event pauses each selected recurring task for the days from its start

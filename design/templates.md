@@ -194,6 +194,28 @@ them; they are edited on the Templates page. Chosen by the team:
   All writing functions are dialog functions with the Origin guard and the
   session.
 
+### Listing the task lines (EV002 update)
+
+Owner (2026-12-22): the tasks of an event template are listed on the Templates
+page and in the create-event dialog when the template is chosen. Chosen by the team:
+
+- One shared component shows the lines **grouped by phase** in phase order
+  (Before, On the start day, During, After; a phase without lines is left out),
+  each line as its text with its tags (`TypedText`), the days text of its phase
+  ("3 days before", "On the start day", …; nothing for a line without days), and
+  its subtask lines indented under it. Texts are text nodes only.
+- **Templates page:** under each event template's summary line, the list
+  collapsed in a `<details>` with the summary "N tasks" (open by default when
+  there are at most 5 top-level lines). A template without lines shows no list.
+- **Create-event dialog:** the existing "These tasks will be created:" list uses
+  the component and, once a start date is chosen (and for After, an end date),
+  shows each line's due date as the create would compute it (the same rule:
+  During at most the last day), instead of the days text. It changes when the
+  dates change. The list is shown directly under the Template select.
+- Nothing new on the server: `list_templates` already returns the lines with
+  phase, days and subtasks. The due dates are computed in the browser with the
+  shared rule function of `phases.rs`, so dialog and server can't disagree.
+
 ## Limits (per instance)
 
 At most **100 task templates** and **20 event templates**
