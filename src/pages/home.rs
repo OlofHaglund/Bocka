@@ -26,7 +26,7 @@ use leptos_router::hooks::use_query_map;
 
 use super::{
     browser,
-    connecting::{Connecting, DropZone, MoveNotice, ParentPicker},
+    connecting::{Connecting, DropZone, MoveNotice, PHASE_TARGET, ParentPicker},
     context_menu::{ContextMenu, MenuRequest, MenuState, MenuTarget},
     date_picker::{DateField, RepeatState, next_day, short_date},
     delaying::{DelayDialog, DelayNotice, Delaying},
@@ -262,6 +262,7 @@ pub fn HomePage() -> impl IntoView {
             })
             on_make_subtask=Callback::new(move |task| connecting.pick_parent(task))
             on_make_independent=Callback::new(move |task| connecting.make_independent(task))
+            on_move_phase=Callback::new(move |(task, from, to)| connecting.move_phase(task, from, to))
             on_tomorrow=Callback::new(move |offer| delaying.to_tomorrow(offer))
             on_delay=Callback::new(move |offer| delaying.choose_day(offer))/>
         <DelayDialog state=delaying today=today/>
@@ -350,6 +351,7 @@ fn TaskLists(
     let event_period = event
         .as_ref()
         .map(|e| (e.start_date.clone(), e.end_date.clone()));
+    let event_id = event.as_ref().map(|e| e.id.clone());
     let header = event.map(|e| {
         let dates = format!(
             "{} – {}",
@@ -371,6 +373,9 @@ fn TaskLists(
         }
     });
     let family = tag_family(sub_tags, parent_tag, &pinned, on_menu);
+    if let Some(state) = use_context::<Connecting>() {
+        state.set_event(event_id);
+    }
     view! {
         {header}
         {family}
@@ -419,6 +424,13 @@ fn TaskLists(
 /// button that chooses the phase in the create form (and shows the form on
 /// mobile, with the focus in the title field), and its tasks newest first, or
 /// "No tasks." `period` is the event's start and end for the due-date marker.
+///
+/// Moving between phases (EV007, `design/events.md` "Moving between phases"):
+/// while a task that is not a subtask is dragged, the other sections get the
+/// class `drop-target` (and `drop-hover` under the finger of a touch drag); a
+/// drop on a section outside its task rows (the rows stop `dragover` and `drop`)
+/// moves the task there through [`Connecting::drop_on_phase`]. `data-phase`
+/// names the section for the touch drag.
 #[component]
 fn PhaseSections(
     tasks: Vec<TaskView>,
@@ -431,9 +443,11 @@ fn PhaseSections(
     open_task: Callback<String>,
     on_menu: Callback<MenuRequest>,
 ) -> impl IntoView {
+    let connecting = use_context::<Connecting>();
     Phase::ALL
         .into_iter()
         .map(|phase| {
+            let hover_key = format!("{PHASE_TARGET}{}", phase.as_str());
             let in_phase: Vec<TaskView> = tasks
                 .iter()
                 .filter(|task| {
@@ -460,7 +474,22 @@ fn PhaseSections(
                 .into_any()
             };
             view! {
-                <section class="phase-section" aria-labelledby=labelled_by>
+                <section class="phase-section" aria-labelledby=labelled_by data-phase=phase.as_str()
+                    class:drop-target=move || connecting.is_some_and(|state| state.accepts_phase(phase))
+                    class:drop-hover=move || connecting.is_some_and(|state| state.hovered() == hover_key)
+                    on:dragover=move |ev| {
+                        if let Some(state) = connecting
+                            && state.accepts_phase_untracked(phase)
+                        {
+                            browser::allow_drop(&ev);
+                        }
+                    }
+                    on:drop=move |ev| {
+                        if let Some(state) = connecting {
+                            ev.prevent_default();
+                            state.drop_on_phase(phase);
+                        }
+                    }>
                     <div class="phase-head">
                         <h3 id=heading_id>{phase.label()}</h3>
                         <button type="button" class="secondary phase-add"

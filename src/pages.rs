@@ -41,6 +41,7 @@ mod task_choice;
 mod task_dialog;
 mod task_rows;
 mod template_dialogs;
+mod template_lines;
 mod template_menu;
 mod templates;
 mod timers;

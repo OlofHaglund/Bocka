@@ -3179,6 +3179,327 @@ def subtasks(t):
         b.wait_equal("the open tasks", ["Dragged"], "names(activeRows())")
 
 
+# The phase section of an event view by its word, and the phase a row is shown in.
+SECTION = "document.querySelector(`.phase-section[data-phase=\"${a}\"]`)"
+PHASE_OF = "active(a)?.closest('.phase-section')?.dataset.phase ?? null"
+PHASE_WORDS = ["before", "start_day", "during", "after"]
+TARGETS = "all('.phase-section.drop-target').map((el) => el.dataset.phase)"
+
+
+def drag_to_section(t, source, word, finger=False, accepted=True, targets=None):
+    """Drags the handle of a row onto the heading of the phase section `word` (a
+    place in the section outside its rows), with the mouse or a finger. With
+    `accepted`, the section must be marked as a place to drop and take the drop;
+    otherwise it must not, and the drag ends without a drop. `targets` are the
+    phases whose sections must be marked while the mouse drags.
+
+    A mouse drag that ends without a drop: Marionette sends no `dragend` on release
+    (see `drag_with_mouse`), which a browser always does, so that one event is made
+    in JavaScript on the handle."""
+    b = t.b
+    heading = f"{SECTION}?.querySelector('.phase-head h3')"
+    handle = handle_of(t, source)
+    if finger:
+        try:
+            t.b.pointer([
+                {"type": "pointerMove", "origin": handle, "x": 0, "y": 0, "duration": 0},
+                {"type": "pointerDown", "button": 0},
+                {"type": "pause", "duration": 600},
+            ], kind="touch")
+            if accepted:
+                b.wait("the section is a place to drop", f"{SECTION}.classList.contains('drop-target')", word)
+            place = b.wait(f"the heading of {word}", heading, word)
+            t.b.pointer([{"type": "pointerMove", "origin": place, "x": 0, "y": 0, "duration": 100}], kind="touch")
+            if accepted:
+                b.wait("the section under the finger is marked", f"{SECTION}.classList.contains('drop-hover')", word)
+        finally:
+            t.b.pointer([{"type": "pointerUp", "button": 0}], kind="touch")
+        return
+    b.js("""void (window.__over = null, window.__watching ||= (
+        document.addEventListener('dragover', (ev) => { window.__over = ev; }, true), true))""")
+
+    def move(origin, x, y, duration):
+        return {"type": "pointerMove", "origin": origin, "x": x, "y": y, "duration": duration}
+
+    try:
+        b.pointer([
+            move(handle, 0, 0, 0), {"type": "pointerDown", "button": 0},
+            move(handle, 6, 6, 40), move(handle, 12, 12, 40),
+        ])
+        b.wait("the page knows about the drag", f"document.querySelector('.drop-target') || {ZONE}")
+        if targets is not None:
+            b.wait_equal("the marked sections", targets, TARGETS)
+        place = b.wait(f"the heading of {word}", heading, word)
+        b.pointer([move(place, 0, 0, 100), move(place, 5, 0, 40)])
+        b.wait("the browser drags over the section", f"__over?.isTrusted && {SECTION}.contains(__over.target)", word)
+        if accepted:
+            b.expect("the section is marked as a place to drop", f"{SECTION}.classList.contains('drop-target')", word)
+            b.wait("the page accepts a drop there", "__over.defaultPrevented")
+            b.js("""void __over.target.dispatchEvent(new DragEvent('drop', {
+                bubbles: true, cancelable: true, clientX: __over.clientX, clientY: __over.clientY}))""")
+        else:
+            b.settle()
+            b.expect("the section is not a place to drop",
+                     f"!{SECTION}.classList.contains('drop-target') && !__over.defaultPrevented", word)
+    finally:
+        b.pointer([{"type": "pointerUp", "button": 0}])
+    if not accepted:
+        b.js("void active(a).querySelector('.drag-handle').dispatchEvent(new DragEvent('dragend', {bubbles: true}))",
+             source)
+        b.wait("the drag has ended", f"!document.querySelector('.drop-target') && !{ZONE}")
+
+
+def phase_moves(t):
+    """Moving tasks between the phases of an event view (EV007); a checked repeating task leaving it (EV006)."""
+    b = t.b
+    t.in_new_tag("moving", "Mover", "Fingered", "Keyed", "Target", "Child", "Repeater")
+    session = t.app.login(t.password)
+    tag = t.tag_handle("moving")
+    today = datetime.date.fromisoformat(b.js("new Date().toLocaleDateString('sv')"))
+    start, end = today + datetime.timedelta(days=5), today + datetime.timedelta(days=8)
+    handles = {name: b.wait(f"the handle of {name}", "titleOf(active(a)).id.replace('task-title-', '')", name)
+               for name in ("Mover", "Child", "Target", "Repeater")}
+    t.app.call("set_task_parent", session, task=handles["Child"], parent=handles["Target"])
+    # Mover fits Before (the day before the start); Repeater too, and repeats weekly.
+    day_before = (start - datetime.timedelta(days=1)).isoformat()
+    sql = (f"UPDATE tasks SET due_date = '{day_before}' WHERE public_id IN "
+           f"('{handles['Mover']}', '{handles['Repeater']}');"
+           f"INSERT INTO task_recurrence (task_id, kind, n, unit, anchor) SELECT id, 'interval', 7, 'day', "
+           f"'{day_before}' FROM tasks WHERE public_id = '{handles['Repeater']}'")
+    result = t.database._psql(sql, t.database.name)
+    if result.returncode != 0:
+        raise CheckFailed(f"could not prepare the tasks: {result.stderr.strip()[:300]}")
+    trip = t.add_event(session, "Moving trip", tag, start.isoformat(), end.isoformat())
+    other = t.add_event(session, "Other trip", tag, start.isoformat(), end.isoformat())
+    banner = "all('.move-banner span').map(text)[0]"
+    marker = "text(active(a)?.querySelector('.event-marker'))"
+    due = "text(active(a)?.querySelector('.task-due'))"
+    shown_due = b.js("((d, t) => d.slice(0, 4) === t.slice(0, 4) ? d.slice(5) : d)(a, b)",
+                     day_before, today.isoformat())
+
+    # Tall enough that every section is in the window: a pointer can't go past it.
+    b.resize(1200, 1600)
+    try:
+        b.go(f"/?view=event:{trip}")
+        b.wait_equal("every task starts in Before", ["before"] * 4,
+                     f"['Mover', 'Fingered', 'Keyed', 'Target'].map((a) => {PHASE_OF})")
+        with t.step("while a task is dragged with the mouse the other sections are places to drop, its own is not;"
+                    " a drop on During moves it there, keeps its due date and shows the marker"):
+            drag_to_section(t, "Mover", "during", targets=["start_day", "during", "after"])
+            b.wait_equal("no section is marked after the drop", [], TARGETS)
+            b.wait_equal("the banner", "Moved to During.", banner)
+            b.wait_equal("its section", "during", PHASE_OF, "Mover")
+            b.wait_equal("the marker", "Due date outside this phase", marker, "Mover")
+            b.expect("the due date is the same", f"{due} === b", "Mover", shown_due)
+            b.reload()
+            b.wait_equal("the same after a reload", "during", PHASE_OF, "Mover")
+            b.wait_equal("the due date after a reload", shown_due, due, "Mover")
+        with t.step("its phase in the other event is unchanged"):
+            b.go(f"/?view=event:{other}")
+            b.wait_equal("Before in the other event", "before", PHASE_OF, "Mover")
+            b.go(f"/?view=event:{trip}")
+        with t.step("Undo in the banner puts the task back in its phase"):
+            drag_to_section(t, "Mover", "after")
+            b.wait_equal("the banner", "Moved to After.", banner)
+            b.wait_equal("its section", "after", PHASE_OF, "Mover")
+            b.click("Undo", "button('Undo')")
+            b.wait_equal("back in During", "during", PHASE_OF, "Mover")
+            b.wait("the banner is gone", f"!{banner}")
+            b.reload()
+            b.wait_equal("the same after a reload", "during", PHASE_OF, "Mover")
+        with t.step("a drop on the empty part of a section (its No tasks.) moves the task too"):
+            b.js("""void (window.__over = null, window.__watching ||= (
+                document.addEventListener('dragover', (ev) => { window.__over = ev; }, true), true))""")
+            empty = "[...(" + SECTION + ")?.querySelectorAll('p') ?? []].find((p) => text(p) === 'No tasks.')"
+            b.wait("Start day is empty", empty, "start_day")
+            handle = handle_of(t, "Mover")
+            try:
+                b.pointer([
+                    {"type": "pointerMove", "origin": handle, "x": 0, "y": 0, "duration": 0},
+                    {"type": "pointerDown", "button": 0},
+                    {"type": "pointerMove", "origin": handle, "x": 6, "y": 6, "duration": 40},
+                    {"type": "pointerMove", "origin": handle, "x": 12, "y": 12, "duration": 40},
+                ])
+                place = b.wait("No tasks.", empty, "start_day")
+                b.pointer([{"type": "pointerMove", "origin": place, "x": 0, "y": 0, "duration": 100},
+                           {"type": "pointerMove", "origin": place, "x": 3, "y": 0, "duration": 40}])
+                b.wait("the page accepts a drop there",
+                       f"__over?.isTrusted && __over.defaultPrevented && {empty}.contains(__over.target)", "start_day")
+                b.js("""void __over.target.dispatchEvent(new DragEvent('drop', {
+                    bubbles: true, cancelable: true, clientX: __over.clientX, clientY: __over.clientY}))""")
+            finally:
+                b.pointer([{"type": "pointerUp", "button": 0}])
+            b.wait_equal("the banner", "Moved to On the start day.", banner)
+            b.wait_equal("its section", "start_day", PHASE_OF, "Mover")
+        with t.step("a long press on the grip and a drop on a section with the finger move the task"):
+            drag_to_section(t, "Fingered", "after", finger=True)
+            b.wait_equal("the banner", "Moved to After.", banner)
+            b.wait_equal("its section", "after", PHASE_OF, "Fingered")
+            b.reload()
+            b.wait_equal("the same after a reload", "after", PHASE_OF, "Fingered")
+        with t.step("a finger lifted outside every section changes nothing"):
+            b.js("document.querySelector('.move-banner')?.remove()")
+            try:
+                t.b.pointer([
+                    {"type": "pointerMove", "origin": handle_of(t, "Fingered"), "x": 0, "y": 0, "duration": 0},
+                    {"type": "pointerDown", "button": 0},
+                    {"type": "pause", "duration": 600},
+                ], kind="touch")
+                b.wait_equal("the other sections are marked", ["before", "start_day", "during"], TARGETS)
+                place = b.wait("the event's name", "document.querySelector('.event-header h2')")
+                t.b.pointer([{"type": "pointerMove", "origin": place, "x": 0, "y": 0, "duration": 100}], kind="touch")
+            finally:
+                t.b.pointer([{"type": "pointerUp", "button": 0}], kind="touch")
+            b.wait_equal("no section is marked", [], TARGETS)
+            b.settle()
+            b.expect("no banner", f"!{banner}")
+            b.reload()
+            b.wait_equal("still in After", "after", PHASE_OF, "Fingered")
+        with t.step("dropping on a task row still makes a subtask, and its phase stays"):
+            drag_with_mouse(t, "Keyed", "Target")
+            b.wait_equal("the banner", "Moved to subtasks of Target.", banner)
+            b.wait_equal("its parent", "Target", "parentName('Keyed')")
+            b.click("Undo", "button('Undo')")
+            b.wait_equal("independent again", "", "active('Keyed') ? parentName('Keyed') : null")
+            b.reload()
+            b.wait_equal("still in Before", "before", PHASE_OF, "Keyed")
+        with t.step("a subtask dragged onto a section changes nothing, with the mouse and with the finger"):
+            b.wait_equal("the subtask is under its parent", "Target", "parentName('Child')")
+            drag_to_section(t, "Child", "during", accepted=False)
+            b.settle()
+            b.expect("no banner", f"!{banner}")
+            drag_to_section(t, "Child", "during", finger=True, accepted=False)
+            b.settle()
+            b.expect("no banner", f"!{banner}")
+            b.reload()
+            b.wait_equal("still under its parent in Before", ["Target", "before"],
+                         "[parentName('Child'), active('Child')?.closest('.phase-section')?.dataset.phase]")
+        with t.step("a parent moved to another section takes its subtask along"):
+            b.right_click("the parent", "titleOf(active('Target'))")
+            b.choose("Move to During")
+            b.wait_equal("the banner", "Moved to During.", banner)
+            child = "[parentName('Child'), active('Child')?.closest('.phase-section')?.dataset.phase]"
+            b.wait_equal("the subtask is under its parent in During", ["Target", "during"], child)
+            b.reload()
+            b.wait_equal("the same after a reload", ["Target", "during"], child)
+            b.right_click("the parent", "titleOf(active('Target'))")
+            b.choose("Move to Before")
+            b.wait_equal("both back in Before", ["Target", "before"], child)
+        move_items = "menuItems().map(text).filter((label) => label.startsWith('Move to'))"
+        with t.step("the context menu, opened and used with the keyboard, has Move to for the other phases"):
+            b.js("boxOf(active('Keyed')).focus()")
+            b.press(TAB)
+            b.expect("the title has focus", "document.activeElement === titleOf(active('Keyed'))")
+            b.press(SHIFT, F10)
+            b.wait_equal("the first item has focus", 0, "menuItems().indexOf(document.activeElement)")
+            b.wait_equal("the items", ["Move to On the start day", "Move to During", "Move to After"], move_items)
+            for _ in range(len(b.js("menuItems()"))):
+                if b.js("text(document.activeElement) === 'Move to After'"):
+                    break
+                b.press(DOWN)
+            b.expect("Move to After has focus", "text(document.activeElement) === 'Move to After'")
+            b.press(ENTER)
+            b.wait_equal("the banner", "Moved to After.", banner)
+            b.wait_equal("its section", "after", PHASE_OF, "Keyed")
+            b.reload()
+            b.wait_equal("the same after a reload", "after", PHASE_OF, "Keyed")
+            b.right_click("the row", "titleOf(active('Keyed'))")
+            b.wait_equal("the items now", ["Move to Before", "Move to On the start day", "Move to During"], move_items)
+            b.press(ESCAPE)
+        with t.step("a subtask has no Move to"):
+            b.right_click("the subtask", "titleOf(active('Child'))")
+            b.expect("no Move to", f"{move_items}.length === 0")
+            b.press(ESCAPE)
+        with t.step("a checked repeating task whose next date is after its phase leaves the event view; unchecking brings it back"):
+            b.wait_equal("Repeater is in Before", "before", PHASE_OF, "Repeater")
+            b.click("its checkbox", "boxOf(active('Repeater'))")
+            b.wait("it is no longer among the active tasks", "!active('Repeater') && done('Repeater')")
+            b.reload()
+            b.wait("the same after a reload", "!active('Repeater') && done('Repeater')")
+            b.click("the completed row's checkbox", "boxOf(done('Repeater'))")
+            b.wait_equal("back in Before", "before", PHASE_OF, "Repeater")
+            b.expect("without a marker", f"!{marker}", "Repeater")
+        with t.step("a completed row has no Move to"):
+            b.click("its checkbox", "boxOf(active('Fingered'))")
+            b.wait("it is completed", "done('Fingered')")
+            b.right_click("the completed row", "titleOf(done('Fingered'))")
+            b.expect("no Move to", f"{move_items}.length === 0")
+            b.press(ESCAPE)
+        with t.step("outside event views the menu has no Move to, and no section is a place to drop"):
+            b.go(f"/?view=tag:{tag}")
+            b.right_click("the row", "titleOf(active('Mover'))")
+            b.expect("no Move to", f"{move_items}.length === 0")
+            b.press(ESCAPE)
+            b.expect("no phase sections", "!document.querySelector('.phase-section')")
+    finally:
+        b.resize(1200, 900)
+
+
+def template_lines(t):
+    """The task lines of event templates: Templates page, create-event dialog, due dates (EV002 update)."""
+    b = t.b
+    t.in_new_tag("lining", "Not in a template")
+    session = t.app.login(t.password)
+    tag = t.tag_handle("lining")
+    today = datetime.date.fromisoformat(b.js("new Date().toLocaleDateString('sv')"))
+    day = lambda n: today + datetime.timedelta(days=n)
+    short = lambda date: date.isoformat() if date.year != today.year else date.isoformat()[5:]
+    t.app.call("save_event_template", session, id="", name="Lined trip", length_days="", tags=tag, pauses="",
+               tasks="during\t1\tSwim\nbefore\t2\tPack\nsub\t\tSocks\nstart_day\t0\tArrive\nduring\t30\tLong"
+                     "\nafter\t0\tUnpack\nbefore\t\tSomeday")
+    t.app.call("save_event_template", session, id="", name="Small trip", length_days="2", tags=tag, pauses="",
+               tasks="before\t1\tBook")
+    item = "all('.template-item').find((el) => text(el.querySelector('.template-text')) === a)"
+    details = f"{item}?.querySelector('details')"
+    phases = f"all('.template-phase-name', {item}).map(text)"
+    with t.step("the Templates page lists the lines in a details element, open with at most five tasks"):
+        b.command("WebDriver:Navigate", {"url": b.base + "/templates"})
+        b.wait("the code of the page runs", "codeRuns()")
+        b.wait_equal("the summaries", ["6 tasks", "1 task"],
+                     f"['Lined trip', 'Small trip'].map((a) => text({details}?.querySelector('summary')))")
+        b.expect("six tasks are closed, one is open",
+                 f"!((a) => {details}.open)('Lined trip') && ((a) => {details}.open)('Small trip')")
+        b.expect("the closed lines are not seen", f"!seen({item}.querySelector('.template-phase'))", "Lined trip")
+        b.click("the summary", f"{details}.querySelector('summary')", "Lined trip")
+        b.wait("open after a click", f"{details}.open && seen({item}.querySelector('.template-phase'))", "Lined trip")
+        b.wait_equal("the phases in order", ["Before", "On the start day", "During", "After"], phases, "Lined trip")
+    lines = ("all('.template-lines li', dialog()).map((li) => { const line = li.cloneNode(true);"
+             " const when = line.querySelector('.muted'); when?.remove();"
+             " return [text(line), when ? text(when) : null]; })")
+    in_words = [["Pack", "2 days before the start"], ["Socks", None], ["Someday", None],
+                ["Arrive", "On the start day"], ["Swim", "1 day after the start"],
+                ["Long", "30 days after the start"], ["Unpack", "The day after the end"]]
+    with t.step("the create-event dialog lists the lines by phase with their days before any date is chosen"):
+        b.go()
+        b.click("Create new Event", "button('Create new Event')")
+        b.wait("the templates", "all('option', document.getElementById('event-template')).length >= 3")
+        b.click("the template", "all('option', document.getElementById('event-template')).find((el) => text(el) === 'Lined trip')")
+        b.wait_equal("the name", "Lined trip", "value('event-name')")
+        b.wait_equal("the lines", in_words, lines)
+        b.expect("the phases in order", "JSON.stringify(all('.template-phase-name', dialog()).map(text)) === "
+                 "JSON.stringify(['Before', 'On the start day', 'During', 'After'])")
+    with t.step("with a start date the lines show their due dates, After still its days"):
+        t.pick_date("event_start", day(3))
+        b.wait_equal("the lines", [["Pack", short(day(1))], ["Socks", None], ["Someday", None],
+                                   ["Arrive", short(day(3))], ["Swim", short(day(4))], ["Long", short(day(33))],
+                                   ["Unpack", "The day after the end"]], lines)
+    want = {"Pack": day(1), "Arrive": day(3), "Swim": day(4), "Long": day(6), "Unpack": day(7)}
+    with t.step("with an end date too, During is at most the last day and After has its date"):
+        t.pick_date("event_end", day(6))
+        b.wait_equal("the lines", [["Pack", short(day(1))], ["Socks", None], ["Someday", None],
+                                   ["Arrive", short(day(3))], ["Swim", short(day(4))], ["Long", short(day(6))],
+                                   ["Unpack", short(day(7))]], lines)
+    with t.step("the created tasks have the due dates the dialog showed"):
+        b.click("Create", "button('Create', dialog())")
+        b.wait_path("/[?]view=event:[0-9a-f-]{36}")
+        for title, date in [*want.items(), ("Someday", None), ("Socks", None)]:
+            b.wait(f"the task {title}", "active(a)", title)
+            t.open_task(title)
+            b.wait_equal(f"the due date of {title}", date.isoformat() if date else "",
+                         "dialog().querySelector('[name=detail_due]').value")
+            t.close_dialog()
+
+
 def offline(t):
     """The service worker and the offline page (APP008)."""
     b = t.b
@@ -3457,7 +3778,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [page_height, create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, completed, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, guide, password, logout]
+SCENARIOS = [page_height, create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, completed, pauses, rename_tag, delete_tag, subtasks, phase_moves, template_lines, offline, mobile, theme, guide, password, logout]
 
 
 # ---- main ---------------------------------------------------------------------

@@ -37,6 +37,10 @@ The hidden events are listed in the settings under **Old events**. Press **Remov
 
 ## Phases
 
-The tasks of an event are shown in four sections: **Before**, **On the start day**, **During** and **After**. A new task in an event is in Before. Use **Add task** in a section to create a task in that phase; the due date is filled in to match (the day before the start, the start day, or the day after the end). To move a task to another phase, open it and choose its phase for the event. A task whose due date does not fit its phase is marked, but nothing is moved.
+The tasks of an event are shown in four sections: **Before**, **On the start day**, **During** and **After**. A new task in an event is in Before. Use **Add task** in a section to create a task in that phase; the due date is filled in to match (the day before the start, the start day, or the day after the end). A task whose due date does not fit its phase is marked, but nothing is moved.
+
+To move a task to another phase, drag it by its handle onto another section. On a phone or tablet, press and hold the handle, then drag. You can also right-click the task (press and hold on a phone) and choose **Move to Before**, **Move to On the start day**, **Move to During** or **Move to After**, or open the task and choose its phase for the event. A banner says where the task went and has **Undo**. Its due date stays the same. Subtasks move with their task. Dropping a task on another task still makes it a subtask.
+
+When you check a repeating task in an event and its next date is after its phase, it leaves the event's list and is shown with today's completed tasks. A daily task during the event stays as long as its next date is still during the event. Unchecking the task brings it back.
 
 Event templates keep the phase of each task, so the dates follow the event when the template is used.

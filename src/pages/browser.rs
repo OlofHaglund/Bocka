@@ -220,7 +220,12 @@ export function drop_target_at(x, y) {
   if (!el || !el.closest) return '';
   if (el.closest('.drop-zone')) return 'zone';
   const row = el.closest('li');
-  if (!row || !row.classList.contains('drop-target')) return '';
+  if (!row) {
+    // Outside the rows: a phase section of an event view (EV007).
+    const section = el.closest('.phase-section.drop-target');
+    return section && section.dataset.phase ? 'phase:' + section.dataset.phase : '';
+  }
+  if (!row.classList.contains('drop-target')) return '';
   // The row's own title button (not a nested subtask's) has the id task-title-<handle>.
   const title = row.querySelector(':scope > form > button.task-title');
   const prefix = 'task-title-';
@@ -313,7 +318,9 @@ export function focus_id(id) {
         /// The drop target under window pixels `x`, `y` for a touch drag (TK010):
         /// `zone` over the "make it a task of its own" zone, the handle of the
         /// innermost row there when it has the class `drop-target` (read from the
-        /// id `task-title-<handle>` of the row's own title button), else empty.
+        /// id `task-title-<handle>` of the row's own title button), outside any
+        /// row `phase:<word>` over a phase section with the class `drop-target`
+        /// (EV007, from its `data-phase`), else empty.
         pub fn drop_target_at(x: i32, y: i32) -> String;
     }
 }

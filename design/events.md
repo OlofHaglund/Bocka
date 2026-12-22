@@ -234,3 +234,14 @@ team.
 - The prefilled due date is left out when the day before the start is before 2000-01-01.
 - The header shows the name, the dates and "N tasks paused". The markers show in the active list only.
 - A phase row has no effect while the task is not part of the event, so undo and restore write it without checking. The create form keeps the chosen phase after a create and resets it when the view changes.
+
+### Decisions of the developer (EV006, EV007)
+
+Chosen by the team while building:
+
+- EV006 is a condition in the event view's SQL, so the 500-row cap counts the
+  tasks that are shown. The open subtasks of a hidden repeating parent are not
+  hidden; they show "in: <parent>".
+- EV007: the menu passes the task's current phase, which Undo sets back. The
+  banner names the phase as shown ("Moved to On the start day."). A drop
+  between rows inside a section counts as a drop on the section.

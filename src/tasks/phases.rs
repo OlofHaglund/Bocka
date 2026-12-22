@@ -1,10 +1,14 @@
 //! Event phases (EV001 update, `design/events.md` "Phases"): the part of an event
 //! a task belongs to (Before, On the start day, During, After), the due dates that
 //! fit each phase, and the due date a template line gives in each phase. Pure
-//! functions, also compiled for the browser (the event view's marker and the
-//! create form's phase select).
+//! functions, also compiled for the browser (the event view's marker, the
+//! create form's phase select and the due dates of the create-event dialog's
+//! template lines).
 
-use super::{recurrence::add_days, validation::CalDate};
+use super::{
+    recurrence::add_days,
+    validation::{CalDate, DATE_MAX},
+};
 
 /// The phase of a task in one event. `Before` is the default and is not stored.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -82,6 +86,24 @@ impl Phase {
             Phase::StartDay => Some(start),
             Phase::During => add_days(start, n).map(|due| due.min(end)),
             Phase::After => add_days(end, n + 1),
+        }
+    }
+
+    /// The due date a task line shows in the create-event dialog (EV002 update,
+    /// `design/templates.md` "Listing the task lines") once a start date is chosen:
+    /// with an end date exactly [`Self::line_due`], the date `create_event` gives
+    /// the task; without one, `before` and `start_day` are already known, `during`
+    /// is start + N (the cap at the end comes with the end) and `after` is `None`.
+    pub fn line_due_preview(
+        self,
+        days: Option<i32>,
+        start: CalDate,
+        end: Option<CalDate>,
+    ) -> Option<CalDate> {
+        match end {
+            Some(end) => self.line_due(days, start, end),
+            None if self == Phase::After => None,
+            None => self.line_due(days, start, DATE_MAX),
         }
     }
 }

@@ -5,7 +5,8 @@
 //! with the item "Delete" ("Pin" or "Unpin" on a custom view, event or
 //! tag, VL004; "Edit" on a custom view, VL005, and an event, EV003; "Rename" and "Delete" on a tag, TA004; "Save as template" on an event, EV002; "Make
 //! subtask of…" on a task and "Make independent" on a subtask, TK010; "Delay to
-//! tomorrow" and "Delay to…" on an active task, TK011). It opens on `contextmenu` (right-click, and long-press
+//! tomorrow" and "Delay to…" on an active task, TK011; "Move to <phase>" on a
+//! task in an event view, EV007). It opens on `contextmenu` (right-click, and long-press
 //! on touch through a small browser helper) and on the `ContextMenu` key or
 //! `Shift+F10` on the focused link or row title. `role="menu"` with
 //! `role="menuitem"`; focus moves into it; Up and Down move, Escape closes and
@@ -21,6 +22,7 @@ use leptos::{
 };
 
 use super::browser;
+use crate::tasks::phases::Phase;
 
 /// What "Delay to tomorrow" and "Delay to…" need to know about a task (TK011).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +58,9 @@ pub enum MenuTarget {
         subtask: bool,
         /// How the task can be delayed (TK011); `None` for a completed row.
         delay: Option<DelayOffer>,
+        /// Its phase in the event of the view (EV007); `None` outside an event
+        /// view, for a completed row and for a subtask.
+        phase: Option<Phase>,
     },
     /// A custom view in the pane.
     View {
@@ -221,6 +226,9 @@ pub fn MenuPopup(
 /// keyboard path of dragging); both close the menu and call their callback with
 /// the task's handle. With `on_tomorrow` and `on_delay`, an active task first gets
 /// "Delay to tomorrow" (when it is due before that) and "Delay to…" (TK011). With
+/// `on_move_phase`, a task in an event view then gets "Move to <phase>" for each
+/// other phase in phase order (EV007), which closes the menu and calls it with the
+/// task's handle, its current phase and the chosen one. With
 /// `on_pin`, a custom view, event or tag first gets "Pin" or "Unpin" (VL004), and with
 /// `on_edit_view` a custom view then "Edit" (VL005, called with its handle), as an event
 /// does with `on_edit_event` (EV003). A tag
@@ -240,6 +248,7 @@ pub fn ContextMenu(
     #[prop(optional)] on_make_independent: Option<Callback<String>>,
     #[prop(optional)] on_tomorrow: Option<Callback<DelayOffer>>,
     #[prop(optional)] on_delay: Option<Callback<DelayOffer>>,
+    #[prop(optional)] on_move_phase: Option<Callback<(String, Phase, Phase)>>,
 ) -> impl IntoView {
     Effect::new(move |_| browser::install_long_press());
     Effect::new(move |_| {
@@ -274,12 +283,35 @@ pub fn ContextMenu(
                         </li>
                     }
                 });
-            let (task, subtask, offer) = match &target {
-                MenuTarget::Task { id, subtask, delay } => {
-                    (Some(id.clone()), *subtask, delay.clone())
-                }
-                _ => (None, false, None),
+            let (task, subtask, offer, phase) = match &target {
+                MenuTarget::Task {
+                    id,
+                    subtask,
+                    delay,
+                    phase,
+                } => (Some(id.clone()), *subtask, delay.clone(), *phase),
+                _ => (None, false, None, None),
             };
+            let move_phase = on_move_phase
+                .zip(task.clone())
+                .zip(phase)
+                .map(|((callback, id), current)| {
+                    Phase::ALL
+                        .into_iter()
+                        .filter(|other| *other != current)
+                        .map(|other| {
+                            let id = id.clone();
+                            view! {
+                                <li role="none">
+                                    <button type="button" role="menuitem" on:click=move |_| {
+                                        state.close(false);
+                                        callback.run((id.clone(), current, other));
+                                    }>"Move to "{other.label()}</button>
+                                </li>
+                            }
+                        })
+                        .collect_view()
+                });
             let delay_item = move |label: &'static str, callback: Callback<DelayOffer>, offer: DelayOffer| {
                 view! {
                     <li role="none">
@@ -345,6 +377,7 @@ pub fn ContextMenu(
                     {save}
                     {tomorrow}
                     {delay}
+                    {move_phase}
                     {make_subtask}
                     {make_independent}
                     {delete_tag}

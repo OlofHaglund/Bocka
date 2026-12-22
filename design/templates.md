@@ -286,3 +286,12 @@ codes are reused where the rule is the same.
 
 - "Save as template" copies an active rule only and the tags in name order. With only a start date, its offset counts from today.
 - "Create task" on the Templates page goes to the All view. Choosing the same template again in the event dialog does not fill the fields again.
+
+### Decisions of the developer (EV002 update)
+
+- Before the end date is chosen, the dialog shows the dates of Before and On
+  the start day, During as start + N (the last-day cap needs the end), and the
+  days text for After. Dates are shown relative to today, like the task rows.
+- With the lines grouped by phase, the During text is "N days after the start"
+  (no "During, " in front), and a line without days shows nothing.
+- Every group has its phase name, also when all lines are in Before.

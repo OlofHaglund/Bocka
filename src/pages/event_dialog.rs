@@ -7,7 +7,9 @@
 //!
 //! When creating, a **Template** select at the top (EV002, `design/templates.md`) lists the event
 //! templates: choosing one fills the name, the tags and the paused tasks (only
-//! those still in the checklist) and shows the template's task lines read-only;
+//! those still in the checklist) and shows the template's task lines read-only,
+//! grouped by phase, with the due date each line's task gets once the dates are
+//! chosen (EV002 update, [`TemplateLines`]);
 //! picking a start date then sets the end date to start + length - 1, unless the
 //! template has no length: then the owner chooses the end date. Every field
 //! can still be changed; choosing "None" again clears what the template filled.
@@ -24,14 +26,14 @@ use super::{
     date_picker::DateField,
     dialog::Modal,
     pause_list::PauseList,
-    tag_chips::{TagChips, TypedText},
+    tag_chips::TagChips,
     tag_suggest::{CreateEntry, Suggestion, TagPicker},
+    template_lines::TemplateLines,
 };
 use crate::tasks::{
     api::{TagView, error_code},
     event_api::{create_event, get_event, list_recurring_tasks, update_event},
     messages::task_error_message,
-    phases::Phase,
     recurrence::add_days,
     template_api::{EventTemplate, list_templates},
     validation::parse_date,
@@ -44,24 +46,6 @@ fn end_of(start: &str, length: Option<i32>) -> Option<String> {
     let length = length?;
     let start = parse_date(start).ok().flatten()?;
     add_days(start, i64::from(length) - 1).map(|d| d.to_string())
-}
-
-/// The due date of a template line in words, by its phase (EV001 phases): "N days
-/// before the start", "On the start day", "N days after the start" (During),
-/// "N days after the end" (After), or "No due date".
-fn days_text(phase: &str, days: Option<i32>) -> String {
-    let Some(n) = days else {
-        return "No due date".to_owned();
-    };
-    let unit = if n == 1 { "day" } else { "days" };
-    match Phase::parse(phase).unwrap_or_default() {
-        Phase::Before if n == 0 => "On the start day".to_owned(),
-        Phase::Before => format!("{n} {unit} before the start"),
-        Phase::StartDay => "On the start day".to_owned(),
-        Phase::During => format!("During, {n} {unit} after the start"),
-        Phase::After if n == 0 => "The day after the end".to_owned(),
-        Phase::After => format!("{} days after the end", n + 1),
-    }
 }
 
 /// The state of a page's event dialog. `Copy`, like the other page state.
@@ -345,15 +329,7 @@ pub fn EventDialog(state: EventDialogState, #[prop(into)] today: Signal<String>)
                 {move || chosen.get().filter(|t| !t.tasks.is_empty()).map(|t| view! {
                     <div class="template-lines">
                         <p class="muted">"These tasks will be created:"</p>
-                        <ul>
-                            {t.tasks.into_iter().map(|line| if line.subtask {
-                                view! { <li class="template-subline"><TypedText text=line.text/></li> }.into_any()
-                            } else {
-                                view! {
-                                    <li><TypedText text=line.text/>" "<span class="muted">{days_text(&line.phase, line.days_before)}</span></li>
-                                }.into_any()
-                            }).collect_view()}
-                        </ul>
+                        <TemplateLines lines=t.tasks dates=(start.get(), end.get()) today=today.get()/>
                     </div>
                 })}
                 <label for="event-name">"Name"</label>

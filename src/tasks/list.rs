@@ -121,6 +121,31 @@ macro_rules! event_predicate {
     };
 }
 
+/// The extra condition of an event view's active list (EV006, `design/events.md`
+/// "Repeating tasks in an event view"): a task is left out when it has an active
+/// repeat rule, was checked after the event was created and its due date is after
+/// the end of its phase in the event (Before: start − 1, On the start day: the
+/// start, During: the end; After never ends). Computed from the current dates at
+/// every read; anything unknown (no due date, no check, After) keeps the task.
+macro_rules! event_active_predicate {
+    () => {
+        concat!(
+            event_predicate!(),
+            " AND NOT COALESCE(
+                EXISTS (SELECT 1 FROM task_recurrence r WHERE r.task_id = t.id AND r.active)
+                AND t.last_completed_at > e.created_at
+                AND t.due_date > CASE COALESCE((SELECT p.phase FROM event_task_phases p
+                                                 WHERE p.event_id = e.id AND p.task_id = t.id),
+                                                'before')
+                                    WHEN 'before' THEN e.start_date - 1
+                                    WHEN 'start_day' THEN e.start_date
+                                    WHEN 'during' THEN e.end_date
+                                 END,
+                false)"
+        )
+    };
+}
+
 /// The predicate of a tag view: the task has the tag named by `$3` or one of its
 /// sub tags (TA003).
 macro_rules! tag_predicate {
@@ -194,7 +219,7 @@ fn active_sql(view: &View) -> &'static str {
         View::All => active_sql!("", "", "TRUE"),
         View::Tag(_) => active_sql!("", "", tag_predicate!()),
         View::Custom(_) => active_sql!(custom_with!(), ", v", custom_predicate!()),
-        View::Event(_) => active_sql!(event_with!(), ", e", event_predicate!()),
+        View::Event(_) => active_sql!(event_with!(), ", e", event_active_predicate!()),
     }
 }
 
@@ -506,8 +531,9 @@ async fn with_subtasks(
 /// views, events (not the old ones with nothing left to do, EV004) and main tags
 /// for the pane, each task's tags, the prefill for the create
 /// form, and in a tag view the tag's sub tags and parent (TA003). In an event view
-/// each active task carries its phase in the event (EV001 phases); the 500-row cap
-/// applies to the whole view, not to each phase. A parent's subtasks are listed
+/// each active task carries its phase in the event (EV001 phases), and a repeating
+/// task checked into a date after its phase is left out of the active list
+/// (EV006); the 500-row cap applies to the whole view, not to each phase. A parent's subtasks are listed
 /// under it and a subtask without its parent in the list carries the parent
 /// (TK009); the cap counts subtasks too.
 ///

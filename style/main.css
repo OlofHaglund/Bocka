@@ -700,6 +700,10 @@ button.danger:hover { color: var(--error-bg); background: var(--error); }
 .template-actions button, .templates-page section > button { width: auto; margin: 0; }
 .template-lines ul { margin: 0.25rem 0 0; padding-left: 1.25rem; }
 .template-lines li { overflow-wrap: anywhere; }
+/* The task lines of an event template grouped by phase (EV002 update). */
+.template-item > .template-lines { flex: 1 1 100%; }
+.template-lines summary { cursor: pointer; }
+.template-phase-name { margin: 0.5rem 0 0; font-weight: 600; }
 .view-form .event-template-field:not([hidden]) { display: flex; flex-direction: column; gap: 0.5rem; }
 .view-form .template-lines { display: flex; flex-direction: column; align-items: stretch; gap: 0.5rem; }
 .template-line-list { display: flex; flex-direction: column; gap: 0.5rem; margin: 0; padding-left: 1.5rem; }
@@ -806,6 +810,9 @@ button.task-parent {
   border-radius: 4px;
 }
 .drop-zone.drop-hover { color: var(--on-primary); background: var(--primary); }
+/* Moving between phases (EV007): the other phase sections while a task is dragged. */
+.phase-section.drop-target { outline: 2px dashed var(--primary); outline-offset: 0.25rem; border-radius: 4px; }
+.phase-section.drop-target.drop-hover { outline-style: solid; background: var(--surface); }
 .move-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; overflow-wrap: anywhere; }
 .move-banner button { width: auto; margin: 0; min-height: 2rem; }
 .parent-choices { max-height: 50vh; margin: 0.5rem 0 0; padding: 0; overflow-y: auto; list-style: none; }
