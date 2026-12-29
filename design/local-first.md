@@ -1,6 +1,16 @@
 # Local-first (draft)
 
-**A draft from December 2026. Nothing here is decided or built.** It describes what it would take to run Bocka on the device, with the server as an addition, so that the owner can decide whether and how to do it. The questions at the end come first.
+**A draft from December 2026. Only the test in step 1 has been made; nothing is built in the app.** It describes what it would take to run Bocka on the device, with the server as an addition. The user story is [APP010](../user-stories/APP010-Local-First.md). What the owner has decided is listed first. Everything else is a suggestion by the team.
+
+## Decided by the owner
+
+- **No SQL anywhere.** The device uses the browser's built-in database, IndexedDB. The server no longer uses Postgres.
+- **Both uses count:** using Bocka without hosting it, and going on working while the server is temporarily offline.
+- **The administrator chooses in the configuration** whether an instance is local only or has sync.
+- **Conflicts:** the latest change wins, field by field.
+- **Task text may be stored on the device.** This reverses the decision in [pwa.md](pwa.md), which describes the app until this is built.
+- **Timers:** with sync, their actions still run on the server when no device is open.
+- **Before 1.0.**
 
 ## The idea
 
@@ -17,17 +27,17 @@ What it gives besides that: Bocka works without a connection, and pages don't wa
 
 | | Today | Local-first |
 |---|---|---|
-| Where the data is | Postgres on the server | A database in the browser, on each device; the server has a copy |
+| Where the data is | Postgres on the server | IndexedDB in the browser, on each device; with sync, the server has a copy in a file of its own |
 | Who checks the rules | The server | The device, and the server again for what it receives |
 | Pages | Rendered on the server, then made interactive | Rendered on the device |
 | Without a connection | "You are offline" | Everything except reminders and sync |
 | Two devices | Always the same data | The same data after a sync; conflicts are possible |
-| Task text on the device | Never stored (owner decision, [pwa.md](pwa.md)) | Always stored. **This reverses that decision** |
+| Task text on the device | Never stored (owner decision, [pwa.md](pwa.md)) | Always stored (owner decision) |
 
 ## What we have
 
 - **The rules can move as they are.** Titles, tags, dates, recurrence, phases, subtasks, templates' rule functions and timers are pure Rust, and most are already compiled for the browser. `recurrence.rs`, the hardest one, is among them.
-- **The storage can't.** About 20 files in `src/tasks/` (the `*_store.rs` files, `service.rs`, `list.rs`, `edit.rs`, `delete.rs`) are written around SQL, transactions and Postgres locks. This is the large part of the work.
+- **The storage can't.** About 20 files in `src/tasks/` (the `*_store.rs` files, `service.rs`, `list.rs`, `edit.rs`, `delete.rs`) are written around SQL, transactions and Postgres locks. They are written again without SQL. This is the large part of the work.
 - **Every record already has a random UUID**, so devices can create records without asking the server.
 - **The backup format** describes nearly all data in a stable form, with a checker. It can be the first way to move data between a device and a server.
 - **The pages** talk to about 50 server functions. If the same functions can be answered on the device, most of the page code stays.
@@ -41,14 +51,16 @@ The phone is offline and renames a task. Meanwhile the computer checks it. Which
 | Way | How it works | For and against |
 |---|---|---|
 | A. Last change wins, per task | The latest version of the whole task replaces the other | Simple. The rename or the check is lost |
-| **B. Last change wins, per field (suggested)** | Title, date, checked and so on are compared one by one | Both changes survive here. Only two changes of the same field lose one. Needs a time per field |
+| **B. Last change wins, per field (chosen by the owner)** | Title, date, checked and so on are compared one by one | Both changes survive here. Only two changes of the same field lose one. Needs a time per field |
 | C. A CRDT library | Every change is kept and merged by fixed rules | Merges text in descriptions too. Large, hard to look into, and the rules below still have to be added |
 
 No way handles **rules between records** by itself. Examples: two devices each create a tag "home", or each add the 50th subtask; one makes A a subtask of B while the other makes B a subtask of A; both check a repeating task, which then moves on two dates or runs its actions twice. Each needs a decision about what happens after the merge. Suggestion: the server merges in one fixed order, applies the app's own rules, and sends the result to every device.
 
+"Latest" is decided by the time of the change on the device, and clocks can be wrong. Suggestion: a time in the future counts as the time the server received the change. A deleted record is remembered by its id and time, without its text, so that a device that was offline can't bring it back.
+
 ### 2. Timers and reminders
 
-- A timer's actions run on the server today, also when no device is open (owner decision, TK013). With a thin server either the server keeps this logic, or the actions run when a device is opened. Suggestion: the server uses the same Rust code as the device, so it can keep doing it. Without a server they run when the app is opened.
+- A timer's actions run on the server today, also when no device is open (owner decision, TK013). With sync that stays so, with the same Rust code as on the device. A device must then not run them too: it shows the countdown and waits for the server's result. In a local-only instance they run when the app is opened.
 - The hourly removal of old completed tasks (TK016) needs one place that decides. Suggestion: the server when there is one, otherwise the device.
 - Notifications without a server can't be sent while the app is closed.
 
@@ -59,45 +71,89 @@ No way handles **rules between records** by itself. Examples: two devices each c
 
 ### 4. The database in the browser
 
+IndexedDB is in every browser, so it adds nothing to the download. It stores records and finds them by key or index, but it has no joins and no query language. What that means:
+
+- **Lists are made in Rust.** The app reads the records and filters, sorts and groups them itself. The test showed that this is fast enough, also with 10,000 tasks (see "What the test showed").
+- **The app keeps the rules the database keeps today**, such as unique tag names and which records are deleted together. IndexedDB can only enforce unique values in an index.
+- **Changes that belong together** go in one IndexedDB transaction. It ends by itself when the code waits for something else, so everything is read and checked first or inside the same transaction. A transaction that the code leaves without ending it is **saved**, half done or not, so errors must always abort it in one shared place.
+- **Several tabs** share the database. A tab must tell the others what it changed, and a new version of the app can't change the database's structure while an old tab keeps it open.
+
+### The server's storage without SQL
+
+With sync the server needs a place for its copy, and for the password hash, sessions, login attempts, notification keys and subscriptions.
+
 | Way | For and against |
 |---|---|
-| IndexedDB | In every browser. No SQL, so all queries are written again |
-| **SQLite as WebAssembly (try first)** | SQL, so much of today's logic can be translated. A larger download. How well it works with several tabs open must be tested |
+| JSON files | Easy to look into. The app must itself make sure that a crash never leaves half a change |
+| **An embedded key-value database, `redb` (suggested, tested)** | Written in Rust, one file, with transactions. Finds records by key, like IndexedDB, so the device and the server can share one storage interface and one set of tests |
 
-Two different kinds of SQL (SQLite on the device, Postgres on the server) mean writing the storage twice. If the server also used SQLite, one storage layer would do, and the installation would be one container instead of two. That is worth deciding at the same time.
+What follows from removing Postgres:
+
+- **Installation gets simpler:** one container and one volume. `DATABASE_URL` and `POSTGRES_*` go away.
+- **`bocka reset-password` can still run next to the server,** if both open the file in `redb`'s `MultiWriter` mode. Saving a change then takes about 8 ms instead of 4. In the normal mode a second process is refused.
+- **Time zones** are checked by Postgres today, and some date arithmetic is done there. That moves to Rust with a time zone library, on the device too.
+- **`migrations/` is replaced** by a version number in the stored data and Rust code that converts older versions.
+- **Copying the file while the server runs is not a safe backup.** Settings → Backup still is.
+- **Tests** no longer need a Postgres container.
+
+**Existing installations** move with a backup: download it in the last version with Postgres, upgrade, choose a password, restore. The backup has no password, sessions or notification subscriptions, so each device logs in and turns on notifications again. If the new version finds the old database settings it must stop and explain this, instead of starting empty with `/setup` open.
+
+### Local only or with sync
+
+The two kinds of instance (details chosen by the team):
+
+| | Local only | With sync |
+|---|---|---|
+| The server | Delivers the app and the guide, stores nothing | Also keeps a copy, syncs the devices, sends reminders |
+| Storage on the server | None | One file on a volume |
+| Setup and login | None | As today |
+| Reminders | Not available | Available |
+| If the server is offline | The app works | The app works; changes wait on the device and are sent later |
+
+The app must show which kind it is, and with sync whether changes are still waiting to be sent.
 
 ### 5. Security
 
-- The data lies readable in the browser. Anyone with access to the device's user account can read it, also after the session has ended. Logging out must delete it, and "Log out on all other devices" can only do that the next time a lost device connects.
+- The data lies readable in the browser. Anyone with access to the device's user account can read it, also after the session has ended. Logging out must delete it, after a warning if changes have not been sent. "Log out on all other devices" can only do that the next time a lost device connects. A session that has merely expired keeps the data and asks for the password.
 - The server must check everything it receives from a device as strictly as a restore does today.
 - On the public website everyone shares one address and the project delivers the code. A mistake there reaches every visitor's data, so the website needs the same care as a release.
 - Could the server store only encrypted data? Not together with reminders and timers, which need titles and dates.
 
+## What the test showed
+
+Step 1, December 2026: a throwaway program outside the repository. The logic (save, change, unique tag names) was written once on a small storage interface and passed the same tests on IndexedDB (Firefox 162) and `redb` 5 (on the disk of a fast computer).
+
+| | IndexedDB, 1000 / 10,000 tasks | `redb`, 1000 / 10,000 tasks |
+|---|---|---|
+| Save all in one transaction | 25 / 300 ms | 25 / 60 ms |
+| Read all | 10 / 85 ms | 1–2 / 7–14 ms |
+| Make the Today list and tag counts in Rust | under 1 ms | under 1 ms |
+| Change one task | 0.2 ms | 4 ms (8 ms in `MultiWriter`) |
+
+- **Two tabs** changing the same task about 8,500 times in 1.5 seconds lost nothing, and a tag created in both existed once. A control that read and saved in separate transactions lost half of the changes: the shared transaction is what makes it work.
+- **A change shows in the other tab** after about 65 ms when it reads everything again (1000 tasks).
+- **A new version of the app** has to wait while an old tab keeps the database open, unless the old tab closes it when asked. The app must do that from its first version.
+- **`redb` killed while writing,** 20 times, never left half a change or lost a saved one. A power failure was not tested.
+- **Firefox agreed to keep the storage** when the page asked, on the owner's computer.
+- **Timers are slow in a hidden tab,** so nothing about saving or syncing may depend on them being on time.
+- **Not tested:** Chrome, Safari and a slow phone. The owner has no Apple device, so Safari must be tried by someone else before the public website (step 4) says that it works there. It is also the browser most likely to delete the data (part 3).
+
 ## A possible order
 
-Each step is useful by itself, and the work can stop after any of them.
+1. **Test (made in Firefox; Chrome and Safari remain):** a small page that uses IndexedDB from Rust, stores 1000 tasks and lists them, in Firefox, Chrome and Safari, with two tabs. The same with `redb` on the server.
+2. **Storage behind one interface,** still with Postgres. No visible change.
+3. **The server without Postgres:** the new storage behind that interface, and the move for existing installations.
+4. **Local only:** the same interface on IndexedDB, pages rendered on the device, the configuration setting, backup and restore.
+5. **Sync:** connecting a server, conflicts, more than one device, changes that wait while the server is offline.
+6. **One way:** instances with sync use the device's data as well, and pages rendered on the server are removed.
 
-1. **Test:** a small page with SQLite in the browser that stores 1000 tasks and lists them, in Firefox, Chrome and Safari, with two tabs. It answers part 4.
-2. **Storage behind one interface:** the pages and rules no longer know where the data is. No visible change.
-3. **On the device only:** the public website, with backup and restore.
-4. **Move in:** a backup from the website can be restored on a server. This already works if the format is the same.
-5. **Sync:** connecting a server, conflicts, more than one device.
-6. **The self-hosted app** uses the device's data as well, and today's way is removed.
+The work can stop after any step from 2 on with a working app. Step 4 covers using Bocka without hosting it. Working while the server is offline needs steps 5 and 6.
 
-Steps 3 and 4 give new people a way to try Bocka without the hardest part, sync.
+## Still to settle
 
-## Alternatives
+Before step 5, each with a suggestion by the team:
 
-- **A demo instead:** the public website runs today's app with example data that is thrown away. Little work, but nothing can be kept and it needs a server for the visitors.
-- **Reading offline:** today's app also keeps the last lists on the device, for reading only. No conflicts, and it helps on a phone without coverage. It doesn't let people try Bocka without a server.
-
-## Questions for the owner
-
-1. **What matters most:** trying Bocka without a server, or using it offline? The first needs steps 1–4, the second also 5 and 6.
-2. **Conflicts:** is it fine that the latest change wins per field (B)?
-3. **Task text on the device:** may the decision for the installed app (none is stored) be reversed?
-4. **Timers:** should their actions still run on the server when no device is open?
-5. **One database:** may the server change from Postgres to SQLite, with a move for existing installations?
-6. **Before or after 1.0?** It replaces most of the storage code. After 1.0, existing installations need a move that never loses data; before 1.0, 1.0 comes much later.
-
-User stories with abuse cases are written when these are answered.
+- Two devices create a tag with the same name: they become one tag, on all the tasks.
+- A limit is passed by the merge (such as 50 subtasks): the records are kept, and no more can be added.
+- Two devices make A and B subtasks of each other: the later change is undone.
+- Two devices check the same repeating task on the same date: it counts once, and its actions run once.

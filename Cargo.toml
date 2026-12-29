@@ -21,6 +21,8 @@ sqlx = { version = "0.9", default-features = false, features = [
     "macros",
     "migrate",
 ], optional = true }
+# The server's storage without SQL (APP010, design/storage.md).
+redb = { version = "5", optional = true }
 dotenvy = { version = "0.15", optional = true }
 serde = { version = "1", features = ["derive"] }
 # Markdown descriptions (TK005): the parser only; the HTML is built as Leptos elements.
@@ -47,6 +49,7 @@ ssr = [
     "dep:tokio",
     "dep:leptos_axum",
     "dep:sqlx",
+    "dep:redb",
     "dep:dotenvy",
     "dep:argon2",
     "dep:sha2",

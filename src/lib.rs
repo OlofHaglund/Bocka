@@ -29,6 +29,8 @@ pub mod health;
 pub mod router;
 #[cfg(feature = "ssr")]
 pub mod security_headers;
+#[cfg(feature = "ssr")]
+pub mod storage;
 
 /// Browser entry point: attaches the Leptos runtime to the server-rendered page.
 #[cfg(feature = "hydrate")]
