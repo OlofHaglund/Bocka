@@ -63,9 +63,18 @@ impl Book {
                 event.paused.retain(|task| !is_gone(task));
             }
         }
-        for tag in tags {
-            self.delete_tag_if_unused(&tag);
+        let pausing: Vec<String> = self
+            .event_templates
+            .iter()
+            .filter(|(_, template)| template.paused.iter().any(is_gone))
+            .map(|(id, _)| id.to_owned())
+            .collect();
+        for id in pausing {
+            if let Some(template) = self.event_templates.get_mut(&id) {
+                template.paused.retain(|task| !is_gone(task));
+            }
         }
+        self.delete_unused_tags(&tags);
         family.len()
     }
 

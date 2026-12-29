@@ -12,7 +12,9 @@ use super::{
         records::Task,
         zone::Zone,
     },
-    NOW, moment,
+    NOW,
+    forms::{EventValues, PlanValues, TemplateValues, ViewValues},
+    moment,
     pair::{Change, Names, New, Pair},
     world::{Random, TAG_NAMES, When, distinct_moments, fill},
 };
@@ -32,6 +34,11 @@ struct Changes<'a> {
     names: Names,
     tags: Vec<String>,
     events: Vec<String>,
+    views: Vec<String>,
+    /// The task templates, as in [`Names`].
+    templates: Vec<String>,
+    /// The event templates, as in [`Names`].
+    plans: Vec<String>,
     today: CalDate,
     /// The number of this change, for texts that no other has.
     number: usize,
@@ -45,6 +52,14 @@ impl Changes<'_> {
     /// The task called `name`.
     fn task(&self, name: &str) -> Option<&Task> {
         self.book.tasks.get(&self.names.id(name))
+    }
+
+    /// One of `names`, or sometimes, and when there are none, a handle that nothing has.
+    fn any_of(&mut self, names: &[String]) -> String {
+        match names.is_empty() || self.random.chance(3) {
+            true => self.random.handle(),
+            false => self.random.pick(names).clone(),
+        }
     }
 
     /// A random task, or sometimes a handle that no task has.
@@ -204,7 +219,7 @@ impl Changes<'_> {
                 let new = New {
                     title: self.title("made"),
                     tags: self.random.some(&self.tags, most),
-                    event: self.random.pick(&self.events).clone(),
+                    event: self.any_of(&self.events.clone()),
                     phase: self.random.pick(&[
                         "",
                         "before",
@@ -223,7 +238,7 @@ impl Changes<'_> {
                 let task = self.any_task();
                 let on_task = self.book.tags_of_task(&self.names.id(&task));
                 let tag = match on_task.is_empty() || self.random.chance(10) {
-                    true => self.random.pick(&self.tags).clone(),
+                    true => self.any_of(&self.tags.clone()),
                     false => self.random.pick(&on_task).name.clone(),
                 };
                 Change::RemoveTag(task, tag)
@@ -237,14 +252,13 @@ impl Changes<'_> {
                 Change::SetParent(self.any_task(), parent)
             }
             _ => {
-                let views = sorted(self.book.views.iter().map(|(_, view)| &view.name));
                 let view = match self.random.between(0, 9) {
                     0 => "today".to_owned(),
                     1 => format!("tag:{}", self.random.handle()),
                     2 => format!("event:{}", self.random.handle()),
-                    3..=5 => format!("tag:{}", self.random.pick(&self.tags)),
-                    6..=7 => format!("custom:{}", self.random.pick(&views)),
-                    _ => format!("event:{}", self.random.pick(&self.events)),
+                    3..=5 => format!("tag:{}", self.any_of(&self.tags.clone())),
+                    6..=7 => format!("custom:{}", self.any_of(&self.views.clone())),
+                    _ => format!("event:{}", self.any_of(&self.events.clone())),
                 };
                 Change::Pin(view, self.random.chance(60))
             }
@@ -281,10 +295,7 @@ impl Changes<'_> {
                 Change::Actions(task, trigger, self.actions())
             }
             _ => {
-                let event = match self.random.chance(5) {
-                    true => self.random.handle(),
-                    false => self.random.pick(&self.events).clone(),
-                };
+                let event = self.any_of(&self.events.clone());
                 let id = self.names.id(&event);
                 let task = self.task_that(|book, _, task| {
                     let event = book.events.get(&id);
@@ -296,11 +307,259 @@ impl Changes<'_> {
         }
     }
 
+    /// A name for a view, event or event template: one of a few, in some spelling, so that it
+    /// is often taken, or sometimes a wrong one.
+    fn name(&mut self, word: &str) -> String {
+        let name = format!("{word} {}", self.random.between(0, 14));
+        match self.random.between(0, 19) {
+            0 => name.to_uppercase(),
+            1 => format!("  {name} "),
+            2 => "Öppet hus".to_owned(),
+            3 => "ÖPPET HUS".to_owned(),
+            4 => self.random.pick(&["", "x\u{200b}y"]).to_string(),
+            _ => name,
+        }
+    }
+
+    /// Two days in order around today, sometimes at an end of the calendar or in the wrong
+    /// order.
+    fn period(&mut self) -> (String, String) {
+        let first = self.random.between(-6, 3);
+        let last = first + self.random.between(0, 6);
+        match self.random.between(0, 29) {
+            0 => ("2000-01-01".into(), "2000-01-02".into()),
+            1 => ("2100-12-30".into(), "2100-12-31".into()),
+            2 => (self.day(2, 2), self.day(1, 1)),
+            3 => (self.day(0, 0), String::new()),
+            _ => (self.day(first, first), self.day(last, last)),
+        }
+    }
+
+    /// Some open repeating tasks, sometimes also one that can't be paused.
+    fn pauses(&mut self) -> Vec<String> {
+        let is_repeating = |name: &&String| {
+            let task = self.task(name);
+            task.is_some_and(|t| t.active_repeat().is_some() && t.completed_at.is_none())
+        };
+        let repeating: Vec<String> = self
+            .names
+            .tasks
+            .iter()
+            .filter(is_repeating)
+            .cloned()
+            .collect();
+        let mut pauses = self.random.some(&repeating, 5);
+        if self.random.chance(4) {
+            pauses.push(self.any_task());
+        }
+        pauses
+    }
+
+    /// Some tags for a view or event, sometimes too many or none.
+    fn some_tags(&mut self) -> Vec<String> {
+        let most = *self.random.pick(&[1, 2, 2, 3, 3, 12]);
+        let mut tags = self.random.some(&self.tags, most);
+        if tags.is_empty() && self.random.chance(80) {
+            tags.push(self.any_of(&self.tags.clone()));
+        }
+        tags
+    }
+
+    /// The values of a custom view.
+    fn view(&mut self) -> Box<ViewValues> {
+        let empty = (String::new(), String::new());
+        let start = match self.random.chance(25) {
+            true => self.period(),
+            false => empty.clone(),
+        };
+        let due = match self.random.chance(25) {
+            true => (String::new(), self.day(-2, 5)),
+            false => empty,
+        };
+        let windows = [
+            ("", ""),
+            ("", ""),
+            ("due", "3"),
+            ("start", "365"),
+            ("due", "0"),
+        ];
+        let (basis, days) = *self.random.pick(&windows);
+        Box::new(ViewValues {
+            name: self.name("View"),
+            mode: self
+                .random
+                .pick(&["any", "any", "any", "all", "all", "all", "none"]),
+            tags: self.some_tags(),
+            start,
+            due,
+            basis,
+            days,
+        })
+    }
+
+    /// The values of an event.
+    fn event(&mut self) -> Box<EventValues> {
+        let (start, end) = self.period();
+        Box::new(EventValues {
+            name: self.name("Event"),
+            start,
+            end,
+            tags: self.some_tags(),
+            pauses: self.pauses(),
+        })
+    }
+
+    /// The task lines of an event template as the browser sends them, sometimes wrong ones.
+    fn lines(&mut self) -> String {
+        if self.random.chance(6) {
+            let wrong = [
+                "sub\t\tx",
+                "never\t1\tx",
+                "start_day\t1\tx",
+                "before\t366\tx",
+            ];
+            return self.random.pick(&wrong).to_string();
+        }
+        let count = self.random.between(0, 5);
+        let line = |line| {
+            let tag = match self.random.between(0, 3) {
+                0 => format!(" #{}", self.random.pick(&TAG_NAMES)),
+                1 => format!(" #line{}/x", self.random.between(0, 9)),
+                _ => String::new(),
+            };
+            let text = format!("line {}.{line}{tag}", self.number);
+            let days = *self.random.pick(&["", "0", "1", "3", "365"]);
+            match self.random.between(0, 6) {
+                0 => format!("start_day\t0\t{text}"),
+                1..=2 => format!("during\t{days}\t{text}"),
+                3 => format!("after\t{days}\t{text}"),
+                4..=5 if line > 0 => format!("sub\t\t{text}"),
+                _ => format!("before\t{days}\t{text}"),
+            }
+        };
+        (0..count).map(line).collect::<Vec<_>>().join("\n")
+    }
+
+    /// A change of a view or an event.
+    fn of_views(&mut self) -> Change {
+        let events = self.events.clone();
+        match self.random.between(0, 19) {
+            0..=2 => Change::CreateView(self.view()),
+            3..=5 => Change::UpdateView(self.any_of(&self.views.clone()), self.view()),
+            6 => Change::DeleteView(self.any_of(&self.views.clone())),
+            7..=9 => Change::CreateEvent(self.event(), String::new()),
+            10..=11 => Change::CreateEvent(self.event(), self.any_of(&self.plans.clone())),
+            12 => {
+                // With the period it has, only the pauses count.
+                let name = self.any_of(&events);
+                let mut new = self.event();
+                if let Some(event) = self.book.events.get(&self.names.id(&name)) {
+                    new.name = event.name.clone();
+                    (new.start, new.end) = (event.start.to_string(), event.end.to_string());
+                }
+                Change::UpdateEvent(name, new)
+            }
+            13..=15 => Change::UpdateEvent(self.any_of(&events), self.event()),
+            16..=18 => Change::DeleteEvent(self.any_of(&events)),
+            _ => Change::DeleteOldEvents(self.random.some(&events, 8)),
+        }
+    }
+
+    /// A change or use of templates, or of a tag everywhere.
+    fn of_templates(&mut self) -> Change {
+        let (templates, plans) = (self.templates.clone(), self.plans.clone());
+        let new_or = |random: &mut Random, name| match random.chance(70) {
+            true => String::new(),
+            false => name,
+        };
+        match self.random.between(0, 19) {
+            0..=2 => {
+                let name = self.any_of(&templates);
+                let days = ["", "0", "1", "3", "365", "366"];
+                let new = TemplateValues {
+                    task: New {
+                        title: self.title("templ"),
+                        due: self.random.pick(&days).to_string(),
+                        start: self.random.pick(&["", "", "0", "2"]).to_string(),
+                        until: String::new(),
+                        ..self.dates()
+                    },
+                    description: self.random.pick(&["", " some *text*\r\n"]).to_string(),
+                    subtasks: match self.random.between(0, 2) {
+                        0 => String::new(),
+                        1 => self.title("step"),
+                        _ => format!("{}\nlast {}", self.title("step"), self.number),
+                    },
+                };
+                Change::SaveTaskTemplate(new_or(self.random, name), Box::new(new))
+            }
+            3..=6 => {
+                let name = self.any_of(&plans);
+                let new = PlanValues {
+                    name: self.name("Plan"),
+                    length: self
+                        .random
+                        .pick(&["", "", "1", "4", "366", "367"])
+                        .to_string(),
+                    tags: self.some_tags(),
+                    pauses: self.pauses(),
+                    lines: self.lines(),
+                };
+                Change::SaveEventTemplate(new_or(self.random, name), Box::new(new))
+            }
+            7 => {
+                let all = [templates, plans].concat();
+                Change::DeleteTemplate(self.any_of(&all))
+            }
+            8..=9 => Change::UseTemplate(self.any_of(&templates)),
+            10..=11 => Change::SaveTask(self.any_task()),
+            12..=13 => Change::SaveEvent(self.any_of(&self.events.clone())),
+            14..=16 => {
+                let tag = self.any_of(&self.tags.clone());
+                let own = tag.rsplit('/').next().unwrap_or_default();
+                let new = match self.random.between(0, 9) {
+                    0..=1 => own.to_uppercase(),
+                    2 => "a/b".to_owned(),
+                    3 => "x".repeat(30),
+                    4 => "x".repeat(31),
+                    _ => {
+                        let name = self.typed_tag();
+                        name.rsplit('/').next().unwrap_or_default().to_owned()
+                    }
+                };
+                Change::RenameTag(tag, new)
+            }
+            _ => {
+                let tag = self.any_of(&self.tags.clone());
+                let mut agreed = match self.book.tag_usage(&self.names.id(&tag)) {
+                    Ok(usage) => {
+                        let sub_tags = usage.sub_tags.into_iter().map(|tag| tag.id);
+                        let all = sub_tags.chain(usage.deleted.into_iter().map(|user| user.id));
+                        all.map(|id| self.names.name(&id)).collect()
+                    }
+                    Err(_) => Vec::new(),
+                };
+                match self.random.between(0, 9) {
+                    0 => agreed.clear(),
+                    1 => drop(agreed.pop()),
+                    2 => agreed.push(self.any_task()),
+                    _ => {}
+                }
+                Change::DeleteTag(tag, agreed)
+            }
+        }
+    }
+
     /// Any change.
     fn next(&mut self) -> Change {
         // Later the token has mostly expired.
         if self.was_delete && self.random.chance(60) {
             return Change::Undo(self.deletes - 1);
+        }
+        match self.random.between(0, 99) {
+            0..=19 => return self.of_views(),
+            20..=34 => return self.of_templates(),
+            _ => {}
         }
         match self.random.between(0, 99) {
             0..=15 => self.of_records(),
@@ -372,7 +631,7 @@ fn pause(random: &mut Random) -> i64 {
 }
 
 /// Long random sequences of changes in a time zone, one for each seed: the same answers, errors, data, lists,
-/// details, timers and completed tasks. `is_full` starts it close to the limits of open tasks
+/// details, dialogs, templates, timers and completed tasks. `is_full` starts it close to the limits of open tasks
 /// and tags.
 async fn compare_sequences(
     pool: PgPool,
@@ -388,7 +647,10 @@ async fn compare_sequences(
     }
     println!("{answers:#?}");
     // Every kind of change must have succeeded at least once.
-    for kind in ["Check", "Uncheck", "Delete", "Undo", "Actions", "Title"] {
+    let mut kinds = vec!["Check", "Uncheck", "Delete", "Undo", "Actions", "Title"];
+    kinds.extend(["CreateView", "UpdateView", "CreateEvent", "UpdateEvent"]);
+    kinds.extend(["DeleteEvent", "SaveEventTemplate", "RenameTag"]);
+    for kind in kinds {
         let done = format!("{kind} done");
         assert!(answers.contains_key(&done), "never {done}: {answers:?}");
     }
@@ -429,7 +691,7 @@ async fn compare_sequence(
     let calendar = Zone::named(zone).unwrap();
     let mut now = when.now;
     let mut was_delete = false;
-    let steps = if is_full { 110 } else { 220 };
+    let steps = if is_full { 150 } else { 300 };
     for number in 0..steps {
         now += pause(&mut random);
         let book = pair.book();
@@ -437,6 +699,9 @@ async fn compare_sequence(
             names: Names::of(&book),
             tags: sorted(book.tags.iter().map(|(_, tag)| &tag.name)),
             events: sorted(book.events.iter().map(|(_, event)| &event.name)),
+            views: sorted(book.views.iter().map(|(_, view)| &view.name)),
+            templates: Vec::new(),
+            plans: Vec::new(),
             book,
             today: moment(now, &calendar).today(),
             number,
@@ -444,9 +709,32 @@ async fn compare_sequence(
             was_delete,
             random: &mut random,
         };
-        // First some actions and timers, so that the changes after them have something to do.
+        let names = |ids: Vec<&str>| {
+            let names: Vec<String> = ids.iter().map(|id| changes.names.name(id)).collect();
+            sorted(names.iter())
+        };
+        let templates = names(
+            changes
+                .book
+                .task_templates
+                .iter()
+                .map(|(id, _)| id)
+                .collect(),
+        );
+        let plans = names(
+            changes
+                .book
+                .event_templates
+                .iter()
+                .map(|(id, _)| id)
+                .collect(),
+        );
+        (changes.templates, changes.plans) = (templates, plans);
+        // First some actions, timers and templates, so that the changes after them have
+        // something to do.
         let change = match number {
             0..25 => changes.of_details(),
+            25..40 => changes.of_templates(),
             _ => changes.next(),
         };
         let answer = pair.run(&change, now).await;
@@ -458,10 +746,14 @@ async fn compare_sequence(
         if number % 20 == 19 {
             let book = pair.book();
             let events = sorted(book.events.iter().map(|(_, event)| &event.name));
-            let event = random.pick(&events).clone();
-            for view in ["all", "today", "tomorrow", &format!("event:{event}")] {
-                pair.check(view, now).await;
+            let mut views = vec!["all".to_owned(), "today".to_owned(), "tomorrow".to_owned()];
+            if !events.is_empty() {
+                views.push(format!("event:{}", random.pick(&events)));
             }
+            for view in views {
+                pair.check(&view, now).await;
+            }
+            pair.check_dialogs(now).await;
             let mut tasks = random.shuffled(&Names::of(&book).tasks);
             tasks.truncate(60);
             pair.check_details(&tasks, now).await;

@@ -15,8 +15,9 @@ use super::{
 };
 use crate::storage::{Read, StorageError, Table, Write, file::Storage};
 use records::{
-    CustomView, DELETED_TASKS, DeletedTask, EVENTS, Event, NOTIFICATIONS, Notification, SETTINGS,
-    Settings, TAGS, TASKS, Tag, Task, VIEWS,
+    CustomView, DELETED_TASKS, DeletedTask, EVENT_TEMPLATES, EVENTS, Event, EventTemplate,
+    NOTIFICATIONS, Notification, SETTINGS, Settings, TAGS, TASK_TEMPLATES, TASKS, Tag, Task,
+    TaskTemplate, VIEWS,
 };
 
 pub mod actions;
@@ -25,15 +26,19 @@ pub mod completed;
 pub mod create;
 pub mod delete;
 pub mod edit;
+pub mod events;
 pub mod list;
 pub mod pins;
 pub mod records;
 pub mod subtasks;
+pub mod tag_edit;
 pub mod tags;
+pub mod templates;
 #[cfg(test)]
 mod tests;
 pub mod timers;
 pub mod titles;
+pub mod views;
 pub mod zone;
 
 /// The records of one table, by handle, with a note of which ones changed.
@@ -111,7 +116,7 @@ impl<R: Serialize + DeserializeOwned> Records<R> {
     }
 }
 
-/// All tasks, tags, views and events. After an error of a change it must be thrown away: the
+/// All tasks, tags, views, events and templates. After an error of a change it must be thrown away: the
 /// change may be half done.
 #[derive(Clone)]
 pub struct Book {
@@ -123,6 +128,10 @@ pub struct Book {
     pub views: Records<CustomView>,
     /// The events.
     pub events: Records<Event>,
+    /// The task templates.
+    pub task_templates: Records<TaskTemplate>,
+    /// The event templates.
+    pub event_templates: Records<EventTemplate>,
     /// Deleted tasks that can still be brought back, by undo token.
     pub deleted_tasks: Records<DeletedTask>,
     /// Notifications of actions that wait to be sent, by the handle of their task.
@@ -143,6 +152,8 @@ impl Book {
             tags: Records::load(tx, &TAGS)?,
             views: Records::load(tx, &VIEWS)?,
             events: Records::load(tx, &EVENTS)?,
+            task_templates: Records::load(tx, &TASK_TEMPLATES)?,
+            event_templates: Records::load(tx, &EVENT_TEMPLATES)?,
             deleted_tasks: Records::load(tx, &DELETED_TASKS)?,
             notifications: Records::load(tx, &NOTIFICATIONS)?,
             settings: Records::load(tx, &SETTINGS)?,
@@ -155,6 +166,8 @@ impl Book {
         self.tags.save(tx)?;
         self.views.save(tx)?;
         self.events.save(tx)?;
+        self.task_templates.save(tx)?;
+        self.event_templates.save(tx)?;
         self.deleted_tasks.save(tx)?;
         self.notifications.save(tx)?;
         self.settings.save(tx)

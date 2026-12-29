@@ -282,9 +282,9 @@ fn tag_names(random: &mut Random) -> Vec<String> {
 }
 
 /// Replaces everything in the database with random data around `when`: `tasks` tasks, some
-/// tags, 8 custom views and 10 events.
+/// tags, 8 custom views and 10 events, but no templates.
 pub async fn fill(pool: &PgPool, random: &mut Random, when: &When, tasks: usize) {
-    sqlx::query("TRUNCATE tasks, tags, views, events CASCADE")
+    sqlx::query("TRUNCATE tasks, tags, views, events, task_templates, event_templates CASCADE")
         .execute(pool)
         .await
         .unwrap();
@@ -390,7 +390,7 @@ async fn fill_tasks(
     (ids, repeating)
 }
 
-/// Gives new tasks and tags the times the book gives them: made at the same moment, they are
+/// Gives new records the times the book gives them: made at the same moment, they are
 /// a microsecond apart. A task gets that time as its number too, so that one that was deleted
 /// and brought back is again sorted where it was; with SQL alone it would come last among
 /// tasks of the same moment. Both are accepted differences (`design/storage.md`).
@@ -413,6 +413,14 @@ pub async fn distinct_moments(pool: &PgPool) {
          CREATE TRIGGER distinct_moment BEFORE INSERT ON tasks
              FOR EACH ROW EXECUTE FUNCTION distinct_moment();
          CREATE TRIGGER distinct_moment BEFORE INSERT ON tags
+             FOR EACH ROW EXECUTE FUNCTION distinct_moment();
+         CREATE TRIGGER distinct_moment BEFORE INSERT ON views
+             FOR EACH ROW EXECUTE FUNCTION distinct_moment();
+         CREATE TRIGGER distinct_moment BEFORE INSERT ON events
+             FOR EACH ROW EXECUTE FUNCTION distinct_moment();
+         CREATE TRIGGER distinct_moment BEFORE INSERT ON task_templates
+             FOR EACH ROW EXECUTE FUNCTION distinct_moment();
+         CREATE TRIGGER distinct_moment BEFORE INSERT ON event_templates
              FOR EACH ROW EXECUTE FUNCTION distinct_moment();",
     )
     .execute(pool)

@@ -60,7 +60,7 @@ All decisions here are chosen by the team unless marked otherwise.
 
 ## The book
 
-The new version of tasks, tags, views and events, in `src/tasks/book/`. **Not used by the
+The new version of tasks, tags, views, events and templates, in `src/tasks/book/`. **Not used by the
 app yet:** it stands next to the modules with SQL until everything can be switched at once.
 
 - **All records are loaded into memory** (a `Book`) for each operation, and the changed ones
@@ -95,6 +95,4 @@ app yet:** it stands next to the modules with SQL until everything can be switch
 - **Old completed tasks** are removed in one go instead of in batches of 200.
 - **A value that couldn't be read again is refused when saving,** because one unreadable record
   makes everything unreadable. The change then fails and nothing is saved.
-- **Still missing in it:** creating and editing views and events (and moving the tasks they
-  pause), templates (a tag used only by a template would be deleted now), renaming and
-  deleting tags, sending reminders and notifications, and backup.
+- **Still missing in it:** sending reminders and notifications, and backup.

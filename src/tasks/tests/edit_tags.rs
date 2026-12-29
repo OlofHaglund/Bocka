@@ -25,6 +25,7 @@ use crate::tasks::{
     tag_edit::{delete_tag, rename_tag, tag_usage},
     tags::name_key,
     template_store,
+    templates::TaskTemplateForm,
     view_store::{create_view, get_view},
     views::View,
 };
@@ -44,6 +45,7 @@ async fn everything(pool: &PgPool) -> String {
             UNION ALL SELECT 'template_tags', to_jsonb(t)::text FROM event_template_tags t
             UNION ALL SELECT 'lines', to_jsonb(t)::text FROM event_template_tasks t
             UNION ALL SELECT 'task_templates', to_jsonb(t)::text FROM task_templates t
+            UNION ALL SELECT 'subtasks', to_jsonb(t)::text FROM task_template_subtasks t
          ) x",
     )
     .fetch_one(pool)
@@ -119,10 +121,11 @@ async fn users_left(pool: &PgPool) -> Vec<String> {
     .unwrap()
 }
 
-/// The texts of the task templates and event template lines, sorted.
+/// The texts of the task templates, their subtasks and the event template lines, sorted.
 async fn texts(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT text FROM (SELECT text FROM task_templates
+                           UNION ALL SELECT text FROM task_template_subtasks
                            UNION ALL SELECT text FROM event_template_tasks) x
           ORDER BY text COLLATE \"C\"",
     )
@@ -424,6 +427,73 @@ async fn a_template_text_that_gets_too_long_stops_the_rename(pool: PgPool) {
     let result = rename_tag(&pool, &tag, "work12").await;
     assert_eq!(code(&result), "tag_template");
     assert_eq!(everything(&pool).await, before);
+}
+
+/// TA004, TK015: the words change in the subtasks of a task template too, each in its own
+/// place, and similar words do not; using the template then gives the renamed tags.
+#[sqlx::test]
+async fn a_rename_changes_the_words_in_template_subtasks(pool: PgPool) {
+    task(&pool, "t", None, None, &["work/mail"]).await;
+    let form = TaskTemplateForm {
+        subtasks: "None\nSend #WORK/Mail\nSort #work #workshop\nx#work",
+        ..tt("Reply", "", "")
+    };
+    let used = save_tt(&pool, form).await.unwrap();
+    // Its first subtask has the same position as the first one of the other template.
+    let form = TaskTemplateForm {
+        subtasks: "Call #work",
+        ..tt("Other", "", "")
+    };
+    save_tt(&pool, form).await.unwrap();
+
+    rename_tag(&pool, &tag_handle(&pool, "work").await, "Job")
+        .await
+        .unwrap();
+
+    let list = template_store::list(&pool).await.unwrap();
+    let subtasks: Vec<&[String]> = list.tasks.iter().map(|t| t.subtasks.as_slice()).collect();
+    assert_eq!(
+        subtasks,
+        [
+            &["Call #Job".to_owned()][..],
+            &[
+                "None".to_owned(),
+                "Send #Job/Mail".to_owned(),
+                "Sort #Job #workshop".to_owned(),
+                "x#work".to_owned(),
+            ],
+        ]
+    );
+    template_store::create_task_from_template(&pool, &used.id, "UTC", Some(NOW))
+        .await
+        .unwrap();
+    assert_eq!(tag_names(&pool).await, ["Job", "Job/mail", "workshop"]);
+}
+
+/// TA004-A3, TK015: only the text of a subtask gets too long: the rename is `tag_template`
+/// and nothing changes, also not the texts before it. At 200 characters it is accepted.
+#[sqlx::test]
+async fn a_template_subtask_that_gets_too_long_stops_the_rename(pool: PgPool) {
+    task(&pool, "t", None, None, &["work/mail"]).await;
+    let tag = tag_handle(&pool, "work").await;
+    let long = format!("{} #work", "x".repeat(193));
+    let subtasks = format!("short #work\n{long}");
+    let form = TaskTemplateForm {
+        subtasks: &subtasks,
+        ..tt("text #work", "", "")
+    };
+    save_tt(&pool, form).await.unwrap();
+    let before = everything(&pool).await;
+    let result = rename_tag(&pool, &tag, "work12").await;
+    assert_eq!(code(&result), "tag_template");
+    assert_eq!(everything(&pool).await, before);
+    rename_tag(&pool, &tag, "work1").await.unwrap();
+    let expected = [
+        "short #work1".to_owned(),
+        "text #work1".to_owned(),
+        format!("{long}1"),
+    ];
+    assert_eq!(texts(&pool).await, expected);
 }
 
 /// TA004: a task deleted before a rename comes back with the renamed tag, also when a new

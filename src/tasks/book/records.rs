@@ -15,6 +15,7 @@ use super::super::{
     phases::Phase,
     recurrence::{RecurSpec, Rule},
     tags::name_key,
+    templates::TemplateLine,
     validation::{CalDate, RemindAt, parse_date, parse_remind_at},
 };
 use crate::storage::Table;
@@ -27,6 +28,10 @@ pub const TAGS: Table<Tag> = Table::new("tags");
 pub const VIEWS: Table<CustomView> = Table::new("views");
 /// The events.
 pub const EVENTS: Table<Event> = Table::new("events");
+/// The task templates.
+pub const TASK_TEMPLATES: Table<TaskTemplate> = Table::new("task_templates");
+/// The event templates.
+pub const EVENT_TEMPLATES: Table<EventTemplate> = Table::new("event_templates");
 /// Deleted tasks that can still be brought back.
 pub const DELETED_TASKS: Table<DeletedTask> = Table::new("deleted_tasks");
 /// Notifications of actions that wait to be sent.
@@ -99,6 +104,44 @@ impl Task {
             ..self.clone()
         }
     }
+}
+
+/// A task template. Its dates are days after the day it is used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskTemplate {
+    /// The title with its `#tag` words.
+    pub text: String,
+    /// The description, never empty.
+    pub description: Option<String>,
+    /// The due date.
+    pub due: Option<i32>,
+    /// The start date, not after the due date.
+    pub start: Option<i32>,
+    /// The time of the reminder.
+    pub remind_at: Option<RemindAt>,
+    /// The repeat rule.
+    pub rule: Option<Rule>,
+    /// The titles of its subtasks with their `#tag` words.
+    pub subtasks: Vec<String>,
+    /// When it was created.
+    pub created_at: i64,
+}
+
+/// An event template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EventTemplate {
+    /// The name.
+    pub name: String,
+    /// Days from the first to the last, both included; `None` when it differs.
+    pub length: Option<i32>,
+    /// The handles of its tags.
+    pub tags: Vec<String>,
+    /// The handles of the repeating tasks it pauses.
+    pub paused: Vec<String>,
+    /// The tasks it creates.
+    pub lines: Vec<TemplateLine>,
+    /// When it was created.
+    pub created_at: i64,
 }
 
 /// The latest timer of a task: running, ended or stopped.

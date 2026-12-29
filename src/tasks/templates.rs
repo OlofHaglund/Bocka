@@ -201,7 +201,7 @@ pub fn parse_subtasks(raw: &str) -> Result<Vec<String>, TaskError> {
 }
 
 /// One task line of an event template.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TemplateLine {
     /// The trimmed text with its `#tag` words.
     pub text: String,

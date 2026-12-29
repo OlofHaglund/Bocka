@@ -143,7 +143,7 @@ Step 1, December 2026: a throwaway program outside the repository. The logic (sa
 1. **Test (made in Firefox; Chrome and Safari remain):** a small page that uses IndexedDB from Rust, stores 1000 tasks and lists them, in Firefox, Chrome and Safari, with two tabs. The same with `redb` on the server.
 2. **The server without Postgres,** on the branch `local-first`:
    - ~~Login and notification subscriptions~~ (done, in use).
-   - Tasks, tags, views, events, templates, timers, reminders and backup. They change each other's records in one transaction, so they can't be switched one at a time. The new code is written next to the old, area by area with tests, and everything is switched at once at the end. ~~Creating tasks, tags, subtasks and the lists~~ and ~~checking, editing, deleting, actions and timers~~ (done, not in use), views and events, templates, reminders, backup.
+   - Tasks, tags, views, events, templates, timers, reminders and backup. They change each other's records in one transaction, so they can't be switched one at a time. The new code is written next to the old, area by area with tests, and everything is switched at once at the end. ~~Creating tasks, tags, subtasks and the lists~~, ~~checking, editing, deleting, actions and timers~~, ~~views, events, templates, renaming and deleting tags~~ (done, not in use), reminders, backup.
    - The packaging (one container and a volume for `DATA_FILE`) and the move for existing installations.
 
    Until all of it is done the server needs both Postgres and the data file, the container files don't work, and the branch is not merged. (An earlier idea was an interface with Postgres behind it first. The team dropped it: that code would be thrown away.)

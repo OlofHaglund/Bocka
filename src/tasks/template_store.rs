@@ -149,7 +149,7 @@ fn rule_of(
 /// The summary of a task template: the due offset ("due today", "due in 3 days")
 /// and the rule's description, joined by " · ". Built from numbers and the rule
 /// only.
-fn summary(due: Option<i32>, rule: Option<Rule>) -> String {
+pub(super) fn summary(due: Option<i32>, rule: Option<Rule>) -> String {
     let due = due.map(|n| match n {
         0 => "due today".to_owned(),
         1 => "due in 1 day".to_owned(),
@@ -729,7 +729,7 @@ type UseRow = (
 
 /// `today` plus `offset` days as date text (empty for no offset). A result that
 /// does not fit becomes a date the date parser refuses (`date_range`).
-fn offset_text(today: CalDate, offset: Option<i32>) -> String {
+pub(super) fn offset_text(today: CalDate, offset: Option<i32>) -> String {
     match offset {
         None => String::new(),
         Some(n) => {
@@ -816,7 +816,7 @@ pub(super) async fn link_subtask(
 
 /// The text of "Save as template": `title` followed by ` #name` for each tag name.
 /// More than 200 characters is `template_text_long`.
-fn composed_text<'a>(
+pub(super) fn composed_text<'a>(
     title: &str,
     tags: impl IntoIterator<Item = &'a str>,
 ) -> Result<String, TaskError> {
@@ -1116,7 +1116,7 @@ fn date_of(text: &str) -> Option<CalDate> {
 /// `start_day` 0, `during` days after the start, `after` days after the end minus
 /// one (more than [`OFFSET_MAX`] is saved as [`OFFSET_MAX`]). A due date that does
 /// not fit the phase gives `None` (a line with no date).
-fn line_days(phase: Phase, due: CalDate, start: CalDate, end: CalDate) -> Option<i32> {
+pub(super) fn line_days(phase: Phase, due: CalDate, start: CalDate, end: CalDate) -> Option<i32> {
     let (due_text, start_text, end_text) = (due.to_string(), start.to_string(), end.to_string());
     if !phase.fits(&due_text, &start_text, &end_text) {
         return None;

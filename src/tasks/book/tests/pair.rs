@@ -4,26 +4,34 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use sqlx::{AssertSqlSafe, PgPool};
+use sqlx::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
 
 use super::{
     super::{
         super::{
-            action_store, completed, delay, delete, edit,
+            action_store, completed,
+            custom_views::ViewForm,
+            delay, delete, edit,
             error::TaskError,
+            event_store,
+            events::EventForm,
             list, phase_store, pin_store,
             recurrence::RecurFields,
             service::{self, Check, InEvent, NewTask, create_in_event},
-            subtask_store, tag_store,
+            subtask_store, tag_edit, tag_store,
             tags::{ancestor_names, name_key},
-            timer_store,
+            template_store,
+            templates::EventTemplateForm,
+            timer_store, view_store,
             views::View,
         },
         Book, Moment,
-        records::{CreatedBy, CustomView, Event, Task, TitleChange},
+        records::{CreatedBy, CustomView, Event, EventTemplate, Task, TaskTemplate, TitleChange},
         zone::Zone,
     },
-    book_of, mirror, moment,
+    book_of,
+    forms::{EventValues, PlanValues, TemplateValues, ViewValues},
+    mirror, moment,
 };
 use crate::{clock::SECOND, storage::memory::Memory};
 
@@ -48,8 +56,9 @@ macro_rules! with_new_task {
     }};
 }
 
-/// A change. Tasks, tags, views and events are named by title or name; a name that doesn't
-/// exist is sent as it is, which is a malformed handle.
+/// A change. Tasks, tags, views and events are named by title or name, templates by `tt:` and
+/// their text or `et:` and their name; a name that doesn't exist is sent as it is, which is a
+/// malformed handle.
 #[derive(Debug, Clone)]
 pub enum Change {
     /// Creates a task: title, due date, start date, tags, repeat rule, reminder, event, phase.
@@ -98,6 +107,36 @@ pub enum Change {
     Keep(&'static str),
     /// Removes the old completed tasks.
     RemoveOld,
+    /// Creates a custom view.
+    CreateView(Box<ViewValues>),
+    /// Changes a custom view.
+    UpdateView(String, Box<ViewValues>),
+    /// Deletes a custom view.
+    DeleteView(String),
+    /// Creates an event, with the tasks of an event template unless that is empty.
+    CreateEvent(Box<EventValues>, String),
+    /// Changes an event.
+    UpdateEvent(String, Box<EventValues>),
+    /// Deletes an event.
+    DeleteEvent(String),
+    /// Deletes those of the events that are old.
+    DeleteOldEvents(Vec<String>),
+    /// Saves a task template: a new one when the first value is empty.
+    SaveTaskTemplate(String, Box<TemplateValues>),
+    /// Saves an event template: a new one when the first value is empty.
+    SaveEventTemplate(String, Box<PlanValues>),
+    /// Deletes a template.
+    DeleteTemplate(String),
+    /// Creates a task from a task template.
+    UseTemplate(String),
+    /// Saves a task as a template.
+    SaveTask(String),
+    /// Saves an event as a template.
+    SaveEvent(String),
+    /// Renames a tag: its own part of the name, as typed.
+    RenameTag(String, String),
+    /// Deletes a tag; what the owner agreed to delete with it.
+    DeleteTag(String, Vec<String>),
 }
 
 /// The values of a new task, or of the dates of one.
@@ -127,7 +166,7 @@ impl New {
     }
 
     /// The fields of the repeat rule.
-    fn recur(&self) -> RecurFields<'_> {
+    pub fn recur(&self) -> RecurFields<'_> {
         RecurFields {
             recur: self.recur,
             n: self.n,
@@ -139,8 +178,24 @@ impl New {
     }
 }
 
-/// The handles of a book by title or name, and the other way around. Of several tasks with
-/// the same title the oldest has it alone; the others are called `title (2)` and so on.
+/// Names records in the order of the times in `texts` by their text: of several with the same
+/// text the oldest has it alone; the others are called `text (2)` and so on.
+fn numbered<'a>(mut texts: Vec<(i64, &'a str, String)>) -> Vec<(&'a str, String)> {
+    texts.sort_by_key(|(created_at, ..)| *created_at);
+    let mut count: BTreeMap<String, usize> = BTreeMap::new();
+    let name = |(_, id, text): (i64, &'a str, String)| {
+        let count = count.entry(text.clone()).or_default();
+        *count += 1;
+        match count {
+            1 => (id, text),
+            _ => (id, format!("{text} ({count})")),
+        }
+    };
+    texts.into_iter().map(name).collect()
+}
+
+/// The handles of a book by title or name, and the other way around ([`numbered`]). Templates
+/// have `tt:` or `et:` before their text or name.
 pub struct Names {
     ids: BTreeMap<String, String>,
     names: BTreeMap<String, String>,
@@ -151,27 +206,31 @@ pub struct Names {
 impl Names {
     /// The names in `book`.
     pub fn of(book: &Book) -> Self {
-        let mut tasks: Vec<_> = book.tasks.iter().collect();
-        tasks.sort_by_key(|(_, task)| task.created_at);
-        let mut count: BTreeMap<&str, usize> = BTreeMap::new();
-        let tasks: Vec<(&str, String)> = tasks
-            .into_iter()
-            .map(|(id, task)| {
-                let count = count.entry(&task.title).or_default();
-                *count += 1;
-                match count {
-                    1 => (id, task.title.clone()),
-                    _ => (id, format!("{} ({count})", task.title)),
-                }
-            })
-            .collect();
+        let tasks = book.tasks.iter();
+        let tasks = numbered(
+            tasks
+                .map(|(id, task)| (task.created_at, id, task.title.clone()))
+                .collect(),
+        );
+        let templates = book.task_templates.iter();
+        let templates = numbered(
+            templates
+                .map(|(id, t)| (t.created_at, id, format!("tt:{}", t.text)))
+                .collect(),
+        );
+        let plans = book.event_templates.iter();
+        let plans = plans.map(|(id, plan)| (id, format!("et:{}", plan.name)));
         let tags = book.tags.iter().map(|(id, tag)| (id, tag.name.clone()));
         let views = book.views.iter().map(|(id, view)| (id, view.name.clone()));
         let events = book
             .events
             .iter()
             .map(|(id, event)| (id, event.name.clone()));
-        let others = tags.chain(views).chain(events);
+        let others = tags
+            .chain(views)
+            .chain(events)
+            .chain(templates)
+            .chain(plans);
         let names: BTreeMap<String, String> = tasks
             .iter()
             .cloned()
@@ -196,6 +255,13 @@ impl Names {
     /// The name of the handle `id`.
     pub fn name(&self, id: &str) -> String {
         self.names.get(id).cloned().expect("a known handle")
+    }
+
+    /// The names of the handles `ids` as text, in the order of the alphabet.
+    fn all(&self, ids: Vec<String>) -> String {
+        let names: BTreeSet<String> = ids.iter().map(|id| self.name(id)).collect();
+        assert_eq!(names.len(), ids.len());
+        text(names)
     }
 
     /// `text` with every handle replaced by its name.
@@ -264,13 +330,36 @@ fn contents(book: &Book, names: &Names) -> BTreeSet<String> {
         let (at, pinned) = (tag.created_at / SECOND, tag.pinned_at.is_some());
         out.insert(format!("tag {} {at} {pinned}", tag.name));
     }
-    let view = |(_, view): (_, &CustomView)| format!("{} {}", view.name, view.pinned_at.is_some());
-    out.extend(book.views.iter().map(view));
-    let event = |(_, event): (_, &Event)| {
-        let (pinned, paused) = (event.pinned_at.is_some(), named(&event.paused));
-        format!("{} {pinned} {paused:?}", event.name)
+    let sorted = |ids: &[String]| named(ids).into_iter().collect::<Vec<_>>();
+    let view = |(_, view): (_, &CustomView)| CustomView {
+        tags: sorted(&view.tags),
+        created_at: view.created_at / SECOND,
+        pinned_at: view.pinned_at.map(|at| at / SECOND),
+        ..view.clone()
     };
-    out.extend(book.events.iter().map(event));
+    out.extend(book.views.iter().map(view).map(text));
+    let event = |(_, event): (_, &Event)| Event {
+        tags: sorted(&event.tags),
+        paused: sorted(&event.paused),
+        created_at: event.created_at / SECOND,
+        pinned_at: event.pinned_at.map(|at| at / SECOND),
+        ..event.clone()
+    };
+    out.extend(book.events.iter().map(event).map(text));
+    for (id, template) in book.task_templates.iter() {
+        let template = TaskTemplate {
+            created_at: template.created_at / SECOND,
+            ..template.clone()
+        };
+        out.insert(format!("{}: {template:?}", names.name(id)));
+    }
+    let plan = |(_, plan): (_, &EventTemplate)| EventTemplate {
+        tags: sorted(&plan.tags),
+        paused: sorted(&plan.paused),
+        created_at: plan.created_at / SECOND,
+        ..plan.clone()
+    };
+    out.extend(book.event_templates.iter().map(plan).map(text));
     for (id, notification) in book.notifications.iter() {
         out.insert(format!("{} {notification:?}", names.name(id)));
     }
@@ -317,9 +406,31 @@ pub fn assert_nothing_is_gone(book: &Book) {
     for (_, view) in book.views.iter() {
         view.tags.iter().for_each(has_tag);
     }
+    for (_, template) in book.event_templates.iter() {
+        template.paused.iter().for_each(has_task);
+        template.tags.iter().for_each(has_tag);
+    }
     for (id, _) in book.notifications.iter() {
         has_task(&id.to_owned());
     }
+}
+
+/// Connects to the database of `pool` with a clock that stands at `now`: `clock_timestamp()`
+/// is found in another schema first. For changes that take no time with SQL.
+async fn with_clock(pool: &PgPool, now: i64) -> PgPool {
+    let sql = format!(
+        "CREATE SCHEMA IF NOT EXISTS test_clock;
+         CREATE OR REPLACE FUNCTION test_clock.clock_timestamp() RETURNS timestamptz
+             LANGUAGE sql STABLE AS 'SELECT to_timestamp({now})'"
+    );
+    sqlx::raw_sql(AssertSqlSafe(sql))
+        .execute(pool)
+        .await
+        .unwrap();
+    let options = (*pool.connect_options()).clone();
+    let options = options.options([("search_path", "test_clock,public,pg_catalog")]);
+    let pool = PgPoolOptions::new().max_connections(1);
+    pool.connect_with(options).await.unwrap()
 }
 
 /// The same data with and without SQL.
@@ -517,6 +628,40 @@ impl<'a> Pair<'a> {
         );
     }
 
+    /// Checks that both show the same for every view, event and tag in their dialogs, and the
+    /// same templates, tasks to choose from, repeating tasks and old events.
+    pub async fn check_dialogs(&self, now: i64) {
+        let (pool, zone, book) = (self.pool, self.zone.name(), self.book());
+        let (sql_names, names) = (Names::of(&self.sql), Names::of(&book));
+        let same = |sql: String, new: String, what: &str| {
+            assert_same_text(&sql_names.readable(&sql), &names.readable(&new), what);
+        };
+        for (_, view) in book.views.iter() {
+            let sql = view_store::get_view(pool, &sql_names.id(&view.name)).await;
+            let new = book.get_view(&names.id(&view.name));
+            same(text(sql.unwrap()), text(new.unwrap()), &view.name);
+        }
+        for (_, event) in book.events.iter() {
+            let sql = event_store::get_event(pool, &sql_names.id(&event.name)).await;
+            let new = book.get_event(&names.id(&event.name));
+            same(text(sql.unwrap()), text(new.unwrap()), &event.name);
+        }
+        for (_, tag) in book.tags.iter() {
+            let sql = tag_edit::tag_usage(pool, &sql_names.id(&tag.name)).await;
+            let new = book.tag_usage(&names.id(&tag.name));
+            same(text(sql.unwrap()), text(new.unwrap()), &tag.name);
+        }
+        let sql = template_store::list(pool).await.unwrap();
+        same(text(sql), text(book.templates()), "templates");
+        let sql = template_store::task_choices(pool).await.unwrap();
+        same(text(sql), text(book.task_choices()), "tasks to choose");
+        let sql = event_store::recurring_tasks(pool).await.unwrap();
+        same(text(sql), text(book.recurring_tasks()), "repeating tasks");
+        let sql = event_store::old_events(pool, zone, Some(now)).await;
+        let new = book.old_event_links(self.moment(now).today());
+        same(text(sql.unwrap()), text(new), "old events");
+    }
+
     /// The change with SQL; the answer has handles.
     async fn with_sql(
         &self,
@@ -623,6 +768,76 @@ impl<'a> Pair<'a> {
             Change::Purge => delete::purge_expired(pool, at).await?.to_string(),
             Change::Keep(keep) => text(completed::set_keep(pool, keep, at).await?),
             Change::RemoveOld => completed::remove_old(pool, at).await?.to_string(),
+            Change::CreateView(view) => {
+                let create =
+                    async |form: ViewForm<'_>| view_store::create_view(pool, &form, at).await;
+                text(view.with(names, create).await?)
+            }
+            Change::UpdateView(view, new) => {
+                let id = id(view);
+                let update =
+                    async |form: ViewForm<'_>| view_store::update_view(pool, &id, &form).await;
+                text(new.with(names, update).await?)
+            }
+            Change::DeleteView(view) => text(view_store::delete_view(pool, &id(view)).await?),
+            Change::CreateEvent(event, template) => {
+                let template = id(template);
+                let create = async |form: EventForm<'_>| {
+                    event_store::create_event_from(pool, &form, Some(&template), at).await
+                };
+                text(event.with(names, create).await?)
+            }
+            Change::UpdateEvent(event, new) => {
+                let id = id(event);
+                let update = async |form: EventForm<'_>| {
+                    event_store::update_event(pool, &id, &form, at).await
+                };
+                text(new.with(names, update).await?)
+            }
+            Change::DeleteEvent(event) => {
+                text(event_store::delete_event_at(pool, &id(event), at).await?)
+            }
+            Change::DeleteOldEvents(events) => {
+                let events: Vec<String> = events.iter().map(|event| id(event)).collect();
+                let events = events.join(" ");
+                text(event_store::delete_old_events(pool, &events, zone, at).await?)
+            }
+            Change::SaveTaskTemplate(template, new) => {
+                let (id, form) = (id(template), new.form());
+                text(template_store::save_task_template(pool, &id, &form, at).await?)
+            }
+            Change::SaveEventTemplate(template, new) => {
+                let id = id(template);
+                let save = async |form: EventTemplateForm<'_>| {
+                    template_store::save_event_template(pool, &id, &form, at).await
+                };
+                text(new.with(names, save).await?)
+            }
+            Change::DeleteTemplate(template) => {
+                text(template_store::delete_template(pool, &id(template)).await?)
+            }
+            Change::UseTemplate(template) => {
+                let id = id(template);
+                let task = template_store::create_task_from_template(pool, &id, zone, at).await?;
+                sqlx::query_scalar("SELECT public_id::text FROM tasks WHERE id = $1")
+                    .bind(task)
+                    .fetch_one(pool)
+                    .await?
+            }
+            Change::SaveTask(task) => {
+                text(template_store::save_task_as_template(pool, &id(task), zone, at).await?)
+            }
+            Change::SaveEvent(event) => {
+                text(template_store::save_event_as_template(pool, &id(event), at).await?)
+            }
+            Change::RenameTag(tag, new) => text(tag_edit::rename_tag(pool, &id(tag), new).await?),
+            Change::DeleteTag(tag, confirmed) => {
+                let confirmed: Vec<String> = confirmed.iter().map(|name| id(name)).collect();
+                let clock = with_clock(pool, now).await;
+                let gone = tag_edit::delete_tag(&clock, &id(tag), &confirmed.join(" ")).await;
+                clock.close().await;
+                names.all(gone?)
+            }
         })
     }
 }
@@ -689,5 +904,39 @@ fn with_book(
         Change::Purge => book.purge_deleted(at).to_string(),
         Change::Keep(keep) => text(book.set_keep_completed(keep, at)?),
         Change::RemoveOld => book.remove_old_completed(at).to_string(),
+        Change::CreateView(view) => text(view.with_now(names, |form| book.create_view(&form, at))?),
+        Change::UpdateView(view, new) => {
+            text(new.with_now(names, |form| book.update_view(&id(view), &form))?)
+        }
+        Change::DeleteView(view) => text(book.delete_view(&id(view))?),
+        Change::CreateEvent(event, template) => {
+            let create = |form: EventForm<'_>| book.create_event(&form, &id(template), now);
+            text(event.with_now(names, create)?)
+        }
+        Change::UpdateEvent(event, new) => {
+            text(new.with_now(names, |form| book.update_event(&id(event), &form, now))?)
+        }
+        Change::DeleteEvent(event) => text(book.delete_event(&id(event), now)?),
+        Change::DeleteOldEvents(events) => {
+            let events: Vec<String> = events.iter().map(|event| id(event)).collect();
+            text(book.delete_old_events(&events.join(" "), now)?)
+        }
+        Change::SaveTaskTemplate(template, new) => {
+            text(book.save_task_template(&id(template), &new.form(), at)?)
+        }
+        Change::SaveEventTemplate(template, new) => {
+            let save =
+                |form: EventTemplateForm<'_>| book.save_event_template(&id(template), &form, at);
+            text(new.with_now(names, save)?)
+        }
+        Change::DeleteTemplate(template) => text(book.delete_template(&id(template))?),
+        Change::UseTemplate(template) => book.create_task_from_template(&id(template), now)?,
+        Change::SaveTask(task) => text(book.save_task_as_template(&id(task), now)?),
+        Change::SaveEvent(event) => text(book.save_event_as_template(&id(event), at)?),
+        Change::RenameTag(tag, new) => text(book.rename_tag(&id(tag), new)?),
+        Change::DeleteTag(tag, confirmed) => {
+            let confirmed: Vec<String> = confirmed.iter().map(|name| id(name)).collect();
+            names.all(book.delete_tag(&id(tag), &confirmed.join(" "), now)?)
+        }
     })
 }

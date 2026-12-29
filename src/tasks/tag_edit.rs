@@ -201,7 +201,8 @@ pub async fn rename_tag(pool: &PgPool, handle: &str, raw: &str) -> Result<(), Ta
 }
 
 /// Changes the words of the tag `old_key` and its sub tags in the texts of task
-/// templates, event template tasks and actions (TK012) to `new_name`. A text that breaks the template
+/// templates and their subtasks (TK015), event template tasks and actions (TK012) to
+/// `new_name`. A text that breaks the template
 /// text rules afterwards is [`TagError::Template`].
 async fn rename_in_templates(
     conn: &mut PgConnection,
@@ -209,12 +210,18 @@ async fn rename_in_templates(
     new_name: &str,
 ) -> Result<(), TaskError> {
     // A text is found by the id of its template or task and a key within it: none for a
-    // task template, the position for an event template's task, trigger and position
-    // for an action.
+    // task template, the position for a subtask or an event template's task, trigger and
+    // position for an action.
     for (select, update) in [
         (
             "SELECT id, '', text FROM task_templates WHERE strpos(text, '#') > 0",
             "UPDATE task_templates SET text = $3 WHERE id = $1 AND $2::text = ''",
+        ),
+        (
+            "SELECT template_id, position::text, text FROM task_template_subtasks
+              WHERE strpos(text, '#') > 0",
+            "UPDATE task_template_subtasks SET text = $3
+              WHERE template_id = $1 AND position::text = $2::text",
         ),
         (
             "SELECT template_id, position::text, text FROM event_template_tasks

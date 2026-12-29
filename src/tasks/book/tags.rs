@@ -227,13 +227,23 @@ impl Book {
         Ok(self.tags_of_task(&id))
     }
 
-    /// True when a task, view or event has the tag. (Event templates count too, once they
-    /// are part of the book.)
+    /// True when a task, view, event or event template has the tag.
     fn is_tag_used(&self, id: &str) -> bool {
         let has = |tags: &[String]| tags.iter().any(|tag| tag == id);
         self.tasks.iter().any(|(_, task)| has(&task.tags))
             || self.views.iter().any(|(_, view)| has(&view.tags))
             || self.events.iter().any(|(_, event)| has(&event.tags))
+            || self
+                .event_templates
+                .iter()
+                .any(|(_, template)| has(&template.tags))
+    }
+
+    /// [`Book::delete_tag_if_unused`] for each of `ids`.
+    pub(super) fn delete_unused_tags<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) {
+        for id in ids {
+            self.delete_tag_if_unused(id);
+        }
     }
 
     /// Deletes the tag when nothing uses it and it has no sub tag, and then its parent in the

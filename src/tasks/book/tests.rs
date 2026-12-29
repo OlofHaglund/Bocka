@@ -6,12 +6,15 @@
 //! without SQL, and both must answer the same. By subject: [`lists`] (the home page's lists
 //! and the other reads), [`operations`] (random changes on both, and the limits of new
 //! records; [`pair`] runs a change on both), [`undoing`] (checking, timers, deleting and
-//! their undo at the limits), [`zones`] (time zones), [`stored`] (the text of the records) and [`saving`] (what is
+//! their undo at the limits), [`planning`] (views, events, templates, and renaming and deleting
+//! tags at the limits; [`forms`] has their request values), [`zones`] (time zones), [`stored`] (the text of the records) and [`saving`] (what is
 //! saved and when).
 
+mod forms;
 mod lists;
 mod operations;
 mod pair;
+mod planning;
 mod saving;
 mod stored;
 mod undoing;
@@ -22,7 +25,9 @@ use sqlx::PgPool;
 
 use super::{
     Book, Moment,
-    records::{EVENTS, NOTIFICATIONS, SETTINGS, TAGS, TASKS, VIEWS},
+    records::{
+        EVENT_TEMPLATES, EVENTS, NOTIFICATIONS, SETTINGS, TAGS, TASK_TEMPLATES, TASKS, VIEWS,
+    },
     zone::Zone,
 };
 use crate::{clock::SECOND, storage::memory::Memory};
@@ -33,7 +38,7 @@ const NOW: i64 = 1_794_139_200;
 /// Reads each table of the test database as the JSON of the records in the book: the
 /// handle and the record. How a task of an action looked at first has another form with SQL and
 /// is left empty: what counts is its effect. Deleted tasks are left out for the same reason.
-const RECORDS: [(&str, &str); 6] = [
+const RECORDS: [(&str, &str); 8] = [
     (
         TASKS.name(),
         "SELECT t.public_id::text, json_build_object(
@@ -117,6 +122,35 @@ const RECORDS: [(&str, &str); 6] = [
                 'created_at', (extract(epoch FROM e.created_at) * 1000000)::bigint,
                 'pinned_at', (extract(epoch FROM e.pinned_at) * 1000000)::bigint)::text
            FROM events e",
+    ),
+    (
+        TASK_TEMPLATES.name(),
+        "SELECT t.public_id::text, json_build_object('text', t.text,
+                'description', t.description, 'due', t.due_offset, 'start', t.start_offset,
+                'remind_at', to_char(t.remind_at, 'HH24:MI'),
+                'rule', (SELECT json_build_object('kind', r.kind, 'n', r.n, 'unit', r.unit,
+                            'weekday', r.weekday, 'month', r.month, 'day', r.day)
+                      FROM task_template_recurrence r WHERE r.template_id = t.id),
+                'subtasks', COALESCE((SELECT json_agg(s.text ORDER BY s.position)
+                      FROM task_template_subtasks s WHERE s.template_id = t.id), '[]'),
+                'created_at', (extract(epoch FROM t.created_at) * 1000000)::bigint)::text
+           FROM task_templates t",
+    ),
+    (
+        EVENT_TEMPLATES.name(),
+        "SELECT e.public_id::text, json_build_object('name', e.name, 'length', e.length_days,
+                'tags', COALESCE((SELECT json_agg(g.public_id ORDER BY g.public_id)
+                                    FROM event_template_tags l JOIN tags g ON g.id = l.tag_id
+                                   WHERE l.template_id = e.id), '[]'),
+                'paused', COALESCE((SELECT json_agg(t.public_id ORDER BY t.public_id)
+                                      FROM event_template_pauses l JOIN tasks t ON t.id = l.task_id
+                                     WHERE l.template_id = e.id), '[]'),
+                'lines', COALESCE((SELECT json_agg(json_build_object('text', l.text,
+                            'days_before', l.days_before, 'phase', l.phase, 'subtask', l.subtask)
+                            ORDER BY l.position)
+                      FROM event_template_tasks l WHERE l.template_id = e.id), '[]'),
+                'created_at', (extract(epoch FROM e.created_at) * 1000000)::bigint)::text
+           FROM event_templates e",
     ),
     (
         NOTIFICATIONS.name(),

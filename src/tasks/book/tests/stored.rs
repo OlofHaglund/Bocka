@@ -12,13 +12,14 @@ use super::{
             custom_views::{DateRange, MatchMode, WindowBasis},
             phases::Phase,
             recurrence::Rule,
+            templates::TemplateLine,
             validation::{CalDate, RemindAt, parse_date},
         },
         Book,
         records::{
-            CreatedBy, CustomView, DELETED_TASKS, DeletedTask, EVENTS, Event, NOTIFICATIONS,
-            Notification, Repeat, SETTINGS, Settings, TAGS, TASKS, Tag, Task, Timer, TitleChange,
-            VIEWS,
+            CreatedBy, CustomView, DELETED_TASKS, DeletedTask, EVENT_TEMPLATES, EVENTS, Event,
+            EventTemplate, NOTIFICATIONS, Notification, Repeat, SETTINGS, Settings, TAGS,
+            TASK_TEMPLATES, TASKS, Tag, Task, TaskTemplate, Timer, TitleChange, VIEWS,
         },
     },
     world::rules,
@@ -53,6 +54,19 @@ const VIEW: &str = r#"{"name":"a view","mode":"any","start":{"from":"2026-11-01"
 
 /// An event.
 const EVENT: &str = r#"{"name":"an event","start":"2026-11-08","end":"2026-11-09","tags":["t1"],"paused":["k1"],"created_at":1,"pinned_at":2}"#;
+
+/// A task template with every field.
+const TASK_TEMPLATE: &str = r#"{"text":"a text #t","description":"a *text*","due":3,"start":1,"remind_at":"08:05","rule":{"kind":"weekly","n":null,"unit":null,"weekday":"135","month":null,"day":null},"subtasks":["one #t","two"],"created_at":1}"#;
+
+/// A task template with only a text.
+const SHORT_TASK_TEMPLATE: &str = r#"{"text":"a text","description":null,"due":null,"start":null,"remind_at":null,"rule":null,"subtasks":[],"created_at":1}"#;
+
+/// An event template with a line for every phase and a subtask.
+const EVENT_TEMPLATE: &str = r#"{"name":"a plan","length":4,"tags":["t1"],"paused":["k1"],"lines":[{"text":"one #t","days_before":3,"phase":"before","subtask":false},{"text":"sub","days_before":null,"phase":"before","subtask":true},{"text":"two","days_before":0,"phase":"start_day","subtask":false},{"text":"three","days_before":1,"phase":"during","subtask":false},{"text":"four","days_before":365,"phase":"after","subtask":false}],"created_at":1}"#;
+
+/// An event template without a length and lines.
+const SHORT_EVENT_TEMPLATE: &str =
+    r#"{"name":"a plan","length":null,"tags":["t1"],"paused":[],"lines":[],"created_at":1}"#;
 
 /// The day written as `text`.
 fn day(text: &str) -> CalDate {
@@ -206,6 +220,63 @@ fn the_stored_text_never_changes() {
     assert_eq!(tables, ["deleted_tasks", "notifications", "settings"]);
 }
 
+/// The templates too: every field, phase and optional value.
+#[test]
+fn the_stored_text_of_templates_never_changes() {
+    let short = TaskTemplate {
+        text: "a text".into(),
+        description: None,
+        due: None,
+        start: None,
+        remind_at: None,
+        rule: None,
+        subtasks: Vec::new(),
+        created_at: 1,
+    };
+    assert_stored_as(&TASK_TEMPLATES, short.clone(), SHORT_TASK_TEMPLATE);
+    let full = TaskTemplate {
+        text: "a text #t".into(),
+        description: Some("a *text*".into()),
+        due: Some(3),
+        start: Some(1),
+        remind_at: Some(RemindAt { hour: 8, minute: 5 }),
+        rule: Some(rules()[0]),
+        subtasks: vec!["one #t".into(), "two".into()],
+        ..short
+    };
+    assert_stored_as(&TASK_TEMPLATES, full, TASK_TEMPLATE);
+    let short = EventTemplate {
+        name: "a plan".into(),
+        length: None,
+        tags: vec!["t1".into()],
+        paused: Vec::new(),
+        lines: Vec::new(),
+        created_at: 1,
+    };
+    assert_stored_as(&EVENT_TEMPLATES, short.clone(), SHORT_EVENT_TEMPLATE);
+    let line = |text: &str, days_before, phase, subtask| TemplateLine {
+        text: text.into(),
+        days_before,
+        phase,
+        subtask,
+    };
+    let full = EventTemplate {
+        length: Some(4),
+        paused: vec!["k1".into()],
+        lines: vec![
+            line("one #t", Some(3), Phase::Before, false),
+            line("sub", None, Phase::Before, true),
+            line("two", Some(0), Phase::StartDay, false),
+            line("three", Some(1), Phase::During, false),
+            line("four", Some(365), Phase::After, false),
+        ],
+        ..short
+    };
+    assert_stored_as(&EVENT_TEMPLATES, full, EVENT_TEMPLATE);
+    let tables = [TASK_TEMPLATES.name(), EVENT_TEMPLATES.name()];
+    assert_eq!(tables, ["task_templates", "event_templates"]);
+}
+
 /// Every other word and rule is stored as it always was.
 #[test]
 fn stored_words_never_change() {
@@ -337,6 +408,23 @@ fn wrong_values_are_errors_that_quote_nothing() {
     assert_refused(&TAGS, TAG, r#""name":"home/garden","#, "");
     assert_refused(&EVENTS, EVENT, r#""2026-11-09""#, "null");
     assert_refused(&EVENTS, EVENT, EVENT, "secret");
+    for (right, wrong) in [
+        (r#""08:05""#, r#""08:06""#),
+        (r#""weekly""#, r#""secret rule""#),
+        (r#""due":3"#, r#""due":"3""#),
+        (r#""text":"a text #t","#, ""),
+        (r#"["one #t","two"]"#, r#"[1]"#),
+    ] {
+        assert_refused(&TASK_TEMPLATES, TASK_TEMPLATE, right, wrong);
+    }
+    for (right, wrong) in [
+        (r#""during""#, r#""secret phase""#),
+        (r#""days_before":365"#, r#""days_before":"x""#),
+        (r#""name":"a plan","#, ""),
+        (r#""paused":["k1"]"#, r#""paused":null"#),
+    ] {
+        assert_refused(&EVENT_TEMPLATES, EVENT_TEMPLATE, right, wrong);
+    }
 }
 
 /// Checks that a book with the record `text` can be loaded, and not after `right` in it was

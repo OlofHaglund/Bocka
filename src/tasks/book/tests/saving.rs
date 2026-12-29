@@ -8,6 +8,7 @@ use super::{
             phases::Phase,
             recurrence::add_days,
             service::{MAX_ACTIVE_TASKS, NewTask},
+            templates::{EventTemplateForm, TaskTemplateForm},
             validation::{CalDate, RemindAt, parse_date},
             views::View,
         },
@@ -37,7 +38,11 @@ fn titled(title: &str) -> NewTask<'_> {
 async fn texts(storage: &Storage) -> Vec<(String, String)> {
     let all = |tx: &crate::storage::file::Reading| {
         let mut texts = Vec::new();
-        for table in ["tasks", "tags", "views", "events"] {
+        let tables = ["tasks", "tags", "views", "events"];
+        for table in tables
+            .into_iter()
+            .chain(["task_templates", "event_templates"])
+        {
             texts.extend(tx.all_texts(table)?);
         }
         Ok::<_, StorageError>(texts)
@@ -93,6 +98,48 @@ async fn nothing_is_saved_after_an_error() {
     });
     assert_eq!(result.await.unwrap_err().code(), "tag_gone");
     assert_eq!(texts(&storage).await, before);
+}
+
+/// Templates are saved too, and a rename that one of them refuses saves nothing, although
+/// the tag, its sub tag and the texts before it had their new names already.
+#[tokio::test]
+async fn a_refused_rename_is_not_saved() {
+    let storage = Storage::in_memory();
+    let long = format!("{} #a", "x".repeat(197));
+    let made = change(&storage, move |book| {
+        let task = book.create_task(&titled("one #a/b"), AT)?;
+        let tag = book.tags.iter().find(|(_, tag)| tag.name == "a");
+        let tag = tag.map(|(id, _)| id.to_owned()).unwrap();
+        for (text, subtasks) in [("short #a", ""), ("last", long.as_str())] {
+            let form = TaskTemplateForm {
+                text,
+                subtasks,
+                ..TaskTemplateForm::default()
+            };
+            book.save_task_template("", &form, AT)?;
+        }
+        let form = EventTemplateForm {
+            name: "plan",
+            tags: &tag,
+            tasks: "go #a",
+            ..EventTemplateForm::default()
+        };
+        book.save_event_template("", &form, AT)?;
+        Ok::<_, TaskError>((task, tag))
+    });
+    let (_, tag) = made.await.unwrap();
+    let before = texts(&storage).await;
+    assert_eq!(before.len(), 1 + 2 + 2 + 1);
+    let id = tag.clone();
+    let refused = change(&storage, move |book| book.rename_tag(&id, "ab")).await;
+    assert_eq!(refused.unwrap_err().code(), "tag_template");
+    assert_eq!(texts(&storage).await, before);
+    change(&storage, move |book| book.rename_tag(&tag, "A"))
+        .await
+        .unwrap();
+    let after = texts(&storage).await;
+    let words = after.iter().filter(|(_, text)| text.contains("#A\""));
+    assert_eq!(words.count(), 3);
 }
 
 /// A record with a value that could not be read again is refused, and with it the whole
