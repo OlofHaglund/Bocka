@@ -8,7 +8,6 @@ use super::{
     super::{
         api::TagView,
         error::TaskError,
-        tag_store::{MAX_NEW_TAGS_PER_WINDOW, MAX_TAGS, SEARCH_LIMIT, TAG_RATE_WINDOW_SECS},
         tags::{
             TAG_SEPARATOR, TAGS_PER_TASK, TagError, ancestor_names, is_tag_prefix, name_key,
             parent_name, validate_tag_name,
@@ -19,6 +18,18 @@ use super::{
     records::Tag,
 };
 use crate::clock::SECOND;
+
+/// Most tags the instance can have.
+pub const MAX_TAGS: i64 = 100;
+
+/// Most new tags that can be created within [`TAG_RATE_WINDOW_SECS`].
+pub const MAX_NEW_TAGS_PER_WINDOW: i64 = 20;
+
+/// Length of the rolling window for new tags, in seconds.
+pub const TAG_RATE_WINDOW_SECS: i64 = 60;
+
+/// Most entries `search` returns.
+pub const SEARCH_LIMIT: i64 = 8;
 
 /// True when the tag with the key `key` is a sub tag, at any level, of the one with `parent`.
 fn is_under(key: &str, parent: &str) -> bool {

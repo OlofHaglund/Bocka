@@ -3,9 +3,10 @@
 //! are tested in `tests/old_events.rs`. The old events lie in 2020, so the real clock
 //! does not matter.
 
+use crate::auth::tests::data::{add, insert_tag, link};
+use crate::storage::file::Storage;
 use axum::http::StatusCode;
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
 use super::{
     Call, api, enc, login,
@@ -13,11 +14,7 @@ use super::{
     send,
     sub_tags::{links, pane},
 };
-use crate::tasks::{
-    api::GetTaskDetail,
-    event_api::CreateEvent,
-    tests::{add, insert_tag, link},
-};
+use crate::tasks::{api::GetTaskDetail, event_api::CreateEvent};
 
 /// Creates an event over HTTP, as the dialog does; returns its handle.
 pub(super) async fn event(
@@ -52,11 +49,12 @@ async fn pane_events(router: &axum::Router, token: &str, path: &str) -> Vec<Stri
 
 /// EV004: an event made in the past opens and is in the pane while it is open; no other
 /// page lists it. An event ahead is listed everywhere.
-#[sqlx::test]
-async fn a_past_event_is_only_in_the_pane_of_its_own_page(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, tag) = insert_tag(&pool, "trip").await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn a_past_event_is_only_in_the_pane_of_its_own_page() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "trip").await;
+    let router = super::app(&storage);
     let past = event(&router, &token, "Past", ("2020-01-01", "2020-01-05"), &tag).await;
     let next = event(&router, &token, "Next", ("2090-01-01", "2090-01-05"), &tag).await;
     let link_to = |handle: &str| format!("/?view=event:{handle}");
@@ -69,7 +67,7 @@ async fn a_past_event_is_only_in_the_pane_of_its_own_page(pool: PgPool) {
     let r = send(&router, Call::get(&link_to(&past)).session(&token)).await;
     assert!(markup(&r.body).contains("<h2>Past</h2>"));
     // An open task of its own brings it back on every page.
-    let (other, other_tag) = insert_tag(&pool, "other").await;
+    let other_tag = insert_tag(&storage, "other").await;
     let left = event(
         &router,
         &token,
@@ -78,8 +76,8 @@ async fn a_past_event_is_only_in_the_pane_of_its_own_page(pool: PgPool) {
         &other_tag,
     )
     .await;
-    let (task, _) = add(&pool, "Pay", None, None).await;
-    link(&pool, task, other).await;
+    let task = add(&storage, "Pay", None, None).await;
+    link(&storage, task, &other_tag).await;
     for path in ["/", "/settings", "/templates"] {
         let shown = pane_events(&router, &token, path).await;
         assert_eq!(shown, [link_to(&next), link_to(&left)], "{path}");
@@ -88,13 +86,14 @@ async fn a_past_event_is_only_in_the_pane_of_its_own_page(pool: PgPool) {
 
 /// EV004: the detail of a task still has the phase of every event it is part of, hidden
 /// ones included, and the backup has the hidden event.
-#[sqlx::test]
-async fn hidden_events_are_in_the_detail_and_the_backup(pool: PgPool) {
-    let token = login(&pool).await;
-    let (id, tag) = insert_tag(&pool, "trip").await;
-    let (task, handle) = add(&pool, "Pack", None, None).await;
-    link(&pool, task, id).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn hidden_events_are_in_the_detail_and_the_backup() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "trip").await;
+    let handle = add(&storage, "Pack", None, None).await;
+    link(&storage, &handle, &tag).await;
+    let router = super::app(&storage);
     let past = event(&router, &token, "Past", ("2020-01-01", "2020-01-05"), &tag).await;
     let next = event(&router, &token, "Next", ("2090-01-01", "2090-01-05"), &tag).await;
     assert_eq!(

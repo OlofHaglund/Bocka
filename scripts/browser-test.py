@@ -13,10 +13,10 @@ Usage:
 
 Run it before a release and after changes to the pages (design/release.md).
 
-It starts the built app on a free port with a throwaway database in the dev
-Postgres container (start that first: scripts/db.sh up) and drives a headless
+It starts the built app on a free port with a new data file and drives a headless
 Firefox with an empty profile over Marionette, the remote protocol built into
-Firefox. Clicks, keys and pointer moves are sent as input to the browser, not as
+Firefox. A small tool, examples/edit-test-data.rs, which cargo builds at the start of
+every run, changes the data file so that no scenario has to wait for minutes. Clicks, keys and pointer moves are sent as input to the browser, not as
 JavaScript events; JavaScript is used to look at the page, and the one exception
 (dropping with the mouse, see `drag_with_mouse`) is explained there. `description`
 also makes the page's requests fail for a moment, and keeps a link from opening.
@@ -32,11 +32,11 @@ and so do panics in the server log. The exit status is 1 if anything FAILed, 2 i
 the test could not run, 130 after Ctrl-C.
 
 Isolation: the binary and the site files are copied to a temporary directory in
-target/ first (a rebuild can't change them during the run), which also holds the
-Firefox profile and its home directory. The owner password is random. The app, Firefox,
-the directory and the database are always removed at the end, and nothing else.
+target/ first (a rebuild can't change them during the run), which also holds the data
+file, the Firefox profile and its home directory. The owner password is random. The app,
+Firefox and the directory are always removed at the end, and nothing else.
 
-Needs: Python 3 (standard library only), firefox, podman.
+Needs: Python 3 (standard library only), cargo, firefox; podman only for --build.
 """
 
 import argparse
@@ -76,7 +76,7 @@ ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 
 
 class CannotRun(Exception):
-    """The test can't run at all (no build, no database, no browser)."""
+    """The test can't run at all (no build, no browser)."""
 
 
 class CheckFailed(Exception):
@@ -95,7 +95,7 @@ class MarionetteError(Exception):
         self.kind = kind
 
 
-# ---- the app, its database and Firefox ----------------------------------------
+# ---- the app, its data and Firefox --------------------------------------------
 
 
 def run_quiet(command, **kwargs):
@@ -166,78 +166,49 @@ def newest_build():
     return binary, site
 
 
-class Database:
-    """A throwaway database in the dev Postgres container of scripts/db.sh."""
+def build_data_tool():
+    """Builds the tool that changes the data file; it is no part of the app."""
+    command = ["cargo", "build", "--quiet", "--features", "ssr", "--example", "edit-test-data"]
+    if subprocess.run(command, cwd=ROOT).returncode != 0:
+        raise CannotRun("the tool examples/edit-test-data.rs could not be built")
+    return ROOT / "target" / "debug" / "examples" / "edit-test-data"
 
-    def __init__(self):
-        # Read .env as scripts/db.sh does: by the shell. Nothing of it is printed.
-        names = ["POSTGRES_USER", "POSTGRES_PASSWORD", "DB_PORT", "DB_CTR"]
-        script = 'set -a; . "$0"; set +a; for n; do printf "%s\\0" "${!n}"; done'
-        env_file = ROOT / ".env"
-        if not env_file.is_file():
-            raise CannotRun(".env not found (see README: cp .env.example .env)")
-        out = run_quiet(["bash", "-c", script, str(env_file), *names])
-        values = dict(zip(names, out.stdout.split("\0")))
-        self.user, self.password = values["POSTGRES_USER"], values["POSTGRES_PASSWORD"]
-        if not self.user or not self.password:
-            raise CannotRun("POSTGRES_USER and POSTGRES_PASSWORD must be set in .env")
-        self.port = values["DB_PORT"] or "5432"
-        self.container = values["DB_CTR"] or "bocka-db"
-        self.name = f"bocka_browser_test_{secrets.token_hex(6)}"
-        self.created = False
 
-    def _psql(self, sql, database="postgres"):
-        """Runs one statement; psql's own error text never holds the password."""
-        command = ["podman", "exec", self.container, "psql", "-U", self.user]
-        return run_quiet([*command, "-d", database, "-v", "ON_ERROR_STOP=1", "-qc", sql])
+class Data:
+    """The data file of this run, changed while the app runs."""
 
-    def create(self):
-        """Creates the database; the caller calls `drop` whatever happens next."""
-        self.created = True
-        result = self._psql(f'CREATE DATABASE "{self.name}"')
+    def __init__(self, work, tool):
+        self.file = work / "bocka.redb"
+        self.tool = shutil.copy2(tool, work / "edit-test-data")
+
+    def _edit(self, *command):
+        result = run_quiet([str(self.tool), str(self.file), *command])
         if result.returncode != 0:
-            self.created = False
-            raise CannotRun(
-                f"cannot create a database in container {self.container} "
-                f"(scripts/db.sh up?): {result.stderr.strip()[:300]}"
-            )
+            raise CheckFailed(f"could not change the data ({command[0]}): {result.stderr.strip()[:300]}")
 
     def age_records(self):
-        """Makes everything an hour older, in the database of this run only.
+        """Makes everything an hour older.
 
         The app limits how much can be created per minute (5 views and events, 20
         tasks, 20 tags), and a run needs more; waiting would take minutes. The order
         of the records stays the same.
         """
-        for table in ("views", "events", "tasks", "tags"):
-            result = self._psql(f"UPDATE {table} SET created_at = created_at - interval '1 hour'", self.name)
-            if result.returncode != 0:
-                raise CheckFailed(f"could not change {table}: {result.stderr.strip()[:300]}")
+        self._edit("age")
 
-    def change_timers(self, values):
-        """Changes the timers that run or have ended (TK013), in the database of this
-        run only, so that no scenario has to wait for a whole minute."""
-        sql = f"UPDATE task_timers SET {values} WHERE ends_at IS NOT NULL OR ended_at IS NOT NULL"
-        result = self._psql(sql, self.name)
-        if result.returncode != 0:
-            raise CheckFailed(f"could not change the timers: {result.stderr.strip()[:300]}")
+    def end_timers(self, after):
+        """Lets the running timers (TK013) end in `after` seconds, so that no scenario
+        has to wait for a whole minute."""
+        self._edit("end-timers", str(after))
 
-    def drop(self):
-        """Drops the database of this run, if it was made."""
-        if self.created:
-            result = self._psql(f'DROP DATABASE IF EXISTS "{self.name}" WITH (FORCE)')
-            if result.returncode != 0:
-                print(f"WARNING: could not drop database {self.name}: {result.stderr.strip()[:300]}")
-
-    def url(self):
-        """The connection string for the app. Secret: only for its environment."""
-        return f"postgres://{self.user}:{self.password}@127.0.0.1:{self.port}/{self.name}"
+    def refuse_timers(self):
+        """Marks the ended timers as if their actions had met the limit of tasks."""
+        self._edit("refuse-timers")
 
 
 class App:
     """The server under test, running from copies of the binary and the site."""
 
-    def __init__(self, work, binary, site, database):
+    def __init__(self, work, binary, site, data):
         shutil.copy2(binary, work / "bocka")
         self.site = shutil.copytree(site, work / "site")
         with socket.socket() as probe:
@@ -248,8 +219,7 @@ class App:
         self.log_path = work / "server.log"
         self.environment = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "DATABASE_URL": database.url(),
-            "DATA_FILE": str(work / "bocka.redb"),
+            "DATA_FILE": str(data.file),
             "LEPTOS_SITE_ADDR": f"127.0.0.1:{self.port}",
             "LEPTOS_SITE_ROOT": str(work / "site"),
             "LEPTOS_OUTPUT_NAME": "bocka",
@@ -259,7 +229,7 @@ class App:
         self.start()
 
     def start(self):
-        """Starts the server, always on the same port and with the same database."""
+        """Starts the server, always on the same port and with the same data."""
         with open(self.log_path, "ab") as log:
             # The directory has no .env, so the app can't pick up the project's.
             self.process = subprocess.Popen(
@@ -677,7 +647,7 @@ class Browser:
         self.hydrated()
 
     def reload(self):
-        """Reloads: what is shown now comes from the database."""
+        """Reloads: what is shown now comes from the server."""
         self.command("WebDriver:Refresh")
         self.hydrated()
 
@@ -754,9 +724,9 @@ class Browser:
 class Run:
     """The state of one run: the app, the browser, the results."""
 
-    def __init__(self, app, browser, database):
+    def __init__(self, app, browser, data):
         self.app = app
-        self.database = database
+        self.data = data
         self.b = browser
         self.password = secrets.token_hex(16)
         self.scenario = ""
@@ -795,7 +765,7 @@ class Run:
         self.scenario = name
         complete = True
         try:
-            self.database.age_records()
+            self.data.age_records()
             scenario(self)
         except StopScenario:
             complete = False
@@ -862,14 +832,14 @@ class Run:
 
     def add_view(self, session, name, tag_handles, **conditions):
         """Creates a custom view over HTTP."""
-        self.database.age_records()
+        self.data.age_records()
         fields = dict.fromkeys(["start_from", "start_to", "due_from", "due_to", "window_basis", "window_days"], "")
         fields |= {"name": name, "tags": tag_handles, "match_mode": "any"} | conditions
         return self.app.call("create_view", session, **fields)["id"]
 
     def add_event(self, session, name, tag_handles, start="2031-05-01", end="2031-05-04"):
         """Creates an event over HTTP; returns its handle."""
-        self.database.age_records()
+        self.data.age_records()
         return self.app.call("create_event", session, name=name, tags=tag_handles, pauses="",
                              start_date=start, end_date=end)["id"]
 
@@ -1524,8 +1494,7 @@ def timers(t):
             again, so it knows when. It isn't touched by this afterwards."""
             for name in titles:
                 t.app.call("start_timer", session, task=handle[name], minutes=5)
-            t.database.change_timers(
-                f"ends_at = CASE WHEN ended_at IS NULL THEN now() + interval '{after} seconds' END")
+            t.data.end_timers(after)
             b.reload()
             for name in titles:
                 b.wait(f"the time left of {name}", in_row, name)
@@ -1618,7 +1587,7 @@ def timers(t):
             b.reload()
             b.wait_equal("the same after a reload", [f"Time is up: {hostile}"], popup_titles)
         with t.step("the popup says why the actions were not run"):
-            t.database.change_timers("failed = 'task_limit'")
+            t.data.refuse_timers()
             b.reload()
             b.wait("the reason", f"{popup}.some((line) => text(line).includes('Its actions were not run: You have reached'))")
             b.click("×", press, hostile, "×")
@@ -1696,7 +1665,7 @@ def more_actions(t):
         def ends_soon(after):
             """The timer ends in `after` seconds; the open page knows that."""
             t.app.call("start_timer", session, task=handle, minutes=5)
-            t.database.change_timers(f"ends_at = now() + interval '{after} seconds', ended_at = NULL")
+            t.data.end_timers(after)
             b.reload()
 
         with t.step("each type shows only its own fields, is saved and is there after a reload"):
@@ -3263,13 +3232,9 @@ def phase_moves(t):
     t.app.call("set_task_parent", session, task=handles["Child"], parent=handles["Target"])
     # Mover fits Before (the day before the start); Repeater too, and repeats weekly.
     day_before = (start - datetime.timedelta(days=1)).isoformat()
-    sql = (f"UPDATE tasks SET due_date = '{day_before}' WHERE public_id IN "
-           f"('{handles['Mover']}', '{handles['Repeater']}');"
-           f"INSERT INTO task_recurrence (task_id, kind, n, unit, anchor) SELECT id, 'interval', 7, 'day', "
-           f"'{day_before}' FROM tasks WHERE public_id = '{handles['Repeater']}'")
-    result = t.database._psql(sql, t.database.name)
-    if result.returncode != 0:
-        raise CheckFailed(f"could not prepare the tasks: {result.stderr.strip()[:300]}")
+    t.app.call("update_task_dates", session, task=handles["Mover"], due_date=day_before, start_date="")
+    t.app.call("update_task_dates", session, task=handles["Repeater"], due_date=day_before, start_date="",
+               recur="interval", recur_n=7, recur_unit="day")
     trip = t.add_event(session, "Moving trip", tag, start.isoformat(), end.isoformat())
     other = t.add_event(session, "Other trip", tag, start.isoformat(), end.isoformat())
     banner = "all('.move-banner span').map(text)[0]"
@@ -3814,26 +3779,24 @@ def test(options, undo):
             raise CannotRun("`scripts/docs.sh` failed")
         if subprocess.run(["cargo", "leptos", "build"], cwd=ROOT).returncode != 0:
             raise CannotRun("`cargo leptos build` failed")
-    for tool in ("firefox", "podman"):
-        if not shutil.which(tool):
-            raise CannotRun(f"{tool} is not installed")
+    if not shutil.which("firefox"):
+        raise CannotRun("firefox is not installed")
+    tool = build_data_tool()
     binary, site = newest_build()
     print(f"testing {binary.relative_to(ROOT)}")
     started = time.monotonic()
     # Not in /tmp, which is often in memory: a debug build alone is 400 MB.
     work = pathlib.Path(tempfile.mkdtemp(prefix="bocka-browser-test-", dir=ROOT / "target"))
     undo.append(lambda: shutil.rmtree(work, ignore_errors=True))
-    database = Database()
-    undo.append(database.drop)
-    database.create()
-    app = App(work, binary, site, database)
+    data = Data(work, tool)
+    app = App(work, binary, site, data)
     undo.append(app.stop)
     browser = Browser(work, app)
     undo.append(lambda: stop_group(browser.process))
     app.wait_ready()
     browser.connect()
 
-    t = Run(app, browser, database)
+    t = Run(app, browser, data)
     if t.run("setup", setup):
         for scenario in options.scenarios:
             t.run(scenario.__name__, scenario)

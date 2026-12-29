@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
 
+pub use super::book::delete::UNDO_SECS;
 use super::{
     error::TaskError,
     phases::Phase,
@@ -35,10 +36,6 @@ use crate::backup::{
     instant::with_zone,
     v1,
 };
-
-/// How long an undo token works, in seconds. The banner shows for 10 seconds; the
-/// margin covers slow networks.
-pub const UNDO_SECS: i64 = 60;
 
 /// What the undo needs to bring a task back.
 #[derive(Debug, Serialize, Deserialize)]

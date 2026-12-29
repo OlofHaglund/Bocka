@@ -444,3 +444,38 @@ async fn a_file_can_be_opened_while_another_storage_writes() {
     assert_eq!(count(&storage, "n").await, Some(100));
     assert_eq!(count(&other, "n").await, Some(100));
 }
+
+/// Work that writes nothing leaves the file exactly as it is: the background work asks for a
+/// write every few seconds. Nothing is also an error after a change, and removing what isn't
+/// there. Saving a record again as it was is a write.
+#[tokio::test]
+async fn work_without_changes_does_not_touch_the_file() {
+    let folder = TempFolder::new();
+    let storage = Storage::open(&folder.file()).unwrap();
+    save(&storage, "a", "A").await;
+    let bytes = || std::fs::read(folder.file()).unwrap();
+    let before = bytes();
+    for _ in 0..3 {
+        let looked = storage.write(|tx| tx.get(&NOTES, "a"));
+        assert!(looked.await.unwrap().is_some());
+        let removed = storage.write(|tx| tx.remove(&NOTES, "unknown"));
+        assert!(!removed.await.unwrap());
+        // A table that nothing was ever written to.
+        let unused = storage.write(|tx| tx.all_texts("never used"));
+        assert_eq!(unused.await.unwrap(), []);
+        let failed = storage.write(|tx| {
+            tx.put(&NOTES, "b", &note("B"))?;
+            Err::<(), _>(StorageError::Corrupt("test"))
+        });
+        failed.await.unwrap_err();
+    }
+    assert!(bytes() == before);
+    save(&storage, "a", "A").await;
+    assert!(bytes() != before);
+    let removed = storage.write(|tx| tx.remove(&NOTES, "a"));
+    assert!(removed.await.unwrap());
+    assert_eq!(titles(&storage).await, []);
+    drop(storage);
+    let again = Storage::open(&folder.file()).unwrap();
+    assert_eq!(titles(&again).await, [], "a removal alone is saved");
+}

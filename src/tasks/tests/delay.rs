@@ -13,8 +13,8 @@ use super::{
     subtasks::{code, sub},
 };
 use crate::{
-    auth::tests::harness::storage_of,
     reminders::{scheduler::run_once, sender::RecordingPush},
+    storage::file::Storage,
     tasks::{
         delay::{TOMORROW, delay_task, delayed_start},
         error::TaskError,
@@ -382,9 +382,9 @@ async fn the_reminder_is_due_again_on_the_new_day(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
-    let push = RecordingPush::new();
+    let (push, storage) = (RecordingPush::new(), Storage::in_memory());
     let notified = async |now| {
-        run_once(&pool, &storage_of(&pool), &push, Some(now))
+        run_once(&pool, &storage, &push, Some(now))
             .await
             .unwrap()
             .notified

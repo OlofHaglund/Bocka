@@ -4,8 +4,8 @@
 //! 51 subtasks, a recurring subtask or an unknown or malformed parent is refused
 //! with the app's code at its position, and nothing changes.
 
+use crate::storage::file::Storage;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::*;
 use crate::backup::{check::check, format};
@@ -32,22 +32,26 @@ fn child(n: u32, title: &str, parent: u32) -> Value {
 }
 
 /// (title, parent title) of every task, sorted by title.
-async fn links(pool: &PgPool) -> Vec<(String, Option<String>)> {
-    sqlx::query_as(
-        "SELECT t.title, p.title FROM tasks t LEFT JOIN tasks p ON p.id = t.parent_id
-          ORDER BY t.title",
-    )
-    .fetch_all(pool)
+async fn links(storage: &Storage) -> Vec<(String, Option<String>)> {
+    data::look(storage, |book| {
+        let parent = |id: &str| book.tasks.get(id).map(|task| task.title.clone());
+        let tasks = book.tasks.iter();
+        let mut links: Vec<_> = tasks
+            .map(|(_, task)| (task.title.clone(), task.parent.as_deref().and_then(parent)))
+            .collect();
+        links.sort();
+        links
+    })
     .await
-    .unwrap()
 }
 
 /// TK009: a file whose subtasks come before their parent restores with the
 /// links; the export carries `parent` (the parent's id) only on subtasks; export,
 /// restore, export is stable.
-#[sqlx::test]
-async fn parents_round_trip_in_any_order(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn parents_round_trip_in_any_order() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let f = file(
         vec![],
         vec![
@@ -66,7 +70,7 @@ async fn parents_round_trip_in_any_order(pool: PgPool) {
         reply.location()
     );
     assert_eq!(
-        links(&pool).await,
+        links(&storage).await,
         [
             ("kid-a".into(), Some("parent".into())),
             ("kid-b".into(), Some("parent".into())),
@@ -89,9 +93,10 @@ async fn parents_round_trip_in_any_order(pool: PgPool) {
 
 /// TK009-A1, A3: broken parents are refused with their code at their position
 /// by the checker and by the restore, and nothing changes.
-#[sqlx::test]
-async fn broken_parents_are_refused_at_their_position(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn broken_parents_are_refused_at_their_position() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = restore(&router, Restore::new(&token, bytes(&small()))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
     let before = exported(&router, &token).await;
@@ -181,9 +186,10 @@ async fn broken_parents_are_refused_at_their_position(pool: PgPool) {
 }
 
 /// TK009: 50 subtasks of one parent and `null` as parent restore.
-#[sqlx::test]
-async fn fifty_subtasks_and_null_parent_restore(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn fifty_subtasks_and_null_parent_restore() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let mut tasks = vec![task(1, "parent")];
     tasks.extend((0..50).map(|i| child(200 + i, &format!("kid {i}"), 1)));
     let mut plain = task(2, "plain");
@@ -197,9 +203,7 @@ async fn fifty_subtasks_and_null_parent_restore(pool: PgPool) {
         "{}",
         reply.location()
     );
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks WHERE parent_id IS NOT NULL")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(n, 50);
+    let kids = data::tasks(&storage).await;
+    let kids = kids.iter().filter(|(_, task)| task.parent == Some(id(101)));
+    assert_eq!(kids.count(), 50);
 }

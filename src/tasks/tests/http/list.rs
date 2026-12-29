@@ -1,15 +1,13 @@
 //! HTTP tests for `list_tasks` (TK002, VL001), the caching headers, and the set of
 //! registered server functions (VL001-A4).
 
+use crate::auth::tests::data::{add, complete_at, date_in};
+use crate::storage::file::Storage;
 use axum::http::{StatusCode, header};
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
-use super::{Call, MALFORMED, db_date, invalid_cookies, login, send};
-use crate::tasks::{
-    api::{CreateTask, ListTasks, SetTaskCompleted},
-    tests::{add, complete_at},
-};
+use super::{Call, MALFORMED, invalid_cookies, login, send};
+use crate::tasks::api::{CreateTask, ListTasks, SetTaskCompleted};
 
 /// A read-only `list_tasks` call (no `Origin` needed) asking for JSON.
 fn list_call(body: impl Into<String>) -> Call<'static> {
@@ -20,11 +18,12 @@ fn list_call(body: impl Into<String>) -> Call<'static> {
 
 /// TK002-A3, VL001: `list_tasks` without a valid session answers 401, with no
 /// rows and no title text, for every kind of invalid cookie.
-#[sqlx::test]
-async fn list_without_a_valid_session_is_401_with_no_rows(pool: PgPool) {
-    add(&pool, "TOPSECRET-TITLE", None, None).await;
-    let cookies = invalid_cookies(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn list_without_a_valid_session_is_401_with_no_rows() {
+    let storage = Storage::in_memory();
+    add(&storage, "TOPSECRET-TITLE", None, None).await;
+    let cookies = invalid_cookies(&storage).await;
+    let router = super::app(&storage);
     for cookie in cookies {
         let mut call = list_call("view=all");
         if let Some(c) = &cookie {
@@ -43,12 +42,13 @@ async fn list_without_a_valid_session_is_401_with_no_rows(pool: PgPool) {
 
 /// TK002: `list_tasks` called with extra fields (`user_id`, `id`, `all=true`)
 /// returns the same as without them, in every view.
-#[sqlx::test]
-async fn list_ignores_extra_fields(pool: PgPool) {
-    let token = login(&pool).await;
-    add(&pool, "ALPHA-one", None, None).await;
-    add(&pool, "BRAVO-two", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn list_ignores_extra_fields() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    add(&storage, "ALPHA-one", None, None).await;
+    add(&storage, "BRAVO-two", None, None).await;
+    let router = super::app(&storage);
     for view in ["today", "tomorrow", "all"] {
         let plain = send(&router, list_call(format!("view={view}")).session(&token)).await;
         assert!(
@@ -74,16 +74,17 @@ async fn list_ignores_extra_fields(pool: PgPool) {
 
 /// VL001: the three views return their own tasks as JSON, `today` equals the date
 /// in the zone of the `tz` cookie, and the response has `active` and `completed`.
-#[sqlx::test]
-async fn list_returns_the_view_and_todays_date_in_the_zone(pool: PgPool) {
-    let token = login(&pool).await;
-    let today = db_date(&pool, "UTC", 0).await;
-    let tomorrow = db_date(&pool, "UTC", 1).await;
-    add(&pool, "due-today", Some(&today), None).await;
-    add(&pool, "due-tomorrow", Some(&tomorrow), None).await;
-    let (id, _) = add(&pool, "done-today", Some(&today), None).await;
-    complete_at(&pool, id, "now").await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn list_returns_the_view_and_todays_date_in_the_zone() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let today = date_in("UTC", 0);
+    let tomorrow = date_in("UTC", 1);
+    add(&storage, "due-today", Some(&today), None).await;
+    add(&storage, "due-tomorrow", Some(&tomorrow), None).await;
+    let id = add(&storage, "done-today", Some(&today), None).await;
+    complete_at(&storage, id, "now").await;
+    let router = super::app(&storage);
     let t = send(&router, list_call("view=today").session(&token)).await;
     assert!(t.status.is_success(), "{}", t.body);
     assert!(t.body.contains("due-today") && !t.body.contains("due-tomorrow"));
@@ -100,7 +101,7 @@ async fn list_returns_the_view_and_todays_date_in_the_zone(pool: PgPool) {
 
     // The zone of the cookie decides `today`.
     for zone in ["Pacific/Kiritimati", "Etc/GMT+12"] {
-        let want = db_date(&pool, zone, 0).await;
+        let want = date_in(zone, 0);
         let reply = send(&router, list_call("view=all").session(&token).tz(zone)).await;
         assert!(
             reply.body.contains(&format!("\"today\":\"{want}\"")),
@@ -112,11 +113,12 @@ async fn list_returns_the_view_and_todays_date_in_the_zone(pool: PgPool) {
 
 /// VL001-A3: hostile, duplicate or missing `tz` cookies fall back to UTC: no 500,
 /// `today` is the UTC date.
-#[sqlx::test]
-async fn hostile_tz_cookies_fall_back_to_utc(pool: PgPool) {
-    let token = login(&pool).await;
-    let utc = db_date(&pool, "UTC", 0).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn hostile_tz_cookies_fall_back_to_utc() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let utc = date_in("UTC", 0);
+    let router = super::app(&storage);
     let long = "A".repeat(4000);
     for tz in [
         "Europe/Nowhere",
@@ -158,13 +160,14 @@ async fn hostile_tz_cookies_fall_back_to_utc(pool: PgPool) {
 /// VL001-A1, A2: `view` values `Today`, `ALL`, ` all`, `all OR 1=1`, `user:5`,
 /// `../..`, `%00`, `<script>`, empty and a long value behave as Today and give no
 /// 500.
-#[sqlx::test]
-async fn hostile_view_values_behave_as_today(pool: PgPool) {
-    let token = login(&pool).await;
-    let today = db_date(&pool, "UTC", 0).await;
-    add(&pool, "T-today", Some(&today), None).await;
-    add(&pool, "T-nodate", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn hostile_view_values_behave_as_today() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let today = date_in("UTC", 0);
+    add(&storage, "T-today", Some(&today), None).await;
+    add(&storage, "T-nodate", None, None).await;
+    let router = super::app(&storage);
     let long = "a".repeat(8000);
     for view in [
         "Today",
@@ -200,11 +203,12 @@ async fn hostile_view_values_behave_as_today(pool: PgPool) {
 
 /// VL001-A2: a 1 MB `view` is stopped by the body limit: a 400 with the fixed
 /// text.
-#[sqlx::test]
-async fn oversized_view_is_not_a_server_error(pool: PgPool) {
-    let token = login(&pool).await;
+#[tokio::test]
+async fn oversized_view_is_not_a_server_error() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
     let reply = send(
-        &super::app(&pool),
+        &super::app(&storage),
         list_call(format!("view={}", "a".repeat(1_000_000))).session(&token),
     )
     .await;
@@ -214,12 +218,13 @@ async fn oversized_view_is_not_a_server_error(pool: PgPool) {
 
 /// VL001-A2: a repeated `view=` field is refused with a 400 and the fixed text: no
 /// list is returned.
-#[sqlx::test]
-async fn repeated_view_fields_are_a_bad_request(pool: PgPool) {
-    let token = login(&pool).await;
-    add(&pool, "TOPSECRET-TITLE", None, None).await;
+#[tokio::test]
+async fn repeated_view_fields_are_a_bad_request() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    add(&storage, "TOPSECRET-TITLE", None, None).await;
     let reply = send(
-        &super::app(&pool),
+        &super::app(&storage),
         list_call("view=all&view=tomorrow").session(&token),
     )
     .await;
@@ -228,11 +233,12 @@ async fn repeated_view_fields_are_a_bad_request(pool: PgPool) {
 }
 
 /// TK002-A6: error responses contain no SQL text or row data.
-#[sqlx::test]
-async fn error_responses_leak_nothing(pool: PgPool) {
-    let token = login(&pool).await;
-    add(&pool, "TOPSECRET-TITLE", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn error_responses_leak_nothing() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    add(&storage, "TOPSECRET-TITLE", None, None).await;
+    let router = super::app(&storage);
     for call in [
         list_call("view=all"),
         list_call("view=all").session("garbage"),
@@ -258,11 +264,12 @@ async fn error_responses_leak_nothing(pool: PgPool) {
 /// TK002-A5, VL001-A5: the authenticated `/` (any query), the redirects of the
 /// state-changing functions (success and failure), and the `list_tasks` responses
 /// (also anonymous) are `private, no-store`.
-#[sqlx::test]
-async fn private_responses_are_not_cacheable(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "x", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn private_responses_are_not_cacheable() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "x", None, None).await;
+    let router = super::app(&storage);
     let want = "private, no-store";
     for path in [
         "/",
@@ -298,19 +305,21 @@ async fn private_responses_are_not_cacheable(pool: PgPool) {
 }
 
 /// TK002: logged-out `GET /` still redirects to `/login`.
-#[sqlx::test]
-async fn logged_out_home_redirects_to_login(pool: PgPool) {
-    super::login(&pool).await; // sets the password, so the instance is set up
-    let reply = send(&super::app(&pool), Call::get("/")).await;
+#[tokio::test]
+async fn logged_out_home_redirects_to_login() {
+    let storage = Storage::in_memory();
+    super::login(&storage).await; // sets the password, so the instance is set up
+    let reply = send(&super::app(&storage), Call::get("/")).await;
     assert!(super::redirects_to(&reply, "/login"), "{:?}", reply.status);
 }
 
 /// VL001-A4, VL002, TA001: the registered server functions of the task area are
 /// exactly the specified ones (nothing for listing or editing views and
 /// tags), and no route with such names answers.
-#[sqlx::test]
-async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
-    let router = super::app(&pool);
+#[tokio::test]
+async fn no_server_function_or_route_for_inactive_pane_controls() {
+    let storage = Storage::in_memory();
+    let router = super::app(&storage);
     let paths: Vec<String> = leptos::server_fn::axum::server_fn_paths()
         .map(|(p, _)| p.to_string())
         .collect();
@@ -395,7 +404,7 @@ async fn no_server_function_or_route_for_inactive_pane_controls(pool: PgPool) {
             "missing server function {name}"
         );
     }
-    let token = login(&pool).await;
+    let token = login(&storage).await;
     for name in [
         "pin_view",
         "unpin_view",

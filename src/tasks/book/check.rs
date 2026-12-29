@@ -5,11 +5,11 @@ use super::{
     super::{
         error::TaskError,
         recurrence::{Pause, next_due, next_due_until, shifted_start},
-        service::MAX_ACTIVE_TASKS,
         subtasks::check_completion,
         validation::{CalDate, parse_date},
     },
     Book, Moment,
+    create::MAX_ACTIVE_TASKS,
     records::Repeat,
 };
 

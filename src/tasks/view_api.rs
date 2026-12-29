@@ -29,20 +29,23 @@ pub async fn create_view(
     window_basis: String,
     window_days: String,
 ) -> Result<ViewLink, ServerFnError> {
-    use crate::tasks::{custom_views::ViewForm, http, view_store};
+    use crate::tasks::{custom_views::ViewForm, http};
     let caller = http::begin_api().await?;
-    let form = ViewForm {
-        name: &name,
-        match_mode: &match_mode,
-        tags: &tags,
-        start_from: &start_from,
-        start_to: &start_to,
-        due_from: &due_from,
-        due_to: &due_to,
-        window_basis: &window_basis,
-        window_days: &window_days,
-    };
-    view_store::create_view(&caller.state.pool, &form, None)
+    caller
+        .change(move |book, now| {
+            let form = ViewForm {
+                name: &name,
+                match_mode: &match_mode,
+                tags: &tags,
+                start_from: &start_from,
+                start_to: &start_to,
+                due_from: &due_from,
+                due_to: &due_to,
+                window_basis: &window_basis,
+                window_days: &window_days,
+            };
+            book.create_view(&form, now.at)
+        })
         .await
         .map_err(http::reject)
 }
@@ -51,9 +54,10 @@ pub async fn create_view(
 /// Anything that is not a custom view is `view_gone`. Read-only; needs a session.
 #[server]
 pub async fn get_view(view: String) -> Result<ViewDetail, ServerFnError> {
-    use crate::tasks::{http, view_store};
+    use crate::tasks::http;
     let caller = http::read_caller().await?;
-    view_store::get_view(&caller.state.pool, &view)
+    caller
+        .read(move |book, _| book.get_view(&view))
         .await
         .map_err(http::reject)
 }
@@ -76,20 +80,23 @@ pub async fn update_view(
     window_basis: String,
     window_days: String,
 ) -> Result<ViewLink, ServerFnError> {
-    use crate::tasks::{custom_views::ViewForm, http, view_store};
+    use crate::tasks::{custom_views::ViewForm, http};
     let caller = http::begin_api().await?;
-    let form = ViewForm {
-        name: &name,
-        match_mode: &match_mode,
-        tags: &tags,
-        start_from: &start_from,
-        start_to: &start_to,
-        due_from: &due_from,
-        due_to: &due_to,
-        window_basis: &window_basis,
-        window_days: &window_days,
-    };
-    view_store::update_view(&caller.state.pool, &view, &form)
+    caller
+        .change(move |book, _| {
+            let form = ViewForm {
+                name: &name,
+                match_mode: &match_mode,
+                tags: &tags,
+                start_from: &start_from,
+                start_to: &start_to,
+                due_from: &due_from,
+                due_to: &due_to,
+                window_basis: &window_basis,
+                window_days: &window_days,
+            };
+            book.update_view(&view, &form)
+        })
         .await
         .map_err(http::reject)
 }

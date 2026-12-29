@@ -10,6 +10,9 @@ use std::collections::HashMap;
 
 use sqlx::{PgConnection, PgPool};
 
+pub use super::book::tags::{
+    MAX_NEW_TAGS_PER_WINDOW, MAX_TAGS, SEARCH_LIMIT, TAG_RATE_WINDOW_SECS,
+};
 use super::{
     api::TagView,
     error::TaskError,
@@ -17,15 +20,6 @@ use super::{
     tags::{TAGS_PER_TASK, TagError, ancestor_names, is_tag_prefix, name_key, validate_tag_name},
     validation::parse_handle,
 };
-
-/// Most tags the instance can have.
-pub const MAX_TAGS: i64 = 100;
-/// Most new tags that can be created within [`TAG_RATE_WINDOW_SECS`].
-pub const MAX_NEW_TAGS_PER_WINDOW: i64 = 20;
-/// Length of the rolling window for new tags, in seconds.
-pub const TAG_RATE_WINDOW_SECS: i64 = 60;
-/// Most entries `search` returns.
-pub const SEARCH_LIMIT: i64 = 8;
 
 /// One tag row as selected: handle and display name.
 type TagRow = (String, String);

@@ -25,6 +25,7 @@ mod template_subtasks;
 mod templates;
 mod timers;
 
+use crate::storage::file::Storage;
 use axum::{
     Router,
     body::Body,
@@ -32,7 +33,6 @@ use axum::{
     http::{Request, header},
 };
 use serde_json::{Value, json};
-use sqlx::PgPool;
 use tower::ServiceExt;
 
 use crate::{
@@ -40,13 +40,16 @@ use crate::{
         instance::OWNER,
         service,
         session::SESSIONS,
-        tests::harness::{
-            Call, HOST, REQUEST_TIMEOUT, Reply, send, state_of, storage_of, stored_texts,
+        tests::{
+            data,
+            harness::{Call, HOST, REQUEST_TIMEOUT, Reply, send, state_of, stored_texts},
         },
         throttle::FAILURES,
     },
-    reminders::store::SUBSCRIPTIONS,
+    clock::{self, SECOND},
+    reminders::{keys::KEYS, store::SUBSCRIPTIONS},
     storage::Read as _,
+    tasks::template_api::TemplateList,
 };
 
 /// The owner's password.
@@ -57,13 +60,13 @@ pub(super) const WRONG: &str = "wrong horse battery!!";
 pub(super) const PEER_IP: &str = "203.0.113.7";
 
 /// A set-up instance and its router; returns the router and the first session's token.
-pub(super) async fn owner(pool: &PgPool) -> (Router, String) {
-    let state = state_of(pool);
+pub(super) async fn owner(storage: &Storage) -> (Router, String) {
+    let state = state_of(storage);
     let token = service::setup(&state, PASSWORD, PASSWORD, "203.0.113.5", None)
         .await
         .unwrap()
         .token;
-    (crate::auth::tests::harness::app(pool), token)
+    (crate::auth::tests::harness::app(storage), token)
 }
 
 /// The id of record number `n` in the fixtures.
@@ -200,32 +203,51 @@ pub(super) fn error_code(reply: &Reply) -> String {
 }
 
 /// Number of recorded login failures from any IP.
-pub(super) async fn failures(pool: &PgPool) -> usize {
-    let all = storage_of(pool).read(|tx| tx.all(&FAILURES)).await.unwrap();
+pub(super) async fn failures(storage: &Storage) -> usize {
+    let all = storage.read(|tx| tx.all(&FAILURES)).await.unwrap();
     all.iter().map(|(_, times)| times.len()).sum()
 }
 
 /// Everything restore must leave alone: password hash, sessions, push subscriptions,
 /// VAPID keys and time zone.
-pub(super) async fn kept(pool: &PgPool) -> String {
-    let instance: (String, Option<String>, Option<String>) =
-        sqlx::query_as("SELECT time_zone, vapid_private, vapid_public FROM instance WHERE id = 1")
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    let password = stored_texts(pool, &OWNER).await;
-    let sessions = stored_texts(pool, &SESSIONS).await;
-    let subs = stored_texts(pool, &SUBSCRIPTIONS).await;
+pub(super) async fn kept(storage: &Storage) -> String {
+    let keys = stored_texts(storage, &KEYS).await;
+    let zone = stored_zone(storage).await;
+    let password = stored_texts(storage, &OWNER).await;
+    let sessions = stored_texts(storage, &SESSIONS).await;
+    let subs = stored_texts(storage, &SUBSCRIPTIONS).await;
     assert_eq!(password.len(), 1, "the password is stored");
     assert!(!sessions.is_empty(), "a session is stored");
-    format!("{instance:?} {password:?} {sessions:?} {subs:?}")
+    format!("{keys:?} {zone:?} {password:?} {sessions:?} {subs:?}")
+}
+
+/// The time zone the owner was in last.
+pub(super) async fn stored_zone(storage: &Storage) -> Option<String> {
+    data::look(storage, |book| book.settings().time_zone).await
+}
+
+/// Stores the time zone of the owner.
+pub(super) async fn set_zone(storage: &Storage, zone: &str) {
+    let zone = zone.to_owned();
+    data::change(storage, move |book| book.remember_zone(&zone)).await;
+}
+
+/// The templates as the app shows them.
+pub(super) async fn templates_of(storage: &Storage) -> TemplateList {
+    data::look(storage, |book| book.templates()).await
+}
+
+/// Creates a task from the task template `handle`; returns its handle.
+pub(super) async fn use_template(storage: &Storage, handle: &str) -> String {
+    data::change_at(storage, clock::now() / SECOND, |book, now| {
+        book.create_task_from_template(handle, now).unwrap()
+    })
+    .await
 }
 
 /// The stored password hash of a set-up instance.
-pub(super) async fn password_hash(pool: &PgPool) -> String {
-    let hash = storage_of(pool)
-        .read(crate::auth::instance::password_hash)
-        .await;
+pub(super) async fn password_hash(storage: &Storage) -> String {
+    let hash = storage.read(crate::auth::instance::password_hash).await;
     hash.unwrap().expect("a password is stored")
 }
 

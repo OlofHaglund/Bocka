@@ -5,8 +5,8 @@
 //! server HTML. Press outside, Escape and focus run only in the browser and are
 //! review checks.
 
+use crate::storage::file::Storage;
 use axum::http::StatusCode;
-use sqlx::PgPool;
 
 use super::{
     Call,
@@ -17,9 +17,9 @@ use super::{
 };
 
 /// The logged-in markup of `path`.
-async fn page(pool: &PgPool, path: &str) -> String {
-    let token = login(pool).await;
-    let reply = send(&super::app(pool), Call::get(path).session(&token)).await;
+async fn page(storage: &Storage, path: &str) -> String {
+    let token = login(storage).await;
+    let reply = send(&super::app(storage), Call::get(path).session(&token)).await;
     assert_eq!(reply.status, StatusCode::OK, "{path}");
     markup(&reply.body)
 }
@@ -174,19 +174,21 @@ fn check_menu(path: &str, page: &str) {
 /// VL001 Mobile: `/` (every default view) has the hamburger button controlling
 /// the closed left pane, the close button in the pane, all pane links, and the
 /// no-script link; nothing is set for JavaScript in the server HTML.
-#[sqlx::test]
-async fn home_has_the_hamburger_and_the_full_pane(pool: PgPool) {
+#[tokio::test]
+async fn home_has_the_hamburger_and_the_full_pane() {
+    let storage = Storage::in_memory();
     for path in ["/", "/?view=today", "/?view=tomorrow", "/?view=all"] {
-        let html = page(&pool, path).await;
+        let html = page(&storage, path).await;
         check_menu(path, &html);
     }
 }
 
 /// Home-Screen.md Mobile: the settings page has the same hamburger and pane (and
 /// no "+": it has no create form).
-#[sqlx::test]
-async fn settings_has_the_hamburger_and_no_create_toggle(pool: PgPool) {
-    let html = page(&pool, "/settings").await;
+#[tokio::test]
+async fn settings_has_the_hamburger_and_no_create_toggle() {
+    let storage = Storage::in_memory();
+    let html = page(&storage, "/settings").await;
     check_menu("/settings", &html);
     assert!(!html.contains("create-toggle"), "{html}");
     assert!(!html.contains("create-area"), "{html}");
@@ -194,9 +196,10 @@ async fn settings_has_the_hamburger_and_no_create_toggle(pool: PgPool) {
 
 /// The hamburger and the "+" carry no user text and no handles: their attributes
 /// are fixed words, also when the page has a hostile view value.
-#[sqlx::test]
-async fn mobile_controls_have_fixed_attributes_for_hostile_views(pool: PgPool) {
-    let html = page(&pool, "/?view=%22%3E%3Cscript%3Ezzz").await;
+#[tokio::test]
+async fn mobile_controls_have_fixed_attributes_for_hostile_views() {
+    let storage = Storage::in_memory();
+    let html = page(&storage, "/?view=%22%3E%3Cscript%3Ezzz").await;
     for id in ["menu-button", "menu-close", "create-toggle"] {
         let t = tag_with(&html, &format!("id=\"{id}\"")).expect(id);
         assert!(!t.contains("zzz") && !t.contains("script"), "{t}");
@@ -210,10 +213,11 @@ async fn mobile_controls_have_fixed_attributes_for_hostile_views(pool: PgPool) {
 /// the layout, labelled "Create new task", controlling the create area, closed; the
 /// create form (title field and all) is inside that area, which is shown in the
 /// server HTML (no `open`, no `hidden`), so the form works without JavaScript.
-#[sqlx::test]
-async fn home_has_the_create_toggle_and_the_form_in_its_area(pool: PgPool) {
+#[tokio::test]
+async fn home_has_the_create_toggle_and_the_form_in_its_area() {
+    let storage = Storage::in_memory();
     for path in ["/", "/?view=tomorrow", "/?view=all"] {
-        let page_html = page(&pool, path).await;
+        let page_html = page(&storage, path).await;
         for id in ["create-toggle", "create-area"] {
             unique_id(&page_html, id);
         }
@@ -260,9 +264,10 @@ async fn home_has_the_create_toggle_and_the_form_in_its_area(pool: PgPool) {
 
 /// The title field is the target of the "+" button's focus move (`id="title"`):
 /// exactly one element has that id on the page.
-#[sqlx::test]
-async fn the_title_field_has_a_unique_id(pool: PgPool) {
-    let html = page(&pool, "/").await;
+#[tokio::test]
+async fn the_title_field_has_a_unique_id() {
+    let storage = Storage::in_memory();
+    let html = page(&storage, "/").await;
     unique_id(&html, "title");
     let input = tag_with(&html, "id=\"title\"").unwrap();
     assert!(input.starts_with("input "), "{input}");
@@ -275,9 +280,10 @@ async fn the_title_field_has_a_unique_id(pool: PgPool) {
 /// controls the popover and is closed; the popover is hidden in the server HTML and
 /// every date field's calendar is closed too. Exactly one element has each id that
 /// the focus return and `aria-controls` rely on.
-#[sqlx::test]
-async fn the_date_popover_is_closed_and_named_by_its_button(pool: PgPool) {
-    let page_html = page(&pool, "/").await;
+#[tokio::test]
+async fn the_date_popover_is_closed_and_named_by_its_button() {
+    let storage = Storage::in_memory();
+    let page_html = page(&storage, "/").await;
     for id in [
         "date-popover-button",
         "date-popover",

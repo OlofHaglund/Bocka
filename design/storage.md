@@ -1,9 +1,8 @@
 # Storage without SQL
 
-The storage that replaces Postgres (APP010, [local-first.md](local-first.md)), built in
-`src/storage/`. The password, sessions, failed logins and notification subscriptions are in
-it; **everything else is still in Postgres**, so for now the server needs both.
-All decisions here are chosen by the team unless marked otherwise.
+Where the server keeps its data since Postgres was removed (APP010,
+[local-first.md](local-first.md)), built in `src/storage/`. All decisions here are chosen by
+the team unless marked otherwise.
 
 - **No SQL** (owner decision). A record is JSON text under a text key in a named table.
   Table names and field names are part of the stored data and are never changed.
@@ -33,9 +32,8 @@ All decisions here are chosen by the team unless marked otherwise.
   place that disappears with the container.
 - **Lost data (APP010-A5):** the server creates a file only when there is none, and says so
   in the log. An existing empty file is refused, because a new instance has no file yet.
-  `bocka reset-password` never creates one. Until Postgres is gone, the server also refuses
-  a database that has a password in it: it is from an older version, and starting would
-  leave `/setup` open with the tasks behind it.
+  `bocka reset-password` never creates one. Without `DATA_FILE`
+  but with the settings of a version with Postgres, the server stops and says how to move.
 - **Accepted:** if the whole volume is lost, the server can't tell that from a new instance,
   as with Postgres. `/setup` is then open, but no data is behind it.
 - **An existing file keeps its permissions;** only a new one gets 0600.
@@ -60,8 +58,9 @@ All decisions here are chosen by the team unless marked otherwise.
 
 ## The book
 
-The new version of tasks, tags, views, events and templates, in `src/tasks/book/`. **Not used by the
-app yet:** it stands next to the modules with SQL until everything can be switched at once.
+Tasks, tags, views, events and templates, in `src/tasks/book/`. The server functions use it
+through `Caller::read` and `Caller::change` (`src/tasks/http.rs`), the work in the background
+through `src/background.rs`.
 
 - **All records are loaded into memory** (a `Book`) for each operation, and the changed ones
   are saved. There are at most 2,000 tasks, so this is simple and still fast, and the same
@@ -77,8 +76,8 @@ app yet:** it stands next to the modules with SQL until everything can be switch
 - **Time zones** come from a copy of the time zone data in the program (`jiff`), so they no
   longer depend on Postgres or the container. A name must match exactly. A device will ask
   the browser instead, which keeps the data out of the download.
-- **Checked against the SQL version** with random data: same lists, answers and errors.
-  Known differences, all accepted: the zones `CET`, `EET`, `MET` and `WET` now have summer
+- **Checked against the SQL version** with random data before the switch: same lists, answers
+  and errors. Known differences, all accepted: the zones `CET`, `EET`, `MET` and `WET` now have summer
   time, which Postgres left out; the time zone data can be of another release than that of
   Postgres; records made at the same moment leave the limits per minute some microseconds
   later.
@@ -109,5 +108,8 @@ app yet:** it stands next to the modules with SQL until everything can be switch
 - **Instants finer than a microsecond** in a file are rounded to microseconds, an exact half
   up (Postgres: to the even one). Offsets from UTC of 16 hours or more, which Postgres
   refuses, are read.
-- **For the switch:** a write that changes nothing is still a write to the disk, so the loops
-  that run every few seconds must look with a read first.
+- **Work that changes nothing isn't saved,** so the loops that run every few seconds cost no
+  writes to the disk.
+- **Time zone:** that of the request, else the one the owner was in last, else UTC. Before, a
+  request without a zone was in UTC, so the first page on a new device could show the wrong
+  day.

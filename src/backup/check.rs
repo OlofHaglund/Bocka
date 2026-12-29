@@ -10,14 +10,17 @@ use std::collections::{HashMap, HashSet};
 use super::{format::BackupError, instant, v1};
 use crate::tasks::{
     actions::{Action, ActionError, MAX_ACTIONS, Trigger, validate_action},
+    book::{
+        create::{MAX_ACTIVE_TASKS, MAX_TOTAL_TASKS},
+        tags::MAX_TAGS,
+        views::{MAX_EVENTS, MAX_VIEWS},
+    },
     custom_views::{NewView, ViewError, ViewForm, parse_window, validate_view},
     error::TaskError,
     events::{EventForm, NewEvent, validate_event},
     phases::Phase,
     recurrence::{RecurFields, RecurText, Rule, Weekdays, parse_recurrence},
-    service::{MAX_ACTIVE_TASKS, MAX_TOTAL_TASKS},
     subtasks::{LinkFacts, check_link},
-    tag_store::MAX_TAGS,
     tags::{TAGS_PER_TASK, TagError, ancestor_names, name_key, validate_tag_name},
     templates::{
         EventTemplateForm, MAX_EVENT_TEMPLATES, MAX_TASK_TEMPLATES, MAX_TEMPLATE_SUBTASKS,
@@ -30,7 +33,6 @@ use crate::tasks::{
         CalDate, RemindAt, parse_date, parse_handle, validate_dates, validate_description,
         validate_remind, validate_title,
     },
-    view_store::{MAX_EVENTS, MAX_VIEWS},
 };
 
 /// How far in the future `created_at`, `completed_at` and `last_completed_at` may

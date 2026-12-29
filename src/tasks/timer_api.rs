@@ -11,9 +11,10 @@ use super::{api::TaskDetail, timers::TimerStatus};
 /// and needs a session.
 #[server]
 pub async fn start_timer(task: String, minutes: String) -> Result<TaskDetail, ServerFnError> {
-    use crate::tasks::{http, timer_store};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    timer_store::start(&caller.state.pool, &task, &minutes, None)
+    caller
+        .change(move |book, now| book.start_timer(&task, &minutes, now.at))
         .await
         .map_err(http::reject)
 }
@@ -23,9 +24,10 @@ pub async fn start_timer(task: String, minutes: String) -> Result<TaskDetail, Se
 /// first and needs a session.
 #[server]
 pub async fn stop_timer(task: String) -> Result<TaskDetail, ServerFnError> {
-    use crate::tasks::{http, timer_store};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    timer_store::stop(&caller.state.pool, &task)
+    caller
+        .change(move |book, _| book.stop_timer(&task))
         .await
         .map_err(http::reject)
 }
@@ -34,9 +36,10 @@ pub async fn stop_timer(task: String) -> Result<TaskDetail, ServerFnError> {
 /// checked. Read-only; needs a session (401 without).
 #[server]
 pub async fn list_timers() -> Result<TimerStatus, ServerFnError> {
-    use crate::tasks::{http, timer_store};
+    use crate::tasks::http;
     let caller = http::read_caller().await?;
-    timer_store::status(&caller.state.pool, None)
+    caller
+        .read(|book, now| Ok(book.timers(now.at)))
         .await
         .map_err(http::reject)
 }

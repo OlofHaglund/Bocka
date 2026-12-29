@@ -6,24 +6,90 @@ use std::cmp::Reverse;
 use super::{
     super::{
         error::TaskError,
-        recurrence::{RecurText, Rule, days_between},
-        service::{NewTask, validate_new},
+        phases::Phase,
+        recurrence::{RecurText, Rule, add_days, days_between},
         tags::name_key,
         template_api as page,
-        template_store::{composed_text, line_days, offset_text, summary},
         templates::{
             EventTemplateForm, MAX_EVENT_TEMPLATES, MAX_NEW_TEMPLATES_PER_WINDOW,
-            MAX_TASK_TEMPLATES, MAX_TEMPLATE_TASKS, NewEventTemplate, NewTaskTemplate,
+            MAX_TASK_TEMPLATES, MAX_TEMPLATE_TASKS, NewEventTemplate, NewTaskTemplate, OFFSET_MAX,
             SUBTASK_LINE, TEMPLATE_RATE_WINDOW_SECS, TaskTemplateForm, TemplateError, TemplateLine,
             validate_event_template, validate_task_template,
         },
-        validation::{parse_handle, validate_description},
+        validation::{CalDate, TITLE_MAX, parse_handle, validate_description},
     },
-    Book, Moment, free_moment, new_handle,
+    Book, Moment,
+    create::{NewTask, validate_new},
+    free_moment, new_handle,
     records::{EventTemplate, Task, TaskTemplate},
     views::sorted,
 };
 use crate::clock::SECOND;
+
+/// The summary of a task template: the due offset ("due today", "due in 3 days")
+/// and the rule's description, joined by " · ". Built from numbers and the rule
+/// only.
+pub(crate) fn summary(due: Option<i32>, rule: Option<Rule>) -> String {
+    let due = due.map(|n| match n {
+        0 => "due today".to_owned(),
+        1 => "due in 1 day".to_owned(),
+        n => format!("due in {n} days"),
+    });
+    [due, rule.map(Rule::describe)]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// `today` plus `offset` days as date text (empty for no offset). A result that
+/// does not fit becomes a date the date parser refuses (`date_range`).
+pub(crate) fn offset_text(today: CalDate, offset: Option<i32>) -> String {
+    match offset {
+        None => String::new(),
+        Some(n) => {
+            add_days(today, i64::from(n)).map_or_else(|| "0001-01-01".to_owned(), |d| d.to_string())
+        }
+    }
+}
+
+/// The text of "Save as template": `title` followed by ` #name` for each tag name.
+/// More than 200 characters is `template_text_long`.
+pub(crate) fn composed_text<'a>(
+    title: &str,
+    tags: impl IntoIterator<Item = &'a str>,
+) -> Result<String, TaskError> {
+    let mut text = title.to_owned();
+    for tag in tags {
+        text.push_str(" #");
+        text.push_str(tag);
+    }
+    if text.chars().count() > TITLE_MAX {
+        leptos::logging::warn!("template rejected: code=template_text_long");
+        return Err(TemplateError::TextLong.into());
+    }
+    Ok(text)
+}
+
+/// The number of days of a template line for a task due on `due` in `phase` of an
+/// event from `start` to `end` ("Save as template", EV001 phases): `before` days
+/// before the start (more than [`OFFSET_MAX`] is saved as [`OFFSET_MAX`]),
+/// `start_day` 0, `during` days after the start, `after` days after the end minus
+/// one (more than [`OFFSET_MAX`] is saved as [`OFFSET_MAX`]). A due date that does
+/// not fit the phase gives `None` (a line with no date).
+pub(crate) fn line_days(phase: Phase, due: CalDate, start: CalDate, end: CalDate) -> Option<i32> {
+    let (due_text, start_text, end_text) = (due.to_string(), start.to_string(), end.to_string());
+    if !phase.fits(&due_text, &start_text, &end_text) {
+        return None;
+    }
+    let days = match phase {
+        Phase::Before => days_between(due, start),
+        Phase::StartDay => 0,
+        Phase::During => days_between(start, due),
+        Phase::After => days_between(end, due) - 1,
+    };
+    i32::try_from(days.min(i64::from(OFFSET_MAX))).ok()
+}
 
 /// Logs a missing template and returns its error.
 fn gone() -> TaskError {

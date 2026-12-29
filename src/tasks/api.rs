@@ -337,7 +337,12 @@ pub async fn create_task(
     event: Option<String>,
     phase: Option<String>,
 ) -> Result<(), ServerFnError> {
-    use crate::tasks::{http, recurrence::RecurText, service, views::View};
+    use crate::tasks::{
+        book::create::{InEvent, NewTask},
+        http,
+        recurrence::RecurText,
+        views::View,
+    };
     let view = View::parse(&view);
     let Some(caller) = http::begin(&view).await else {
         return Ok(());
@@ -351,19 +356,24 @@ pub async fn create_task(
         recur_day,
         recur_until,
     );
-    let new = service::NewTask {
-        title: &title,
-        due: &due_date,
-        start: &start_date,
-        tags: tags.as_deref().unwrap_or_default(),
-        recur: recur.as_fields(),
-        remind: remind_at.as_deref().unwrap_or_default(),
-    };
-    let in_event = service::InEvent {
-        event: event.as_deref().unwrap_or_default(),
-        phase: phase.as_deref().unwrap_or_default(),
-    };
-    match service::create_in_event(&caller.state.pool, &new, &in_event, None).await {
+    let created = caller
+        .change(move |book, now| {
+            let new = NewTask {
+                title: &title,
+                due: &due_date,
+                start: &start_date,
+                tags: tags.as_deref().unwrap_or_default(),
+                recur: recur.as_fields(),
+                remind: remind_at.as_deref().unwrap_or_default(),
+            };
+            let in_event = InEvent {
+                event: event.as_deref().unwrap_or_default(),
+                phase: phase.as_deref().unwrap_or_default(),
+            };
+            book.create_task_in_event(&new, &in_event, now.at)
+        })
+        .await;
+    match created {
         Ok(_) => http::done(&view),
         Err(e) => http::fail(&e, &view),
     }
@@ -389,20 +399,23 @@ pub async fn set_task_completed(
     due_date: Option<String>,
     complete_subtasks: Option<bool>,
 ) -> Result<(), ServerFnError> {
-    use crate::tasks::{http, service, views::View};
+    use crate::tasks::{http, views::View};
     let view = View::parse(&view);
     let Some(caller) = http::begin(&view).await else {
         return Ok(());
     };
-    let zone = http::request_zone(&caller.state.pool).await;
     let shown = due_date.unwrap_or_default();
-    let check = service::Check {
-        completed,
-        complete_subtasks: complete_subtasks.unwrap_or(false),
-        shown_due: &shown,
-        zone: &zone,
-    };
-    match service::set_completed_with(&caller.state.pool, &task, &check, None).await {
+    let complete_subtasks = complete_subtasks.unwrap_or(false);
+    let checked = caller
+        .change(move |book, now| {
+            if completed {
+                book.check_task(&task, &shown, complete_subtasks, now)
+            } else {
+                book.uncheck_task(&task, now)
+            }
+        })
+        .await;
+    match checked {
         Ok(()) => http::done(&view),
         Err(e) => http::fail(&e, &view),
     }
@@ -416,11 +429,11 @@ pub async fn set_task_completed(
 /// error with status 401 and no rows are read.
 #[server]
 pub async fn list_tasks(view: String) -> Result<TaskList, ServerFnError> {
-    use crate::tasks::{http, list, views::View};
+    use crate::tasks::{http, views::View};
     let caller = http::read_caller().await?;
-    let zone = http::request_zone(&caller.state.pool).await;
-    http::remember_zone(&caller.state.pool).await;
-    list::list(&caller.state.pool, View::parse(&view), &zone, None)
+    caller.remember_zone().await;
+    caller
+        .read(move |book, now| Ok(book.list(&View::parse(&view), now)))
         .await
         .map_err(|e| {
             leptos::logging::warn!("task list failed: {e}");
@@ -434,9 +447,10 @@ pub async fn list_tasks(view: String) -> Result<TaskList, ServerFnError> {
 /// status 401.
 #[server]
 pub async fn get_task_detail(task: String) -> Result<TaskDetail, ServerFnError> {
-    use crate::tasks::{edit, http};
+    use crate::tasks::http;
     let caller = http::read_caller().await?;
-    edit::get_detail(&caller.state.pool, &task)
+    caller
+        .read(move |book, _| book.get_detail(&task))
         .await
         .map_err(http::reject)
 }
@@ -446,9 +460,10 @@ pub async fn get_task_detail(task: String) -> Result<TaskDetail, ServerFnError> 
 /// of only tags is `title_empty`. Runs the `Origin` guard first.
 #[server]
 pub async fn update_task_title(task: String, title: String) -> Result<TaskDetail, ServerFnError> {
-    use crate::tasks::{edit, http};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    edit::update_title(&caller.state.pool, &task, &title, None)
+    caller
+        .change(move |book, now| book.update_title(&task, &title, now.at))
         .await
         .map_err(http::reject)
 }
@@ -460,9 +475,10 @@ pub async fn update_task_description(
     task: String,
     description: String,
 ) -> Result<TaskDetail, ServerFnError> {
-    use crate::tasks::{edit, http};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    edit::update_description(&caller.state.pool, &task, &description)
+    caller
+        .change(move |book, _| book.update_description(&task, &description))
         .await
         .map_err(http::reject)
 }
@@ -487,7 +503,7 @@ pub async fn update_task_dates(
     recur_until: Option<String>,
     remind_at: Option<String>,
 ) -> Result<TaskDetail, ServerFnError> {
-    use crate::tasks::{edit, http, recurrence::RecurText};
+    use crate::tasks::{http, recurrence::RecurText};
     let caller = http::begin_api().await?;
     let recur = RecurText::from_request(
         recur,
@@ -498,16 +514,13 @@ pub async fn update_task_dates(
         recur_day,
         recur_until,
     );
-    edit::update_dates(
-        &caller.state.pool,
-        &task,
-        &due_date,
-        &start_date,
-        &recur.as_fields(),
-        remind_at.as_deref().unwrap_or_default(),
-    )
-    .await
-    .map_err(http::reject)
+    caller
+        .change(move |book, _| {
+            let remind = remind_at.as_deref().unwrap_or_default();
+            book.update_dates(&task, &due_date, &start_date, &recur.as_fields(), remind)
+        })
+        .await
+        .map_err(http::reject)
 }
 
 /// The error code carried by a failed dialog call (`task_gone`, `title_empty`,

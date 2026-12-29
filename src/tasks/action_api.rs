@@ -17,9 +17,10 @@ pub async fn save_task_actions(
     trigger: String,
     actions: String,
 ) -> Result<TaskDetail, ServerFnError> {
-    use crate::tasks::{action_store, http};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    action_store::save(&caller.state.pool, &task, &trigger, &actions)
+    caller
+        .change(move |book, _| book.save_actions(&task, &trigger, &actions))
         .await
         .map_err(http::reject)
 }

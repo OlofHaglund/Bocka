@@ -4,17 +4,14 @@
 //! without them restores as before, and hostile values are refused with the app's
 //! codes at the template's position while nothing changes.
 
+use crate::storage::file::Storage;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::{
     templates::{check_error, refused, with_templates},
     *,
 };
-use crate::tasks::{
-    template_store as ts,
-    templates::{EventTemplateForm, TaskTemplateForm},
-};
+use crate::tasks::templates::{EventTemplateForm, TaskTemplateForm};
 
 /// [`with_templates`] with two subtasks on the first task template and a subtask
 /// line under each task line of the event template.
@@ -34,22 +31,26 @@ fn with_subtasks() -> Value {
 }
 
 /// Task template subtask rows and event template subtask lines.
-async fn subtask_counts(pool: &PgPool) -> (i64, i64) {
-    sqlx::query_as(
-        "SELECT (SELECT count(*) FROM task_template_subtasks),
-                (SELECT count(*) FROM event_template_tasks WHERE subtask)",
-    )
-    .fetch_one(pool)
+async fn subtask_counts(storage: &Storage) -> (usize, usize) {
+    data::look(storage, |book| {
+        let templates = book.task_templates.iter();
+        let events = book.event_templates.iter();
+        let lines = events.flat_map(|(_, template)| &template.lines);
+        (
+            templates.map(|(_, template)| template.subtasks.len()).sum(),
+            lines.filter(|line| line.subtask).count(),
+        )
+    })
     .await
-    .unwrap()
 }
 
 /// TK015 "Backup": subtasks are restored in order and exported unchanged
 /// (export, restore, export is stable); the export leaves both fields out where
 /// there are none.
-#[sqlx::test]
-async fn template_subtasks_round_trip_through_a_backup(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn template_subtasks_round_trip_through_a_backup() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let file = with_subtasks();
     assert_eq!(check_error(&file), None);
     let reply = restore(&router, Restore::new(&token, bytes(&file))).await;
@@ -58,8 +59,8 @@ async fn template_subtasks_round_trip_through_a_backup(pool: PgPool) {
         "{}",
         reply.location()
     );
-    assert_eq!(subtask_counts(&pool).await, (2, 3));
-    let list = ts::list(&pool).await.unwrap();
+    assert_eq!(subtask_counts(&storage).await, (2, 3));
+    let list = templates_of(&storage).await;
     let water = list.tasks.iter().find(|t| t.id == id(500)).unwrap();
     assert_eq!(water.subtasks, ["<b>Bath</b>", "Kitchen #wet"]);
     let plain = list.tasks.iter().find(|t| t.id == id(501)).unwrap();
@@ -100,28 +101,22 @@ async fn template_subtasks_round_trip_through_a_backup(pool: PgPool) {
     assert!(reply.location().starts_with("/settings?notice=restored"));
     assert_eq!(exported(&router, &token).await, first);
     // A restored template creates its subtasks.
-    let made = ts::create_task_from_template(&pool, &id(500), "UTC", None).await;
-    assert!(made.is_ok(), "{made:?}");
-    let n: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM tasks s JOIN tasks p ON p.id = s.parent_id
-          WHERE p.title = 'Water the flowers'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(n, 2);
+    let made = use_template(&storage, &id(500)).await;
+    let subtasks = data::look(&storage, move |book| book.subtasks_of(&made).len());
+    assert_eq!(subtasks.await, 2);
 }
 
 /// TK015 "Backup": the subtasks of a task template keep their order through
 /// export and restore.
-#[sqlx::test]
-async fn the_export_keeps_the_order_of_subtasks(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn the_export_keeps_the_order_of_subtasks() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let mut file = with_templates();
     file["task_templates"][0]["subtasks"] = json!(["Pack", "Drive", "Arrive"]);
     let reply = restore(&router, Restore::new(&token, bytes(&file))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
-    let list = ts::list(&pool).await.unwrap();
+    let list = templates_of(&storage).await;
     let water = list.tasks.iter().find(|t| t.id == id(500)).unwrap();
     assert_eq!(water.subtasks, ["Pack", "Drive", "Arrive"]);
     let out = exported(&router, &token).await;
@@ -133,31 +128,28 @@ async fn the_export_keeps_the_order_of_subtasks(pool: PgPool) {
 
 /// TK015 "Backup": templates made in the app with subtasks survive export and
 /// restore unchanged.
-#[sqlx::test]
-async fn app_made_template_subtasks_survive_export_and_restore(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn app_made_template_subtasks_survive_export_and_restore() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = restore(&router, Restore::new(&token, bytes(&rich()))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
     let fifty: String = (1..=50)
         .map(|i| format!("s{i:02}"))
         .collect::<Vec<_>>()
         .join("\n");
-    ts::save_task_template(
-        &pool,
-        "",
+    data::save_task_template(
+        &storage,
         &TaskTemplateForm {
             text: "Big",
             subtasks: &fifty,
             ..Default::default()
         },
-        Some(1_700_000_000),
     )
-    .await
-    .unwrap();
+    .await;
     let lines = format!("1\tA{}", "\nsub\t\tline".repeat(49));
-    ts::save_event_template(
-        &pool,
-        "",
+    data::save_event_template(
+        &storage,
         &EventTemplateForm {
             name: "Trip",
             length: "3",
@@ -165,32 +157,31 @@ async fn app_made_template_subtasks_survive_export_and_restore(pool: PgPool) {
             pauses: "",
             tasks: &lines,
         },
-        Some(1_700_001_000),
     )
-    .await
-    .unwrap();
-    let before = ts::list(&pool).await.unwrap();
+    .await;
+    let before = templates_of(&storage).await;
     let file = exported(&router, &token).await;
     let reply = restore(&router, Restore::new(&token, bytes(&small()))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
-    assert_eq!(subtask_counts(&pool).await, (0, 0));
+    assert_eq!(subtask_counts(&storage).await, (0, 0));
     let reply = restore(&router, Restore::new(&token, bytes(&file))).await;
     assert!(
         reply.location().starts_with("/settings?notice=restored"),
         "{}",
         reply.location()
     );
-    assert_eq!(ts::list(&pool).await.unwrap(), before);
-    assert_eq!(subtask_counts(&pool).await, (50, 49));
+    assert_eq!(templates_of(&storage).await, before);
+    assert_eq!(subtask_counts(&storage).await, (50, 49));
     assert_eq!(exported(&router, &token).await, file);
 }
 
 /// TK015 "Backup": a file without the fields (as made before this change), or
 /// with `null`, `[]` and `false`, restores with no subtasks; a file with subtasks
 /// replaced by one without leaves none behind.
-#[sqlx::test]
-async fn files_without_the_fields_restore_without_subtasks(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn files_without_the_fields_restore_without_subtasks() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let mut explicit = with_templates();
     explicit["task_templates"][0]["subtasks"] = Value::Null;
     explicit["task_templates"][1]["subtasks"] = json!([]);
@@ -199,15 +190,15 @@ async fn files_without_the_fields_restore_without_subtasks(pool: PgPool) {
     for file in [with_templates(), explicit] {
         let reply = restore(&router, Restore::new(&token, bytes(&with_subtasks()))).await;
         assert!(reply.location().starts_with("/settings?notice=restored"));
-        assert_eq!(subtask_counts(&pool).await, (2, 3));
+        assert_eq!(subtask_counts(&storage).await, (2, 3));
         let reply = restore(&router, Restore::new(&token, bytes(&file))).await;
         assert!(
             reply.location().starts_with("/settings?notice=restored"),
             "{}",
             reply.location()
         );
-        assert_eq!(subtask_counts(&pool).await, (0, 0));
-        let list = ts::list(&pool).await.unwrap();
+        assert_eq!(subtask_counts(&storage).await, (0, 0));
+        let list = templates_of(&storage).await;
         assert!(list.tasks.iter().all(|t| t.subtasks.is_empty()));
         assert!(list.events[0].tasks.iter().all(|l| !l.subtask));
         let out = exported(&router, &token).await;
@@ -217,9 +208,10 @@ async fn files_without_the_fields_restore_without_subtasks(pool: PgPool) {
 
 /// TK015-A2: hostile subtask values in a backup are refused with the app's code at
 /// the template's position, and nothing changes.
-#[sqlx::test]
-async fn hostile_template_subtasks_are_refused(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn hostile_template_subtasks_are_refused() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = restore(&router, Restore::new(&token, bytes(&with_subtasks()))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
     let before = exported(&router, &token).await;
@@ -347,13 +339,14 @@ async fn hostile_template_subtasks_are_refused(pool: PgPool) {
         }
         refused(&router, &token, &before, bytes(&file), want, what).await;
     }
-    assert_eq!(subtask_counts(&pool).await, (2, 3));
+    assert_eq!(subtask_counts(&storage).await, (2, 3));
 }
 
 /// TK015-A2 boundaries: 50 subtasks, 50 lines with subtasks, markup and 200
 /// characters are accepted (rendered as text only).
-#[sqlx::test]
-async fn template_subtask_boundaries_are_accepted(pool: PgPool) {
+#[tokio::test]
+async fn template_subtask_boundaries_are_accepted() {
+    let storage = Storage::in_memory();
     let mut file = with_subtasks();
     file["task_templates"][1]["subtasks"] = json!(
         (0..50)
@@ -367,12 +360,12 @@ async fn template_subtask_boundaries_are_accepted(pool: PgPool) {
     ]);
     file["event_templates"][0]["tasks"] = json!(lines);
     assert_eq!(check_error(&file), None);
-    let (router, token) = owner(&pool).await;
+    let (router, token) = owner(&storage).await;
     let reply = restore(&router, Restore::new(&token, bytes(&file))).await;
     assert!(
         reply.location().starts_with("/settings?notice=restored"),
         "{}",
         reply.location()
     );
-    assert_eq!(subtask_counts(&pool).await, (52, 49));
+    assert_eq!(subtask_counts(&storage).await, (52, 49));
 }

@@ -13,6 +13,7 @@ use std::collections::HashMap;
 
 use sqlx::{PgConnection, PgPool};
 
+pub(super) use super::book::templates::{composed_text, line_days, offset_text, summary};
 use super::{
     api::TagView,
     error::TaskError,
@@ -20,13 +21,13 @@ use super::{
     phase_store,
     phases::Phase,
     recur_store,
-    recurrence::{RecurFields, RecurText, Rule, add_days, days_between},
+    recurrence::{RecurFields, RecurText, Rule, days_between},
     service::{NewTask, find_task, insert_valid, lock_instance, validate_new},
     tag_store::{delete_if_unused, task_tags},
     template_api::{EventTemplate, TaskChoice, TaskTemplate, TemplateList, TemplateTask},
     templates::{
         EventTemplateForm, MAX_EVENT_TEMPLATES, MAX_NEW_TEMPLATES_PER_WINDOW, MAX_TASK_TEMPLATES,
-        MAX_TEMPLATE_TASKS, NewEventTemplate, NewTaskTemplate, OFFSET_MAX, SUBTASK_LINE,
+        MAX_TEMPLATE_TASKS, NewEventTemplate, NewTaskTemplate, SUBTASK_LINE,
         TEMPLATE_RATE_WINDOW_SECS, TaskTemplateForm, TemplateError, TemplateLine,
         validate_event_template, validate_task_template,
     },
@@ -144,22 +145,6 @@ fn rule_of(
         number(month),
         number(day),
     )
-}
-
-/// The summary of a task template: the due offset ("due today", "due in 3 days")
-/// and the rule's description, joined by " · ". Built from numbers and the rule
-/// only.
-pub(super) fn summary(due: Option<i32>, rule: Option<Rule>) -> String {
-    let due = due.map(|n| match n {
-        0 => "due today".to_owned(),
-        1 => "due in 1 day".to_owned(),
-        n => format!("due in {n} days"),
-    });
-    [due, rule.map(Rule::describe)]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" · ")
 }
 
 /// One task template row: id, handle, text, description, due and start offset,
@@ -727,17 +712,6 @@ type UseRow = (
     Option<i32>,
 );
 
-/// `today` plus `offset` days as date text (empty for no offset). A result that
-/// does not fit becomes a date the date parser refuses (`date_range`).
-pub(super) fn offset_text(today: CalDate, offset: Option<i32>) -> String {
-    match offset {
-        None => String::new(),
-        Some(n) => {
-            add_days(today, i64::from(n)).map_or_else(|| "0001-01-01".to_owned(), |d| d.to_string())
-        }
-    }
-}
-
 /// Creates a task from the task template named by `handle` (TK008), in one
 /// locked transaction: the template is read (`template_gone`), the dates are
 /// today in `zone` plus the offsets, and the task goes through the same
@@ -812,24 +786,6 @@ pub(super) async fn link_subtask(
         .execute(conn)
         .await?;
     Ok(())
-}
-
-/// The text of "Save as template": `title` followed by ` #name` for each tag name.
-/// More than 200 characters is `template_text_long`.
-pub(super) fn composed_text<'a>(
-    title: &str,
-    tags: impl IntoIterator<Item = &'a str>,
-) -> Result<String, TaskError> {
-    let mut text = title.to_owned();
-    for tag in tags {
-        text.push_str(" #");
-        text.push_str(tag);
-    }
-    if text.chars().count() > super::validation::TITLE_MAX {
-        leptos::logging::warn!("template rejected: code=template_text_long");
-        return Err(TemplateError::TextLong.into());
-    }
-    Ok(text)
 }
 
 /// The active tasks (subtasks included), newest first, each with its title and
@@ -1108,26 +1064,6 @@ type EventTaskRow = (i64, String, Option<String>, Option<String>, Option<i64>);
 /// A stored date text as a date.
 fn date_of(text: &str) -> Option<CalDate> {
     parse_date(text).ok().flatten()
-}
-
-/// The number of days of a template line for a task due on `due` in `phase` of an
-/// event from `start` to `end` ("Save as template", EV001 phases): `before` days
-/// before the start (more than [`OFFSET_MAX`] is saved as [`OFFSET_MAX`]),
-/// `start_day` 0, `during` days after the start, `after` days after the end minus
-/// one (more than [`OFFSET_MAX`] is saved as [`OFFSET_MAX`]). A due date that does
-/// not fit the phase gives `None` (a line with no date).
-pub(super) fn line_days(phase: Phase, due: CalDate, start: CalDate, end: CalDate) -> Option<i32> {
-    let (due_text, start_text, end_text) = (due.to_string(), start.to_string(), end.to_string());
-    if !phase.fits(&due_text, &start_text, &end_text) {
-        return None;
-    }
-    let days = match phase {
-        Phase::Before => days_between(due, start),
-        Phase::StartDay => 0,
-        Phase::During => days_between(start, due),
-        Phase::After => days_between(end, due) - 1,
-    };
-    i32::try_from(days.min(i64::from(OFFSET_MAX))).ok()
 }
 
 /// The task lines of the event template named by `handle`, in order, for

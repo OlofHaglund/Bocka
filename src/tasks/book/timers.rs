@@ -5,13 +5,18 @@ use super::{
     super::{
         api::TaskDetail,
         error::TaskError,
-        timer_store::{POPUP_HOURS, POPUP_MAX},
         timers::{EndedTimer, RunningTimer, TimerError, TimerStatus, parse_minutes},
     },
     Book, Moment,
     records::{Task, Timer},
 };
 use crate::clock::{MINUTE, SECOND};
+
+/// How long the popup shows a timer that ended.
+pub const POPUP_HOURS: i32 = 12;
+
+/// Most ended timers in the popup.
+pub const POPUP_MAX: i64 = 50;
 
 impl Book {
     /// Starts the timer of a task, or starts it over.

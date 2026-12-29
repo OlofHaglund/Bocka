@@ -13,8 +13,9 @@ use super::{
         timezone::FALLBACK_ZONE,
         validation::{CalDate, RemindAt},
     },
-    Calendar,
+    Book, Calendar, Moment,
 };
+use crate::clock;
 
 /// The time zone data in the program.
 static ZONES: LazyLock<TimeZoneDatabase> = LazyLock::new(TimeZoneDatabase::bundled);
@@ -42,9 +43,24 @@ impl Zone {
         name.and_then(Self::named).unwrap_or(Self(TimeZone::UTC))
     }
 
+    /// This moment, in this zone.
+    pub fn now(&self) -> Moment<'_> {
+        Moment {
+            at: clock::now(),
+            calendar: self,
+        }
+    }
+
     /// The name of the zone.
     pub fn name(&self) -> &str {
         self.0.iana_name().unwrap_or(FALLBACK_ZONE)
+    }
+}
+
+impl Book {
+    /// `zone`, or without one the zone the owner was in last, or UTC.
+    pub fn zone_or_stored(&self, zone: Option<Zone>) -> Zone {
+        zone.unwrap_or_else(|| Zone::or_utc(self.settings().time_zone.as_deref()))
     }
 }
 

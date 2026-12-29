@@ -4,11 +4,17 @@
 //! sub-tag rules are refused with the app's codes at their position, and nothing
 //! changes.
 
+use crate::storage::file::Storage;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::*;
-use crate::backup::{check::check, format};
+use crate::{
+    backup::{check::check, format},
+    tasks::{
+        book::{records::Tag, zone::Zone},
+        views::View,
+    },
+};
 
 /// "Now" for direct calls of the checker: 2030-03-17, after every fixture instant.
 const CHECK_NOW: i64 = 1_900_000_000;
@@ -25,14 +31,16 @@ fn check_error(file: &Value) -> Option<(String, String)> {
 }
 
 /// (name, parent name) of every tag, sorted by key.
-async fn tag_rows(pool: &PgPool) -> Vec<(String, Option<String>)> {
-    sqlx::query_as(
-        "SELECT g.name, p.name FROM tags g LEFT JOIN tags p ON p.id = g.parent_id
-          ORDER BY g.name_key",
-    )
-    .fetch_all(pool)
+async fn tag_rows(storage: &Storage) -> Vec<(String, Option<String>)> {
+    data::look(storage, |book| {
+        let tags = book.tags.iter();
+        let mut tags: Vec<_> = tags.map(|(id, tag)| (tag.key(), id, tag)).collect();
+        tags.sort_by_key(|(key, ..)| key.clone());
+        let parent = |id: &str| book.parent_tag(id).map(|parent| parent.name);
+        let row = |(_, id, tag): (String, &str, &Tag)| (tag.name.clone(), parent(id));
+        tags.into_iter().map(row).collect()
+    })
     .await
-    .unwrap()
 }
 
 /// A tag record with any number `n` (the shared [`tag`] builds its date from
@@ -60,9 +68,10 @@ fn with_tags(names: &[&str]) -> Value {
 /// TA003-A5: a file with `a/b` and no `a` restores; `a` is created and is the
 /// parent of `a/b`; the task has only `a/b`; the export then has both and
 /// restores to the same state.
-#[sqlx::test]
-async fn missing_ancestors_are_created(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn missing_ancestors_are_created() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = restore(&router, Restore::new(&token, bytes(&with_tags(&["a/b"])))).await;
     assert!(
         reply.location().starts_with("/settings?notice=restored"),
@@ -70,21 +79,14 @@ async fn missing_ancestors_are_created(pool: PgPool) {
         reply.location()
     );
     assert_eq!(
-        tag_rows(&pool).await,
+        tag_rows(&storage).await,
         [("a".into(), None), ("a/b".into(), Some("a".into()))]
     );
-    let linked: Vec<String> = sqlx::query_scalar(
-        "SELECT g.name FROM task_tags tt JOIN tags g ON g.id = tt.tag_id ORDER BY g.name",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let (task, _) = data::tasks(&storage).await.remove(0);
+    let linked = data::names_on(&storage, &task).await;
     assert_eq!(linked, ["a/b"]);
     // The sub tag keeps its id from the file.
-    let kept: String = sqlx::query_scalar("SELECT public_id::text FROM tags WHERE name = 'a/b'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let kept = data::tag_handle(&storage, "a/b").await;
     assert_eq!(kept, id(1));
     // Export, restore, export is stable.
     let first = exported(&router, &token).await;
@@ -105,9 +107,10 @@ async fn missing_ancestors_are_created(pool: PgPool) {
 /// with the sub tag's spelling; an ancestor in the file of another case
 /// is reused, whatever the order in the file; two sub tags of one missing parent
 /// share it.
-#[sqlx::test]
-async fn ancestors_from_the_file_and_created_ones(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn ancestors_from_the_file_and_created_ones() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = restore(
         &router,
         Restore::new(&token, bytes(&with_tags(&["Trip/Day1/Morning"]))),
@@ -115,7 +118,7 @@ async fn ancestors_from_the_file_and_created_ones(pool: PgPool) {
     .await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
     assert_eq!(
-        tag_rows(&pool).await,
+        tag_rows(&storage).await,
         [
             ("Trip".into(), None),
             ("Trip/Day1".into(), Some("Trip".into())),
@@ -134,17 +137,17 @@ async fn ancestors_from_the_file_and_created_ones(pool: PgPool) {
         reply.location()
     );
     assert_eq!(
-        tag_rows(&pool).await,
+        tag_rows(&storage).await,
         [
             ("A".into(), None),
             ("A/B".into(), Some("A".into())),
             ("a/b/c".into(), Some("A/B".into())),
         ]
     );
-    let ids: Vec<String> = sqlx::query_scalar("SELECT public_id::text FROM tags ORDER BY name_key")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+    let mut ids = Vec::new();
+    for (name, _) in tag_rows(&storage).await {
+        ids.push(data::tag_handle(&storage, &name).await);
+    }
     assert_eq!(
         ids,
         [id(3), id(2), id(1)],
@@ -157,7 +160,7 @@ async fn ancestors_from_the_file_and_created_ones(pool: PgPool) {
     )
     .await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
-    let rows = tag_rows(&pool).await;
+    let rows = tag_rows(&storage).await;
     assert_eq!(rows.len(), 3, "{rows:?}");
     assert_eq!(rows[0].1, None);
     assert!(rows[0].0.eq_ignore_ascii_case("x"));
@@ -170,9 +173,10 @@ async fn ancestors_from_the_file_and_created_ones(pool: PgPool) {
 
 /// TA003-A1, A2: a file with `a/b/c/d` is refused with `tag_depth` at its
 /// position; other broken names give `tag_long` or `tag_name`; nothing changes.
-#[sqlx::test]
-async fn broken_sub_tag_names_are_refused_at_their_position(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn broken_sub_tag_names_are_refused_at_their_position() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = restore(&router, Restore::new(&token, bytes(&small()))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
     let before = exported(&router, &token).await;
@@ -207,9 +211,10 @@ async fn broken_sub_tag_names_are_refused_at_their_position(pool: PgPool) {
 
 /// TA003-A1: the ancestors a restore creates count against the 100 tags: 99
 /// main tags plus `x/y` without `x` is `tag_limit`; 98 plus `x/y` fits (100).
-#[sqlx::test]
-async fn created_ancestors_count_against_the_tag_limit(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn created_ancestors_count_against_the_tag_limit() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = restore(&router, Restore::new(&token, bytes(&small()))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
     let before = exported(&router, &token).await;
@@ -242,18 +247,16 @@ async fn created_ancestors_count_against_the_tag_limit(pool: PgPool) {
         "{}",
         reply.location()
     );
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM tags")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(n, 100);
+
+    assert_eq!(data::tags(&storage).await.len(), 100);
 }
 
 /// TA003: after a restore, the view of a restored main tag includes the tasks of
-/// its sub tags (the restored `parent_id` and keys work with the matching).
-#[sqlx::test]
-async fn restored_sub_tags_match_in_the_parent_view(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+/// its sub tags (their names work with the matching).
+#[tokio::test]
+async fn restored_sub_tags_match_in_the_parent_view() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let tags = vec![tag(1, "a"), tag(2, "a/b"), tag(3, "ab")];
     let mut t1 = task(1, "SUB-TASK");
     set(&mut t1, "tags", json!([id(2)]));
@@ -262,9 +265,10 @@ async fn restored_sub_tags_match_in_the_parent_view(pool: PgPool) {
     let f = file(tags, vec![t1, t2], vec![], vec![]);
     let reply = restore(&router, Restore::new(&token, bytes(&f))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
-    let l = crate::tasks::list::list(&pool, crate::tasks::views::View::Tag(id(1)), "UTC", None)
-        .await
-        .unwrap();
+    let l = data::look(&storage, |book| {
+        book.list(&View::Tag(id(1)), Zone::or_utc(None).now())
+    })
+    .await;
     let titles: Vec<&str> = l.active.iter().map(|t| t.title.as_str()).collect();
     assert_eq!(titles, ["SUB-TASK"]);
     let subs: Vec<&str> = l.sub_tags.iter().map(|t| t.name.as_str()).collect();

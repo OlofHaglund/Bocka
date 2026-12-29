@@ -7,7 +7,7 @@
 
 use std::{future::Future, sync::mpsc::channel, time::Duration};
 
-use sqlx::PgPool;
+use crate::storage::file::Storage;
 
 use super::{harness::new_session, *};
 use crate::{
@@ -63,37 +63,40 @@ async fn change(s: &AuthState, token: &str, new: &str) -> Result<NewSession, Aut
 
 /// The premise of the other tests: a change that has nothing to do with the login doesn't
 /// disturb one.
-#[sqlx::test]
-async fn an_unrelated_change_does_not_stop_a_login(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn an_unrelated_change_does_not_stop_a_login() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
     let unrelated = |tx: &mut Writing| throttle::record_login_failure(tx, IP, clock::now());
     let new = meanwhile(&s, 1, unrelated, login(&s, PASSWORD)).await;
-    assert!(authenticate(&pool, &new.unwrap().token).await.is_some());
-    assert_eq!(failures(&pool, IP).await, 1);
+    assert!(authenticate(&storage, &new.unwrap().token).await.is_some());
+    assert_eq!(failures(&storage, IP).await, 1);
 }
 
 /// The password is changed while the old one is being checked: no session, which would
 /// survive "all sessions end". The presented session isn't ended by the failed login.
-#[sqlx::test]
-async fn a_login_fails_when_the_password_is_changed_meanwhile(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn a_login_fails_when_the_password_is_changed_meanwhile() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     let presented = set_up(&s).await.token;
     let other_hash = s.passwords.hash(OTHER_PASSWORD).await.unwrap();
     let set_other = move |tx: &mut Writing| instance::set_hash(tx, &other_hash, clock::now());
     let attempt = service::login(&s, PASSWORD, IP, Some(&presented));
     let result = meanwhile(&s, 1, set_other, attempt).await;
     assert_eq!(code(result), "invalid");
-    assert_eq!(sessions(&pool).await, 1);
-    assert!(authenticate(&pool, &presented).await.is_some());
+    assert_eq!(sessions(&storage).await, 1);
+    assert!(authenticate(&storage, &presented).await.is_some());
     assert!(login(&s, OTHER_PASSWORD).await.is_ok(), "the change stays");
 }
 
 /// `bocka reset-password` while the password is being checked: no session, and the instance
 /// stays without a password.
-#[sqlx::test]
-async fn a_login_fails_when_the_password_is_reset_meanwhile(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn a_login_fails_when_the_password_is_reset_meanwhile() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
     let reset = |tx: &mut Writing| {
         instance::clear_hash(tx)?;
@@ -101,19 +104,20 @@ async fn a_login_fails_when_the_password_is_reset_meanwhile(pool: PgPool) {
     };
     let result = meanwhile(&s, 1, reset, login(&s, PASSWORD)).await;
     assert_eq!(code(result), "invalid");
-    assert_eq!(sessions(&pool).await, 0);
-    assert_eq!(stored_hash(&pool).await, None);
+    assert_eq!(sessions(&storage).await, 0);
+    assert_eq!(stored_hash(&storage).await, None);
 }
 
 /// The session of a password change ends (logged out by another device, or expired) while the
 /// current password is being checked: refused, and nothing changes.
-#[sqlx::test]
-async fn a_password_change_fails_when_its_session_ends_meanwhile(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn a_password_change_fails_when_its_session_ends_meanwhile() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
-    let hash = stored_hash(&pool).await;
+    let hash = stored_hash(&storage).await;
     for expires in [false, true] {
-        let token = new_session(&pool).await.token;
+        let token = new_session(&storage).await.token;
         let ended = token.clone();
         let end = move |tx: &mut Writing| {
             if !expires {
@@ -126,18 +130,23 @@ async fn a_password_change_fails_when_its_session_ends_meanwhile(pool: PgPool) {
         };
         let result = meanwhile(&s, 1, end, change(&s, &token, OTHER_PASSWORD)).await;
         assert_eq!(code(result), "unauthenticated", "expires: {expires}");
-        assert_eq!(stored_hash(&pool).await, hash, "expires: {expires}");
-        assert!(authenticate(&pool, &token).await.is_none());
+        assert_eq!(stored_hash(&storage).await, hash, "expires: {expires}");
+        assert!(authenticate(&storage, &token).await.is_none());
     }
-    assert_eq!(sessions(&pool).await, 1, "the session of the setup stays");
+    assert_eq!(
+        sessions(&storage).await,
+        1,
+        "the session of the setup stays"
+    );
     assert!(login(&s, PASSWORD).await.is_ok());
 }
 
 /// Two password changes from one session, both with a valid session when they begin: exactly
 /// one wins, and its password and session are the ones that are kept.
-#[sqlx::test]
-async fn of_two_password_changes_at_once_exactly_one_wins(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn of_two_password_changes_at_once_exactly_one_wins() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     let token = set_up(&s).await.token;
     let passwords = [OTHER_PASSWORD, "third staple horse 43"];
     let both = async {
@@ -152,8 +161,8 @@ async fn of_two_password_changes_at_once_exactly_one_wins(pool: PgPool) {
         both => panic!("not exactly one: {both:?}"),
     };
     assert_eq!(refused.code(), "unauthenticated");
-    assert_eq!(sessions(&pool).await, 1);
-    assert!(authenticate(&pool, &new.token).await.is_some());
+    assert_eq!(sessions(&storage).await, 1);
+    assert!(authenticate(&storage, &new.token).await.is_some());
     assert!(login(&s, passwords[winner]).await.is_ok());
     assert_eq!(code(login(&s, passwords[1 - winner]).await), "invalid");
 }
@@ -162,16 +171,17 @@ async fn of_two_password_changes_at_once_exactly_one_wins(pool: PgPool) {
 /// time another device ends it during the call: it is still valid when the call starts. Which
 /// of the two checks of the session finds out is not certain, the pause only makes the second
 /// one very likely; the result must be the same.
-#[sqlx::test]
-async fn logging_out_others_with_an_ended_session_changes_nothing(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn logging_out_others_with_an_ended_session_changes_nothing() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
-    change_stored(&pool, |tx| {
+    change_stored(&storage, |tx| {
         tx.put_text(SUBSCRIPTIONS.name(), "device", "{}")
     })
     .await;
     for during_the_call in [false, true] {
-        let token = new_session(&pool).await.token;
+        let token = new_session(&storage).await.token;
         let ended = token.clone();
         let end = move |tx: &mut Writing| session::delete(tx, &ended).map(drop);
         let call = service::logout_others(&s, Some(&token), "", IP);
@@ -183,11 +193,11 @@ async fn logging_out_others_with_an_ended_session_changes_nothing(pool: PgPool) 
             };
             meanwhile(&s, 1, end, async { tokio::join!(call, pause).0 }).await
         } else {
-            change_stored(&pool, end).await;
+            change_stored(&storage, end).await;
             call.await
         };
         assert_eq!(code(result), "unauthenticated", "{during_the_call}");
-        assert_eq!(sessions(&pool).await, 1, "{during_the_call}");
-        assert_eq!(stored_texts(&pool, &SUBSCRIPTIONS).await.len(), 1);
+        assert_eq!(sessions(&storage).await, 1, "{during_the_call}");
+        assert_eq!(stored_texts(&storage, &SUBSCRIPTIONS).await.len(), 1);
     }
 }

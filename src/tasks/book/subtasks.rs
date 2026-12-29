@@ -4,10 +4,10 @@ use super::{
     super::{
         api::{SubtaskItem, TaskRef},
         error::TaskError,
-        service::{NewTask, validate_new},
         subtasks::{LinkFacts, MAX_SUBTASKS, SubtaskError, check_link},
     },
     Book,
+    create::{NewTask, validate_new},
     records::Task,
 };
 

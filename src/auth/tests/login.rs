@@ -3,41 +3,44 @@
 
 use std::time::Duration;
 
-use sqlx::PgPool;
+use crate::storage::file::Storage;
 
 use super::*;
 
 /// Deletes the attempts older than a day; returns how many.
-async fn purge_old(pool: &PgPool) -> usize {
-    change_stored(pool, |tx| throttle::purge_old(tx, clock::now())).await
+async fn purge_old(storage: &Storage) -> usize {
+    change_stored(storage, |tx| throttle::purge_old(tx, clock::now())).await
 }
 
 /// Before setup a login is refused (`not_set_up`) and creates no session.
-#[sqlx::test]
-async fn login_before_setup_is_refused(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn login_before_setup_is_refused() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     assert_eq!(code(login(&s, PASSWORD).await), "not_set_up");
-    assert_eq!(sessions(&pool).await, 0);
+    assert_eq!(sessions(&storage).await, 0);
 }
 
 /// The correct password logs in and creates one more session.
-#[sqlx::test]
-async fn correct_password_creates_a_session(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn correct_password_creates_a_session() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
     let new = login(&s, PASSWORD).await.unwrap();
-    assert_eq!(sessions(&pool).await, 2);
-    assert!(authenticate(&pool, &new.token).await.is_some());
+    assert_eq!(sessions(&storage).await, 2);
+    assert!(authenticate(&storage, &new.token).await.is_some());
 }
 
 /// A wrong password is `invalid`, creates no session and records one failure.
-#[sqlx::test]
-async fn wrong_password_is_invalid_and_creates_no_session(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn wrong_password_is_invalid_and_creates_no_session() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
     assert_eq!(code(login(&s, WRONG).await), "invalid");
-    assert_eq!(sessions(&pool).await, 1, "only the setup session");
-    assert_eq!(failures(&pool, IP).await, 1);
+    assert_eq!(sessions(&storage).await, 1, "only the setup session");
+    assert_eq!(failures(&storage, IP).await, 1);
     assert_eq!(
         crate::auth::messages::error_message("invalid"),
         "Invalid password."
@@ -45,9 +48,10 @@ async fn wrong_password_is_invalid_and_creates_no_session(pool: PgPool) {
 }
 
 /// Variants of the right password (case, whitespace, prefix) do not log in.
-#[sqlx::test]
-async fn near_misses_do_not_log_in(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn near_misses_do_not_log_in() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
     for bad in [
         "CORRECT HORSE BATTERY",
@@ -62,23 +66,25 @@ async fn near_misses_do_not_log_in(pool: PgPool) {
 
 /// `' OR '1'='1` and similar payloads do not authenticate and the error carries
 /// no detail (AU002-A5).
-#[sqlx::test]
-async fn sql_injection_does_not_log_in(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn sql_injection_does_not_log_in() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
     for payload in ["' OR '1'='1", "' OR 1=1--", "\"; DROP TABLE sessions;--"] {
         let err = login(&s, payload).await.unwrap_err();
         assert_eq!(err.code(), "invalid");
         assert!(!err.to_string().contains(payload));
     }
-    assert_eq!(sessions(&pool).await, 1);
+    assert_eq!(sessions(&storage).await, 1);
 }
 
 /// A password of 129 or more characters is refused without hashing (AU002-A6),
 /// even if it is huge.
-#[sqlx::test]
-async fn oversized_passwords_are_refused_without_hashing(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn oversized_passwords_are_refused_without_hashing() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
     let before = s.passwords.verifications();
     for len in [129, 5000, 2 * 1024 * 1024] {
@@ -89,9 +95,10 @@ async fn oversized_passwords_are_refused_without_hashing(pool: PgPool) {
 
 /// Ten failures from one IP block the eleventh attempt even with the correct
 /// password, without hashing; the window passing frees the IP (AU002-A1).
-#[sqlx::test]
-async fn ten_failures_block_the_ip_until_the_window_passes(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn ten_failures_block_the_ip_until_the_window_passes() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
     for _ in 0..10 {
         assert_eq!(code(login(&s, WRONG).await), "invalid");
@@ -103,38 +110,41 @@ async fn ten_failures_block_the_ip_until_the_window_passes(pool: PgPool) {
         before,
         "throttled before hashing"
     );
-    assert_eq!(sessions(&pool).await, 1);
-    time_travel(&pool, 16 * MINUTE).await;
+    assert_eq!(sessions(&storage).await, 1);
+    time_travel(&storage, 16 * MINUTE).await;
     assert!(login(&s, PASSWORD).await.is_ok());
 }
 
 /// Nine failures do not block yet (boundary).
-#[sqlx::test]
-async fn nine_failures_do_not_block(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn nine_failures_do_not_block() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
-    seed_failures(&pool, IP, 9).await;
-    assert!(!blocked(&pool, IP).await);
+    seed_failures(&storage, IP, 9).await;
+    assert!(!blocked(&storage, IP).await);
     assert!(login(&s, PASSWORD).await.is_ok());
 }
 
 /// The per-IP window is 15 minutes: 10 failures 14 minutes old still block, 16
 /// minutes old do not.
-#[sqlx::test]
-async fn per_ip_window_is_fifteen_minutes(pool: PgPool) {
-    seed_failures(&pool, IP, 10).await;
-    time_travel(&pool, 14 * MINUTE).await;
-    assert!(blocked(&pool, IP).await);
-    time_travel(&pool, 2 * MINUTE).await;
-    assert!(!blocked(&pool, IP).await);
+#[tokio::test]
+async fn per_ip_window_is_fifteen_minutes() {
+    let storage = Storage::in_memory();
+    seed_failures(&storage, IP, 10).await;
+    time_travel(&storage, 14 * MINUTE).await;
+    assert!(blocked(&storage, IP).await);
+    time_travel(&storage, 2 * MINUTE).await;
+    assert!(!blocked(&storage, IP).await);
 }
 
 /// Another IP is unaffected by the per-IP block.
-#[sqlx::test]
-async fn another_ip_is_not_blocked_by_the_per_ip_limit(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn another_ip_is_not_blocked_by_the_per_ip_limit() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
-    seed_failures(&pool, IP, 10).await;
+    seed_failures(&storage, IP, 10).await;
     assert_eq!(code(login(&s, PASSWORD).await), "throttled");
     let other = service::login(&s, PASSWORD, "198.51.100.77", None).await;
     assert!(other.is_ok());
@@ -143,59 +153,64 @@ async fn another_ip_is_not_blocked_by_the_per_ip_limit(pool: PgPool) {
 /// 100 failures within an hour from many IPs block a new IP, even with the correct
 /// password; an existing session keeps working; the window passing frees it
 /// (AU002-A1, A2).
-#[sqlx::test]
-async fn hundred_failures_across_ips_block_everyone_but_not_sessions(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn hundred_failures_across_ips_block_everyone_but_not_sessions() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     let existing = set_up(&s).await;
-    seed_failures_from_many_ips(&pool, 100).await;
+    seed_failures_from_many_ips(&storage, 100).await;
     let fresh_ip = "192.0.2.200";
-    assert!(blocked(&pool, fresh_ip).await);
+    assert!(blocked(&storage, fresh_ip).await);
     let result = service::login(&s, PASSWORD, fresh_ip, None).await;
     assert_eq!(code(result), "throttled");
-    let alive = authenticate(&pool, &existing.token).await;
+    let alive = authenticate(&storage, &existing.token).await;
     assert!(alive.is_some(), "existing sessions are unaffected");
-    time_travel(&pool, 61 * MINUTE).await;
+    time_travel(&storage, 61 * MINUTE).await;
     assert!(service::login(&s, PASSWORD, fresh_ip, None).await.is_ok());
 }
 
 /// 99 failures in total do not block (boundary); the 100th does.
-#[sqlx::test]
-async fn global_limit_is_exactly_one_hundred(pool: PgPool) {
-    seed_failures_from_many_ips(&pool, 99).await;
-    assert!(!blocked(&pool, "192.0.2.1").await);
-    seed_failures(&pool, "192.0.2.2", 1).await;
-    assert!(blocked(&pool, "192.0.2.1").await);
+#[tokio::test]
+async fn global_limit_is_exactly_one_hundred() {
+    let storage = Storage::in_memory();
+    seed_failures_from_many_ips(&storage, 99).await;
+    assert!(!blocked(&storage, "192.0.2.1").await);
+    seed_failures(&storage, "192.0.2.2", 1).await;
+    assert!(blocked(&storage, "192.0.2.1").await);
 }
 
 /// The throttle does not escalate: right after the window the full allowance is
 /// back (AU002-A2, no permanent lock).
-#[sqlx::test]
-async fn throttle_does_not_escalate(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn throttle_does_not_escalate() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
     for _ in 0..3 {
-        seed_failures(&pool, IP, 10).await;
+        seed_failures(&storage, IP, 10).await;
         assert_eq!(code(login(&s, PASSWORD).await), "throttled");
-        time_travel(&pool, 61 * MINUTE).await;
+        time_travel(&storage, 61 * MINUTE).await;
         assert!(login(&s, PASSWORD).await.is_ok());
     }
 }
 
 /// Attempts older than a day are purged; younger ones stay.
-#[sqlx::test]
-async fn throttle_records_are_purged_after_a_day(pool: PgPool) {
-    seed_failures(&pool, IP, 1).await;
-    time_travel(&pool, 2 * DAY).await;
-    seed_failures(&pool, IP, 1).await;
-    assert_eq!(purge_old(&pool).await, 1);
-    assert_eq!(all_failures(&pool).await, 1);
+#[tokio::test]
+async fn throttle_records_are_purged_after_a_day() {
+    let storage = Storage::in_memory();
+    seed_failures(&storage, IP, 1).await;
+    time_travel(&storage, 2 * DAY).await;
+    seed_failures(&storage, IP, 1).await;
+    assert_eq!(purge_old(&storage).await, 1);
+    assert_eq!(all_failures(&storage).await, 1);
 }
 
 /// A flood of parallel wrong logins from one IP never produces a server error:
 /// every attempt is `invalid` or `throttled`, and the throttle trips (AU002-A6).
-#[sqlx::test]
-async fn parallel_wrong_logins_never_error_out(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn parallel_wrong_logins_never_error_out() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
     let mut tasks = Vec::new();
     for _ in 0..40 {
@@ -209,65 +224,70 @@ async fn parallel_wrong_logins_never_error_out(pool: PgPool) {
             .unwrap();
         assert!(["invalid", "throttled"].contains(&code(result)));
     }
-    assert!(blocked(&pool, IP).await);
+    assert!(blocked(&storage, IP).await);
     assert_eq!(code(login(&s, PASSWORD).await), "throttled");
 }
 
 /// A presented session cookie is never reused (AU002-A4): login deletes its row
 /// and issues a different token; the planted value does not authenticate.
-#[sqlx::test]
-async fn login_replaces_a_presented_session_token(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn login_replaces_a_presented_session_token() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     let old = set_up(&s).await;
     let new = service::login(&s, PASSWORD, IP, Some(&old.token))
         .await
         .unwrap();
     assert_ne!(new.token, old.token);
-    assert!(authenticate(&pool, &old.token).await.is_none());
-    assert!(authenticate(&pool, &new.token).await.is_some());
-    assert_eq!(sessions(&pool).await, 1);
+    assert!(authenticate(&storage, &old.token).await.is_none());
+    assert!(authenticate(&storage, &new.token).await.is_some());
+    assert_eq!(sessions(&storage).await, 1);
 }
 
 /// A well-formed but unknown planted token is simply ignored.
-#[sqlx::test]
-async fn planted_unknown_token_does_not_authenticate_after_login(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn planted_unknown_token_does_not_authenticate_after_login() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
     let known = session::new_token().unwrap();
     let new = service::login(&s, PASSWORD, IP, Some(&known))
         .await
         .unwrap();
     assert_ne!(new.token, known);
-    assert!(authenticate(&pool, &known).await.is_none());
+    assert!(authenticate(&storage, &known).await.is_none());
 }
 
 /// A failed login with a presented token keeps that session (login failure does
 /// not end anyone's session).
-#[sqlx::test]
-async fn failed_login_does_not_end_the_presented_session(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn failed_login_does_not_end_the_presented_session() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     let old = set_up(&s).await;
     let result = service::login(&s, WRONG, IP, Some(&old.token)).await;
     assert_eq!(code(result), "invalid");
-    assert!(authenticate(&pool, &old.token).await.is_some());
+    assert!(authenticate(&storage, &old.token).await.is_some());
 }
 
 /// Login housekeeping drops expired sessions.
-#[sqlx::test]
-async fn login_purges_expired_sessions(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn login_purges_expired_sessions() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
-    time_travel(&pool, 100 * DAY).await;
+    time_travel(&storage, 100 * DAY).await;
     login(&s, PASSWORD).await.unwrap();
-    assert_eq!(sessions(&pool).await, 1, "only the new session is left");
+    assert_eq!(sessions(&storage).await, 1, "only the new session is left");
 }
 
 /// Failure texts and logs carry no password or hash: the error never contains them.
-#[sqlx::test]
-async fn login_errors_do_not_leak_secrets(pool: PgPool) {
-    let s = state(pool.clone());
+#[tokio::test]
+async fn login_errors_do_not_leak_secrets() {
+    let storage = Storage::in_memory();
+    let s = state(storage.clone());
     set_up(&s).await;
-    let hash = stored_hash(&pool).await.unwrap();
+    let hash = stored_hash(&storage).await.unwrap();
     let attempt = "guess-that-is-wrong-1";
     let err = login(&s, attempt).await.unwrap_err();
     let text = format!("{err} {err:?}");

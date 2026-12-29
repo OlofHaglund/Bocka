@@ -5,16 +5,13 @@
 //! hostile template values are refused with the app's codes at the right
 //! position (`task_templates[i]`, `event_templates[i]`) while nothing changes.
 
+use crate::storage::file::Storage;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::*;
 use crate::{
     backup::{check::check, format},
-    tasks::{
-        template_store as ts,
-        templates::{EventTemplateForm, TaskTemplateForm},
-    },
+    tasks::templates::{EventTemplateForm, TaskTemplateForm},
 };
 
 /// "Now" for direct calls of the checker: 2030-03-17, after every fixture instant.
@@ -91,29 +88,35 @@ pub(super) fn check_error(file: &Value) -> Option<(String, String)> {
 
 /// Template row counts: task templates, their rules, event templates, their
 /// tags, pauses and lines.
-async fn template_counts(pool: &PgPool) -> (i64, i64, i64, i64, i64, i64) {
-    sqlx::query_as(
-        "SELECT (SELECT count(*) FROM task_templates), (SELECT count(*) FROM task_template_recurrence),
-                (SELECT count(*) FROM event_templates), (SELECT count(*) FROM event_template_tags),
-                (SELECT count(*) FROM event_template_pauses), (SELECT count(*) FROM event_template_tasks)",
-    )
-    .fetch_one(pool)
+async fn template_counts(storage: &Storage) -> [usize; 6] {
+    data::look(storage, |book| {
+        let tasks = || book.task_templates.iter().map(|(_, template)| template);
+        let events = || book.event_templates.iter().map(|(_, template)| template);
+        [
+            tasks().count(),
+            tasks().filter(|template| template.rule.is_some()).count(),
+            events().count(),
+            events().map(|template| template.tags.len()).sum(),
+            events().map(|template| template.paused.len()).sum(),
+            events().map(|template| template.lines.len()).sum(),
+        ]
+    })
     .await
-    .unwrap()
 }
 
 /// TK008, EV002 "Backup": templates are restored with their ids and every field,
 /// and the export gives the same lists back (export, restore, export is stable).
-#[sqlx::test]
-async fn templates_round_trip_through_a_backup(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn templates_round_trip_through_a_backup() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = restore(&router, Restore::new(&token, bytes(&with_templates()))).await;
     assert!(
         reply.location().starts_with("/settings?notice=restored"),
         "{}",
         reply.location()
     );
-    assert_eq!(template_counts(&pool).await, (2, 1, 1, 2, 1, 2));
+    assert_eq!(template_counts(&storage).await, [2, 1, 1, 2, 1, 2]);
     let first = exported(&router, &token).await;
     let want = with_templates();
     assert_eq!(first["task_templates"], want["task_templates"]);
@@ -126,7 +129,7 @@ async fn templates_round_trip_through_a_backup(pool: PgPool) {
     }
     assert_eq!(got_event, want_event);
     // The ids are the handles of the app.
-    let list = ts::list(&pool).await.unwrap();
+    let list = templates_of(&storage).await;
     assert!(list.tasks.iter().any(|t| t.id == id(500)));
     assert_eq!(list.events[0].id, id(600));
     assert_eq!(list.events[0].pauses, vec![id(101)]);
@@ -135,16 +138,17 @@ async fn templates_round_trip_through_a_backup(pool: PgPool) {
     assert!(reply.location().starts_with("/settings?notice=restored"));
     assert_eq!(exported(&router, &token).await, first);
     // A restored template can be used.
-    let made = ts::create_task_from_template(&pool, &id(500), "UTC", None).await;
-    assert!(made.is_ok(), "{made:?}");
+    let made = use_template(&storage, &id(500)).await;
+    assert_eq!(data::task(&storage, made).await.title, "Water the flowers");
 }
 
 /// EV002 "Unknown length": a template without a length, `null` or missing, next to one
 /// with a length is restored and exported as it is (with a During line that no length
 /// limits), and the export restores the same again.
-#[sqlx::test]
-async fn templates_without_a_length_round_trip(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn templates_without_a_length_round_trip() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let lines = json!([{"text": "Report", "days_before": 200, "phase": "during"}]);
     let mut file = with_templates();
     let list = file["event_templates"].as_array_mut().unwrap();
@@ -177,9 +181,10 @@ async fn templates_without_a_length_round_trip(pool: PgPool) {
 /// TK008, EV002: templates made in the app (a weekly rule on several days, an
 /// interval rule, an event template with pauses and lines) survive an export
 /// and a restore into an emptied instance unchanged.
-#[sqlx::test]
-async fn app_made_templates_survive_export_and_restore(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn app_made_templates_survive_export_and_restore() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = restore(&router, Restore::new(&token, bytes(&rich()))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
     let multi = crate::tasks::recurrence::RecurFields {
@@ -193,13 +198,9 @@ async fn app_made_templates_survive_export_and_restore(pool: PgPool) {
         unit: "month",
         ..Default::default()
     };
-    for (i, (text, recur)) in [("Multi #a", multi), ("Every other month", interval)]
-        .into_iter()
-        .enumerate()
-    {
-        ts::save_task_template(
-            &pool,
-            "",
+    for (text, recur) in [("Multi #a", multi), ("Every other month", interval)] {
+        data::save_task_template(
+            &storage,
             &TaskTemplateForm {
                 text,
                 description: "Line one\nline two",
@@ -209,14 +210,11 @@ async fn app_made_templates_survive_export_and_restore(pool: PgPool) {
                 remind: "18:30",
                 subtasks: "",
             },
-            Some(1_700_000_000 + 61 * i as i64),
         )
-        .await
-        .unwrap();
+        .await;
     }
-    ts::save_event_template(
-        &pool,
-        "",
+    data::save_event_template(
+        &storage,
         &EventTemplateForm {
             name: "Trip",
             length: "366",
@@ -224,11 +222,9 @@ async fn app_made_templates_survive_export_and_restore(pool: PgPool) {
             pauses: &format!("{} {}", id(101), id(106)),
             tasks: "0\tLeave\n365\tPlan #early\n\tWhenever",
         },
-        Some(1_700_001_000),
     )
-    .await
-    .unwrap();
-    let before_list = ts::list(&pool).await.unwrap();
+    .await;
+    let before_list = templates_of(&storage).await;
     let file = exported(&router, &token).await;
     assert_eq!(
         file["task_templates"][0]["recurrence"]["weekdays"],
@@ -238,22 +234,23 @@ async fn app_made_templates_survive_export_and_restore(pool: PgPool) {
     );
     let reply = restore(&router, Restore::new(&token, bytes(&small()))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
-    assert_eq!(template_counts(&pool).await, (0, 0, 0, 0, 0, 0));
+    assert_eq!(template_counts(&storage).await, [0, 0, 0, 0, 0, 0]);
     let reply = restore(&router, Restore::new(&token, bytes(&file))).await;
     assert!(
         reply.location().starts_with("/settings?notice=restored"),
         "{}",
         reply.location()
     );
-    assert_eq!(ts::list(&pool).await.unwrap(), before_list);
+    assert_eq!(templates_of(&storage).await, before_list);
     assert_eq!(exported(&router, &token).await, file);
 }
 
 /// backup-format.md: the export leaves out the template lists when they are
 /// empty.
-#[sqlx::test]
-async fn the_export_leaves_out_empty_template_lists(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn the_export_leaves_out_empty_template_lists() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let file = exported(&router, &token).await;
     assert!(file.get("task_templates").is_none(), "{file}");
     assert!(file.get("event_templates").is_none(), "{file}");
@@ -262,9 +259,10 @@ async fn the_export_leaves_out_empty_template_lists(pool: PgPool) {
 /// TK008, EV002 "Backup": a file without the template lists (or with `null`)
 /// restores with no templates; the templates that were there are gone and the
 /// tags they kept are cleaned up with the rest.
-#[sqlx::test]
-async fn a_backup_without_templates_restores_with_none(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn a_backup_without_templates_restores_with_none() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     for file in [small(), {
         let mut f = small();
         set(&mut f, "task_templates", Value::Null);
@@ -273,40 +271,31 @@ async fn a_backup_without_templates_restores_with_none(pool: PgPool) {
     }] {
         let reply = restore(&router, Restore::new(&token, bytes(&with_templates()))).await;
         assert!(reply.location().starts_with("/settings?notice=restored"));
-        assert_eq!(template_counts(&pool).await, (2, 1, 1, 2, 1, 2));
+        assert_eq!(template_counts(&storage).await, [2, 1, 1, 2, 1, 2]);
         let reply = restore(&router, Restore::new(&token, bytes(&file))).await;
         assert!(
             reply.location().starts_with("/settings?notice=restored"),
             "{}",
             reply.location()
         );
-        assert_eq!(template_counts(&pool).await, (0, 0, 0, 0, 0, 0));
-        let tags: Vec<String> = sqlx::query_scalar("SELECT name FROM tags")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-        assert_eq!(tags, ["Small"]);
+        assert_eq!(template_counts(&storage).await, [0, 0, 0, 0, 0, 0]);
+
+        assert_eq!(data::tag_names(&storage).await, ["Small"]);
     }
 }
 
 /// EV002: a pause whose task lost its rule is left out of
 /// the export, so the file still restores.
-#[sqlx::test]
-async fn stale_pauses_are_left_out_of_the_export(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn stale_pauses_are_left_out_of_the_export() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let mut fixture = with_templates();
     fixture["event_templates"][0]["pauses"] = json!([id(101), id(106)]);
     let reply = restore(&router, Restore::new(&token, bytes(&fixture))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
-    // "Repeat: none" on task 106: its rule row goes away.
-    sqlx::query(
-        "DELETE FROM task_recurrence
-          WHERE task_id = (SELECT id FROM tasks WHERE public_id = $1::uuid)",
-    )
-    .bind(id(106))
-    .execute(&pool)
-    .await
-    .unwrap();
+    // "Repeat: none" on task 106: its rule goes away.
+    data::edit_task(&storage, id(106), |task| task.repeat = None).await;
     let file = exported(&router, &token).await;
     assert_eq!(file["event_templates"][0]["pauses"], json!([id(101)]));
     let reply = restore(&router, Restore::new(&token, bytes(&file))).await;
@@ -319,9 +308,10 @@ async fn stale_pauses_are_left_out_of_the_export(pool: PgPool) {
 
 /// TK008-A2, EV002-A3 "Backup": hostile template values are refused with the
 /// template dialogs' codes at the right position, and nothing changes.
-#[sqlx::test]
-async fn hostile_template_values_are_refused(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn hostile_template_values_are_refused() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = restore(&router, Restore::new(&token, bytes(&with_templates()))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
     let before = exported(&router, &token).await;
@@ -758,8 +748,9 @@ async fn hostile_template_values_are_refused(pool: PgPool) {
 /// TK008-A2: markup in a template is accepted as text (it is rendered as text
 /// only, see the HTTP tests) and the boundaries are fine: 200 characters, offsets
 /// 0 and 365, length 1 and 366, 50 lines, 100 task and 20 event templates.
-#[sqlx::test]
-async fn template_boundaries_are_accepted(pool: PgPool) {
+#[tokio::test]
+async fn template_boundaries_are_accepted() {
+    let storage = Storage::in_memory();
     let mut file = with_templates();
     file["task_templates"][1]["text"] = json!(format!("<script>{}", "x".repeat(192)));
     file["task_templates"][1]["due_offset"] = json!(365);
@@ -780,7 +771,7 @@ async fn template_boundaries_are_accepted(pool: PgPool) {
             .collect::<Vec<_>>()
     );
     assert_eq!(check_error(&many), None);
-    let (router, token) = owner(&pool).await;
+    let (router, token) = owner(&storage).await;
     for f in [file, many] {
         let reply = restore(&router, Restore::new(&token, bytes(&f))).await;
         assert!(
@@ -789,6 +780,6 @@ async fn template_boundaries_are_accepted(pool: PgPool) {
             reply.location()
         );
     }
-    assert_eq!(template_counts(&pool).await.0, 100);
-    assert_eq!(template_counts(&pool).await.2, 20);
+    assert_eq!(template_counts(&storage).await[0], 100);
+    assert_eq!(template_counts(&storage).await[2], 20);
 }

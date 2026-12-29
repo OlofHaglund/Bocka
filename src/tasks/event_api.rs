@@ -25,16 +25,19 @@ pub async fn create_event(
     pauses: String,
     template: Option<String>,
 ) -> Result<EventLink, ServerFnError> {
-    use crate::tasks::{event_store, events::EventForm, http};
+    use crate::tasks::{events::EventForm, http};
     let caller = http::begin_api().await?;
-    let form = EventForm {
-        name: &name,
-        start: &start_date,
-        end: &end_date,
-        tags: &tags,
-        pauses: &pauses,
-    };
-    event_store::create_event_from(&caller.state.pool, &form, template.as_deref(), None)
+    caller
+        .change(move |book, now| {
+            let form = EventForm {
+                name: &name,
+                start: &start_date,
+                end: &end_date,
+                tags: &tags,
+                pauses: &pauses,
+            };
+            book.create_event(&form, template.as_deref().unwrap_or_default(), now)
+        })
         .await
         .map_err(http::reject)
 }
@@ -43,9 +46,10 @@ pub async fn create_event(
 /// Anything that is not an event is `view_gone`. Read-only; needs a session.
 #[server]
 pub async fn get_event(event: String) -> Result<EventDetail, ServerFnError> {
-    use crate::tasks::{event_store, http};
+    use crate::tasks::http;
     let caller = http::read_caller().await?;
-    event_store::get_event(&caller.state.pool, &event)
+    caller
+        .read(move |book, _| book.get_event(&event))
         .await
         .map_err(http::reject)
 }
@@ -65,16 +69,19 @@ pub async fn update_event(
     tags: String,
     pauses: String,
 ) -> Result<EventLink, ServerFnError> {
-    use crate::tasks::{event_store, events::EventForm, http};
+    use crate::tasks::{events::EventForm, http};
     let caller = http::begin_api().await?;
-    let form = EventForm {
-        name: &name,
-        start: &start_date,
-        end: &end_date,
-        tags: &tags,
-        pauses: &pauses,
-    };
-    event_store::update_event(&caller.state.pool, &event, &form, None)
+    caller
+        .change(move |book, now| {
+            let form = EventForm {
+                name: &name,
+                start: &start_date,
+                end: &end_date,
+                tags: &tags,
+                pauses: &pauses,
+            };
+            book.update_event(&event, &form, now)
+        })
         .await
         .map_err(http::reject)
 }
@@ -83,10 +90,10 @@ pub async fn update_event(
 /// page (EV005). Read-only; needs a session.
 #[server]
 pub async fn list_old_events() -> Result<Vec<EventLink>, ServerFnError> {
-    use crate::tasks::{event_store, http};
+    use crate::tasks::http;
     let caller = http::read_caller().await?;
-    let zone = http::request_zone(&caller.state.pool).await;
-    event_store::old_events(&caller.state.pool, &zone, None)
+    caller
+        .read(|book, now| Ok(book.old_event_links(now.today())))
         .await
         .map_err(http::reject)
 }
@@ -97,10 +104,10 @@ pub async fn list_old_events() -> Result<Vec<EventLink>, ServerFnError> {
 /// `view_gone` with nothing written. Runs the `Origin` guard first.
 #[server]
 pub async fn delete_old_events(events: String) -> Result<u32, ServerFnError> {
-    use crate::tasks::{event_store, http};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    let zone = http::request_zone(&caller.state.pool).await;
-    event_store::delete_old_events(&caller.state.pool, &events, &zone, None)
+    caller
+        .change(move |book, now| book.delete_old_events(&events, now))
         .await
         .map_err(http::reject)
 }
@@ -110,9 +117,10 @@ pub async fn delete_old_events(events: String) -> Result<u32, ServerFnError> {
 /// session this is status 401 and nothing is read.
 #[server]
 pub async fn list_recurring_tasks() -> Result<Vec<RecurringTask>, ServerFnError> {
-    use crate::tasks::{event_store, http};
+    use crate::tasks::http;
     let caller = http::read_caller().await?;
-    event_store::recurring_tasks(&caller.state.pool)
+    caller
+        .read(|book, _| Ok(book.recurring_tasks()))
         .await
         .map_err(http::reject)
 }
@@ -130,9 +138,10 @@ pub async fn set_task_event_phase(
     event: String,
     phase: String,
 ) -> Result<TaskDetail, ServerFnError> {
-    use crate::tasks::{http, phase_store};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    phase_store::set_phase(&caller.state.pool, &task, &event, &phase)
+    caller
+        .change(move |book, _| book.set_phase(&task, &event, &phase))
         .await
         .map_err(http::reject)
 }

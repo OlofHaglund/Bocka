@@ -38,6 +38,8 @@ pub const DELETED_TASKS: Table<DeletedTask> = Table::new("deleted_tasks");
 pub const NOTIFICATIONS: Table<Notification> = Table::new("notifications");
 /// The settings.
 pub const SETTINGS: Table<Settings> = Table::new("settings");
+/// The handle of the only record of the settings.
+pub(crate) const SETTINGS_ID: &str = "settings";
 
 /// A task.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

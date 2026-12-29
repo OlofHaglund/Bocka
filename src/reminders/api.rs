@@ -72,7 +72,7 @@ pub async fn push_public_key() -> Result<String, ServerFnError> {
         tasks::{error::TaskError, http},
     };
     let caller = http::read_caller().await?;
-    keys::load_or_create(&caller.state.pool)
+    keys::load_or_create_stored(&caller.state.storage)
         .await
         .map(|keys| keys.public)
         .map_err(|e| http::reject(TaskError::from(e)))
@@ -82,9 +82,10 @@ pub async fn push_public_key() -> Result<String, ServerFnError> {
 /// most 50). Read-only; needs a session (401 without).
 #[server]
 pub async fn due_reminders() -> Result<Vec<DueReminder>, ServerFnError> {
-    use crate::{reminders::store, tasks::http};
+    use crate::tasks::http;
     let caller = http::read_caller().await?;
-    store::due_reminders(&caller.state.pool, None)
+    caller
+        .read(|book, now| Ok(book.due_reminders(now)))
         .await
         .map_err(http::reject)
 }

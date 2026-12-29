@@ -16,6 +16,8 @@ pub mod tasks;
 pub mod theme;
 
 #[cfg(feature = "ssr")]
+pub mod background;
+#[cfg(feature = "ssr")]
 pub mod backup;
 #[cfg(feature = "ssr")]
 pub mod clock;

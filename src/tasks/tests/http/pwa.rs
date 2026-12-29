@@ -6,9 +6,10 @@
 //! here), without comments and white space. The HTTP tests read the files from
 //! `target/site`: build the site before running them (README.md).
 
+use crate::auth::tests::data::add;
+use crate::storage::file::Storage;
 use axum::http::{Method, StatusCode, header};
 use serde_json::Value;
-use sqlx::PgPool;
 
 use super::{
     Call, Reply,
@@ -198,9 +199,10 @@ fn check_head(label: &str, body: &str, theme: Theme) {
 
 /// Every page links the manifest and icons and has the bar colours of the chosen theme;
 /// a hostile cookie gives the system colours. A1: the pages stay `private, no-store`.
-#[sqlx::test]
-async fn every_page_has_the_app_links_and_the_bar_colours(pool: PgPool) {
-    let router = super::app(&pool);
+#[tokio::test]
+async fn every_page_has_the_app_links_and_the_bar_colours() {
+    let storage = Storage::in_memory();
+    let router = super::app(&storage);
     let cookies = [
         (None, Theme::System),
         (Some("theme=system"), Theme::System),
@@ -215,7 +217,7 @@ async fn every_page_has_the_app_links_and_the_bar_colours(pool: PgPool) {
     let mut token = None;
     for path in ["/setup", "/login", "/", "/settings"] {
         if path == "/login" {
-            token = Some(login(&pool).await);
+            token = Some(login(&storage).await);
         }
         for (cookie, theme) in cookies {
             let mut call = Call::get(path);
@@ -256,30 +258,29 @@ fn only_the_exact_files_are_exempt_from_the_setup_redirect() {
 
 /// A4: the files are served without a session, before and after setup, always with the
 /// fixed content of `public/`; look-alikes redirect to `/setup`.
-#[sqlx::test]
-async fn the_files_are_public_and_look_alikes_redirect(pool: PgPool) {
-    let router = super::app(&pool);
+#[tokio::test]
+async fn the_files_are_public_and_look_alikes_redirect() {
+    let storage = Storage::in_memory();
+    let router = super::app(&storage);
     check_files_are_served(&router, "before setup").await;
     for path in LOOK_ALIKES {
         let r = send(&router, Call::get(path)).await;
         assert!(redirects_to(&r, "/setup"), "{path}: {}", r.status);
     }
-    login(&pool).await;
+    login(&storage).await;
     check_files_are_served(&router, "after setup").await;
 }
 
 /// A4: the exempt `/icons/` prefix leads to no page for unknown names, and dot segments
 /// reach no task text and no file outside the site.
-#[sqlx::test]
-async fn the_icons_prefix_reaches_no_page_data_or_other_file(pool: PgPool) {
-    let router = super::app(&pool);
+#[tokio::test]
+async fn the_icons_prefix_reaches_no_page_data_or_other_file() {
+    let storage = Storage::in_memory();
+    let router = super::app(&storage);
     for set_up in [false, true] {
         if set_up {
-            login(&pool).await;
-            sqlx::query("INSERT INTO tasks (title) VALUES ('TOPSECRET-TITLE')")
-                .execute(&pool)
-                .await
-                .unwrap();
+            login(&storage).await;
+            add(&storage, "TOPSECRET-TITLE", None, None).await;
         }
         for path in [
             "/icons/nothing.png",
@@ -308,12 +309,13 @@ async fn the_icons_prefix_reaches_no_page_data_or_other_file(pool: PgPool) {
 }
 
 /// A4: dot segments after the exempt prefix do not lead to a page.
-#[sqlx::test]
-async fn dot_segments_after_icons_lead_to_no_page(pool: PgPool) {
-    let router = super::app(&pool);
+#[tokio::test]
+async fn dot_segments_after_icons_lead_to_no_page() {
+    let storage = Storage::in_memory();
+    let router = super::app(&storage);
     for set_up in [false, true] {
         if set_up {
-            login(&pool).await;
+            login(&storage).await;
         }
         for path in [
             "/icons/../",
@@ -493,10 +495,11 @@ fn the_worker_leaves_forms_other_origins_and_the_backup_alone() {
 
 /// A3: the path the worker leaves alone is the one the settings page links to and the
 /// server answers with the backup.
-#[sqlx::test]
-async fn the_excluded_path_is_the_backup_download(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn the_excluded_path_is_the_backup_download() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     let page = send(&router, Call::get("/settings").session(&token)).await;
     let html = markup(&page.body);
     let downloads: Vec<_> = tags(&html)
@@ -512,9 +515,10 @@ async fn the_excluded_path_is_the_backup_download(pool: PgPool) {
 
 /// A2: `/sw.js` and the offline files are revalidated on every use (`no-cache`), so an
 /// upgrade reaches the installed app.
-#[sqlx::test]
-async fn the_worker_is_served_with_no_cache(pool: PgPool) {
-    let router = super::app(&pool);
+#[tokio::test]
+async fn the_worker_is_served_with_no_cache() {
+    let storage = Storage::in_memory();
+    let router = super::app(&storage);
     for path in ["/sw.js", "/offline.html", "/offline.css"] {
         let r = send(&router, Call::get(path)).await;
         assert_eq!(r.status, StatusCode::OK, "{path} (target/site built?)");

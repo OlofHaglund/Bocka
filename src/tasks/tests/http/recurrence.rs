@@ -3,39 +3,16 @@
 //! `update_task_dates`, the `due_date` of `set_task_completed` and the row markup,
 //! through the real router.
 
+use crate::auth::tests::data::{add, completed_of, count, date_in, due_of, edit_tasks, tasks};
+use crate::storage::file::Storage;
 use axum::http::StatusCode;
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
-use super::{
-    BAD_ORIGINS, Call, all_tasks, api, db_date, enc, invalid_cookies, login, redirects_to, send,
-    world,
-};
+use super::{BAD_ORIGINS, Call, api, enc, invalid_cookies, login, redirects_to, send, world};
 use crate::tasks::{
     api::{CreateTask, SetTaskCompleted, UpdateTaskDates},
-    tests::{add, completed_of},
+    book::records::Repeat,
 };
-
-/// One recurrence row: task, kind, unit, anchor, active, undo and completion text.
-type RuleDump = (i64, String, Option<String>, String, bool, Option<String>);
-
-/// `world` plus the recurrence rows and `last_completed_at`.
-async fn full_world(pool: &PgPool) -> String {
-    let rules: Vec<RuleDump> = sqlx::query_as(
-        "SELECT r.task_id, r.kind, r.unit, r.anchor::text, r.active,
-                r.prev_due_date::text || '/' || coalesce(t.last_completed_at::text, '')
-           FROM task_recurrence r JOIN tasks t ON t.id = r.task_id ORDER BY r.task_id",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    let last: Vec<Option<String>> =
-        sqlx::query_scalar("SELECT last_completed_at::text FROM tasks ORDER BY id")
-            .fetch_all(pool)
-            .await
-            .unwrap();
-    format!("{} {rules:?} {last:?}", world(pool).await)
-}
 
 const RECUR_FIELDS: &str = "recur=interval&recur_n=7&recur_unit=day";
 
@@ -47,18 +24,21 @@ fn create_form(due: &str, extra: &str) -> String {
     )
 }
 
-async fn rules(pool: &PgPool) -> Vec<(String, Option<i32>, Option<String>, String)> {
-    sqlx::query_as("SELECT kind, n, unit, anchor::text FROM task_recurrence ORDER BY task_id")
-        .fetch_all(pool)
-        .await
-        .unwrap()
+async fn rules(storage: &Storage) -> Vec<(String, Option<u32>, Option<String>, String)> {
+    let tasks = tasks(storage).await.into_iter();
+    let row = |repeat: Repeat| {
+        let spec = repeat.rule.to_spec();
+        (spec.kind, spec.n, spec.unit, repeat.anchor.to_string())
+    };
+    tasks.filter_map(|(_, task)| task.repeat.map(row)).collect()
 }
 
 /// TK001: the create form with recurrence fields stores the rule and redirects.
-#[sqlx::test]
-async fn create_form_with_recurrence_fields_stores_the_rule(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn create_form_with_recurrence_fields_stores_the_rule() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     let bodies = [
         create_form("2026-12-01", RECUR_FIELDS),
         create_form("2026-12-02", "recur=weekly&recur_weekday=3"),
@@ -72,9 +52,9 @@ async fn create_form_with_recurrence_fields_stores_the_rule(pool: PgPool) {
         let reply = send(&router, Call::post(CreateTask::PATH, body).session(&token)).await;
         assert!(redirects_to(&reply, "/?view=all"), "{}", reply.location());
     }
-    assert_eq!(all_tasks(&pool).await, 6);
+    assert_eq!(count(&storage).await, 6);
     assert_eq!(
-        rules(&pool).await,
+        rules(&storage).await,
         [
             (
                 "interval".into(),
@@ -92,10 +72,11 @@ async fn create_form_with_recurrence_fields_stores_the_rule(pool: PgPool) {
 /// TK001-A11: hostile recurrence values over HTTP give a redirect with
 /// `recur_invalid` or `recur_needs_due`, never a 500, write nothing, and the
 /// value is not in the URL.
-#[sqlx::test]
-async fn hostile_recurrence_fields_redirect_with_a_code_on_create(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn hostile_recurrence_fields_redirect_with_a_code_on_create() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     let hostile = [
         "recur=interval&recur_n=0&recur_unit=day",
         "recur=interval&recur_n=-1&recur_unit=day",
@@ -161,17 +142,18 @@ async fn hostile_recurrence_fields_redirect_with_a_code_on_create(pool: PgPool) 
         "{}",
         reply.location()
     );
-    assert_eq!(all_tasks(&pool).await, 0);
-    assert!(rules(&pool).await.is_empty());
+    assert_eq!(count(&storage).await, 0);
+    assert!(rules(&storage).await.is_empty());
 }
 
 /// TK001-A11 for `update_task_dates`: the same values give 400 with the code, no
 /// 500, and the task and its rule are unchanged.
-#[sqlx::test]
-async fn hostile_recurrence_fields_are_400_on_update(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "t", Some("2026-11-20"), None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn hostile_recurrence_fields_are_400_on_update() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "t", Some("2026-11-20"), None).await;
+    let router = super::app(&storage);
     let ok = send(
         &router,
         api(
@@ -183,7 +165,7 @@ async fn hostile_recurrence_fields_are_400_on_update(pool: PgPool) {
     .await;
     assert_eq!(ok.status, StatusCode::OK, "{}", ok.body);
     assert!(ok.body.contains("\"recurrence\":{"), "{}", ok.body);
-    let before = full_world(&pool).await;
+    let before = world(&storage).await;
     let hostile = [
         "recur=interval&recur_n=0&recur_unit=day",
         "recur=interval&recur_n=99999999999&recur_unit=day",
@@ -226,7 +208,7 @@ async fn hostile_recurrence_fields_are_400_on_update(pool: PgPool) {
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert_eq!(r.body, "ServerError|recur_needs_due");
-    assert_eq!(full_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
     // An empty `recur` removes the rule.
     let r = send(
         &router,
@@ -239,18 +221,19 @@ async fn hostile_recurrence_fields_are_400_on_update(pool: PgPool) {
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert!(r.body.contains("\"recurrence\":null"), "{}", r.body);
-    assert!(rules(&pool).await.is_empty());
+    assert!(rules(&storage).await.is_empty());
 }
 
 /// TK001-A4, TK004, TK003: a foreign or missing Origin writes nothing for create,
 /// update and check, with recurrence fields.
-#[sqlx::test]
-async fn bad_origin_writes_nothing(pool: PgPool) {
-    let token = login(&pool).await;
-    let due = db_date(&pool, "UTC", 0).await;
-    let (_, h) = add(&pool, "t", Some(&due), None).await;
-    let before = full_world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn bad_origin_writes_nothing() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let due = date_in("UTC", 0);
+    let h = add(&storage, "t", Some(&due), None).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     for origin in BAD_ORIGINS {
         let r = send(
             &router,
@@ -291,18 +274,19 @@ async fn bad_origin_writes_nothing(pool: PgPool) {
             r.location()
         );
     }
-    assert_eq!(full_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK001-A3, TK003-A3, TK004-A3: without a valid session create, update and check
 /// write nothing.
-#[sqlx::test]
-async fn no_session_writes_nothing(pool: PgPool) {
-    let due = db_date(&pool, "UTC", 0).await;
-    let cookies = invalid_cookies(&pool).await;
-    let (_, h) = add(&pool, "t", Some(&due), None).await;
-    let before = full_world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn no_session_writes_nothing() {
+    let storage = Storage::in_memory();
+    let due = date_in("UTC", 0);
+    let cookies = invalid_cookies(&storage).await;
+    let h = add(&storage, "t", Some(&due), None).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     for cookie in cookies {
         let with = |mut call: Call<'static>| {
             if let Some(c) = &cookie {
@@ -341,34 +325,27 @@ async fn no_session_writes_nothing(pool: PgPool) {
         .await;
         assert!(redirects_to(&r, "/login"), "{cookie:?} {}", r.location());
     }
-    assert_eq!(full_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK003: `set_task_completed` with `due_date` moves a recurring task once; a
 /// replay of the same form, a stale or missing `due_date` and a hostile one
 /// change nothing and do not fail.
-#[sqlx::test]
-async fn check_with_due_date_moves_once_over_http(pool: PgPool) {
-    let token = login(&pool).await;
-    let today = db_date(&pool, "UTC", 0).await;
-    let next = db_date(&pool, "UTC", 7).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn check_with_due_date_moves_once_over_http() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let today = date_in("UTC", 0);
+    let next = date_in("UTC", 7);
+    let router = super::app(&storage);
     let reply = send(
         &router,
         Call::post(CreateTask::PATH, create_form(&today, RECUR_FIELDS)).session(&token),
     )
     .await;
     assert!(redirects_to(&reply, "/?view=all"));
-    let h: String = sqlx::query_scalar("SELECT public_id::text FROM tasks")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let due_now = || async {
-        sqlx::query_scalar::<_, String>("SELECT due_date::text FROM tasks")
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-    };
+    let (h, _) = tasks(&storage).await.remove(0);
+    let due_now = || async { due_of(&storage, &h).await.unwrap() };
     let post = |due: Option<String>| {
         let body = match due {
             Some(d) => format!("task={h}&completed=true&view=all&due_date={}", enc(&d)),
@@ -396,7 +373,7 @@ async fn check_with_due_date_moves_once_over_http(pool: PgPool) {
         assert!(redirects_to(&r, "/?view=all"), "{}", r.location());
         assert_eq!(due_now().await, next);
     }
-    assert_eq!(completed_of(&pool, &h).await, None);
+    assert_eq!(completed_of(&storage, &h).await, None);
     // Uncheck the same day restores.
     let r = send(
         &router,
@@ -415,11 +392,12 @@ async fn check_with_due_date_moves_once_over_http(pool: PgPool) {
 /// TK002, design "Display": a recurring task's row shows the repeat icon and the
 /// description built from the rule; nothing user supplied is in the attributes of
 /// the repeat element; an inactive (ended) rule shows nothing.
-#[sqlx::test]
-async fn row_shows_the_repeat_icon_and_description(pool: PgPool) {
-    let token = login(&pool).await;
-    let today = db_date(&pool, "UTC", 0).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn row_shows_the_repeat_icon_and_description() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let today = date_in("UTC", 0);
+    let router = super::app(&storage);
     let reply = send(
         &router,
         Call::post(
@@ -451,21 +429,22 @@ async fn row_shows_the_repeat_icon_and_description(pool: PgPool) {
     assert!(html.contains("name=\"due_date\""), "no due_date input");
     assert!(html.contains(&format!("value=\"{today}\"")), "{today}");
     // A rule that ended is not shown.
-    sqlx::query("UPDATE task_recurrence SET active = false")
-        .execute(&pool)
-        .await
-        .unwrap();
+    edit_tasks(&storage, |task| {
+        task.repeat.as_mut().unwrap().active = false
+    })
+    .await;
     let page = send(&router, Call::get("/?view=all").session(&token).tz("UTC")).await;
     assert!(!super::pages::markup(&page.body).contains("task-repeat-text"));
 }
 
 /// TK004: the detail returned after saving carries the rule as data, with no free
 /// text; reading it works for a task without a rule too.
-#[sqlx::test]
-async fn detail_carries_the_rule_spec(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "t", Some("2026-11-20"), None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn detail_carries_the_rule_spec() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "t", Some("2026-11-20"), None).await;
+    let router = super::app(&storage);
     let r = send(
         &router,
         api(
@@ -482,35 +461,37 @@ async fn detail_carries_the_rule_spec(pool: PgPool) {
 }
 
 /// The stored last days, by task.
-async fn untils(pool: &PgPool) -> Vec<Option<String>> {
-    sqlx::query_scalar("SELECT until::text FROM task_recurrence ORDER BY task_id")
-        .fetch_all(pool)
-        .await
-        .unwrap()
+async fn untils(storage: &Storage) -> Vec<Option<String>> {
+    let tasks = tasks(storage).await.into_iter();
+    let repeats = tasks.filter_map(|(_, task)| task.repeat);
+    repeats
+        .map(|repeat| repeat.until.map(|day| day.to_string()))
+        .collect()
 }
 
 /// TK001, TK004: `recur_until` is stored on create, shown in the row text and the
 /// detail, changed and removed on update; a missing or empty one repeats forever.
-#[sqlx::test]
-async fn the_last_day_is_stored_shown_changed_and_removed(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn the_last_day_is_stored_shown_changed_and_removed() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     let weekly = "recur=weekly&recur_weekday=1";
     for extra in ["&recur_until=2099-06-30", "&recur_until=", ""] {
         let body = create_form("2098-12-01", &format!("{weekly}{extra}"));
         let r = send(&router, Call::post(CreateTask::PATH, body).session(&token)).await;
         assert!(redirects_to(&r, "/?view=all"), "{}", r.location());
     }
-    assert_eq!(untils(&pool).await, [Some("2099-06-30".into()), None, None]);
+    assert_eq!(
+        untils(&storage).await,
+        [Some("2099-06-30".into()), None, None]
+    );
     let page = send(&router, Call::get("/?view=all").session(&token).tz("UTC")).await;
     let html = super::pages::markup(&page.body);
     assert_eq!(html.matches("Every Monday until 2099-06-30").count(), 1);
     assert!(html.matches("Every Monday").count() >= 3, "{html}");
 
-    let h: String = sqlx::query_scalar("SELECT public_id::text FROM tasks ORDER BY id LIMIT 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let (h, _) = tasks(&storage).await.remove(0);
     for (extra, want) in [
         ("&recur_until=2099-07-31", Some("2099-07-31")),
         ("&recur_until=", None),
@@ -528,17 +509,18 @@ async fn the_last_day_is_stored_shown_changed_and_removed(pool: PgPool) {
             ),
             None => assert!(!r.body.contains("\"until\""), "{}", r.body),
         }
-        assert_eq!(untils(&pool).await[0].as_deref(), want);
+        assert_eq!(untils(&storage).await[0].as_deref(), want);
     }
 }
 
 /// TK001-A11: a hostile last day, or one without a kind, is `recur_invalid` on create
 /// (a redirect that does not repeat the value) and on update (400); nothing is written.
-#[sqlx::test]
-async fn a_hostile_last_day_is_refused_over_http(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "t", Some("2026-11-20"), None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn a_hostile_last_day_is_refused_over_http() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "t", Some("2026-11-20"), None).await;
+    let router = super::app(&storage);
     let update = |extra: &str| {
         let body = format!("task={h}&due_date=2026-11-20&start_date=&{extra}");
         api(UpdateTaskDates::PATH, body, &token)
@@ -546,7 +528,7 @@ async fn a_hostile_last_day_is_refused_over_http(pool: PgPool) {
     let good = format!("{RECUR_FIELDS}&recur_until=2026-12-31");
     let r = send(&router, update(&good)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let before = full_world(&pool).await;
+    let before = world(&storage).await;
     for bad in [
         format!("{RECUR_FIELDS}&recur_until=SECRET"),
         format!("{RECUR_FIELDS}&recur_until=2026-11-31"),
@@ -571,24 +553,22 @@ async fn a_hostile_last_day_is_refused_over_http(pool: PgPool) {
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{what}: {}", r.body);
         assert_eq!(r.body, "ServerError|recur_invalid", "{what}");
     }
-    assert_eq!(full_world(&pool).await, before);
-    assert_eq!(untils(&pool).await, [Some("2026-12-31".into())]);
+    assert_eq!(world(&storage).await, before);
+    assert_eq!(untils(&storage).await, [Some("2026-12-31".into())]);
 }
 
 /// TK003: over HTTP, a check whose next date is after the last day completes the task,
 /// a replay changes nothing, and unchecking brings it back with its last day.
-#[sqlx::test]
-async fn a_check_past_the_last_day_completes_over_http(pool: PgPool) {
-    let token = login(&pool).await;
-    let today = db_date(&pool, "UTC", 0).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn a_check_past_the_last_day_completes_over_http() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let today = date_in("UTC", 0);
+    let router = super::app(&storage);
     let body = create_form(&today, &format!("{RECUR_FIELDS}&recur_until={today}"));
     let r = send(&router, Call::post(CreateTask::PATH, body).session(&token)).await;
     assert!(redirects_to(&r, "/?view=all"), "{}", r.location());
-    let h: String = sqlx::query_scalar("SELECT public_id::text FROM tasks")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let (h, _) = tasks(&storage).await.remove(0);
     let mark = |completed: bool| {
         let body = format!("task={h}&completed={completed}&view=all&due_date={today}");
         Call::post(SetTaskCompleted::PATH, body)
@@ -599,13 +579,13 @@ async fn a_check_past_the_last_day_completes_over_http(pool: PgPool) {
     for _ in 0..2 {
         let r = send(&router, mark(true)).await;
         assert!(redirects_to(&r, "/?view=all"), "{}", r.location());
-        let done = completed_of(&pool, &h).await;
+        let done = completed_of(&storage, &h).await;
         assert!(done.is_some());
-        assert_eq!(*first.get_or_insert(done.clone()), done);
+        assert_eq!(*first.get_or_insert(done), done);
     }
     let r = send(&router, mark(false)).await;
     assert!(redirects_to(&r, "/?view=all"), "{}", r.location());
-    assert_eq!(completed_of(&pool, &h).await, None);
+    assert_eq!(completed_of(&storage, &h).await, None);
     let page = send(&router, Call::get("/?view=all").session(&token).tz("UTC")).await;
     let text = format!("Every 7 days until {today}");
     assert!(super::pages::markup(&page.body).contains(&text), "{text}");

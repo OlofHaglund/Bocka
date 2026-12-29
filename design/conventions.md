@@ -5,7 +5,7 @@ Rules that apply across user stories and areas.
 ## Single owner
 
 - The app is self-hosted: one instance has one owner, protected by one password (AU006, AU002). There are no user accounts, no email and no user id. All tasks, tags and views belong to the owner, so queries have no owner filter.
-- The password hash lives in the storage ([storage.md](storage.md)), table `owner`; no record means "not set up" (AU006). Data-limit transactions (create task, uncheck, tags, views) serialise on `SELECT 1 FROM instance WHERE id = 1 FOR UPDATE`.
+- The password hash lives in the storage ([storage.md](storage.md)), table `owner`; no record means "not set up" (AU006). Changes run one at a time (`Storage::write`), so limits and unique names hold under concurrency.
 - Limits on tasks, tags, views and rates are per instance.
 
 ## Who is calling
@@ -31,8 +31,8 @@ Rules that apply across user stories and areas.
 
 ## Identifying a record from the browser
 
-- The browser never sees a database id. A record that the browser must name (for example a task to check) has a **handle**: a random UUID column (`public_id`, `gen_random_uuid()`, 122 random bits) next to the internal id.
-- The handle is only a name, not a permission: access comes from the session alone. Queries use `WHERE public_id = $1` with the handle parsed strictly as a UUID, and never accept a database id or any other number in its place.
+- Every record has a random UUID (version 4, 122 random bits) as its only id, the **handle**. The browser names records by it.
+- The handle is only a name, not a permission: access comes from the session alone. It is parsed strictly as a UUID.
 - A handle that is malformed or unknown gives the same result (`task_gone` for tasks): no write, and no way to tell the cases apart. Handles still hide database ids and keep guessing and probing pointless; there is no "another owner's handle".
 - A task handle is sent in the POST body only, never in a URL. A **tag or custom-view handle** is also the only name a link to that view can carry, so it may appear in the GET URL `/?view=tag:<uuid>` or `/?view=custom:<uuid>` (read only; a copied link is useless without a session). It can be seen in the browser history, an access log or a screenshot; `Referrer-Policy: same-origin` keeps it from other sites. Accepted; look at it again if views can ever be shared. No handle is logged. Handles are server-generated, so they may appear in a form field, an attribute, a link or an element id (unlike user-written text).
 - The **same text never names two things**: names and titles are never used as handles, and no URL ever carries a title, a tag name, a view name or a description.
@@ -51,10 +51,10 @@ The login throttle, also used by setup and change password, checks first and rec
 
 - "Today" is a calendar day in the owner's time zone. Dates are stored without a zone (`date`), instants as `timestamptz`.
 - The browser sets a cookie `tz` with its IANA zone name (`Intl.DateTimeFormat().resolvedOptions().timeZone`; `Path=/; Max-Age=31536000; SameSite=Lax; Secure`). It is not HttpOnly, because script writes it. It is not a credential and never grants access.
-- The server accepts the cookie value only if it is at most 64 characters and is in the set of names loaded from Postgres `pg_timezone_names` at start. Anything else (missing, unknown, malformed) means `UTC`. The zone is passed to SQL only as a bound parameter (`now() AT TIME ZONE $tz`).
-- The server computes today and tomorrow in SQL, in one statement with the query that uses them. The server tells the browser today's date (for prefilling forms) in the same response, so both agree.
-- The cookie is written by script, so the first page, and the first one after the zone changes, uses `UTC` or the old zone until the page has fetched the list again. The owner can also set the cookie to any valid zone and so move "today"; that changes only their own view. Both accepted; the alternative is a stored setting.
-- Tests need a clock: service functions take an optional `now` for tests, or tests backdate stored timestamps.
+- The server accepts the cookie value only if it is at most 64 characters and exactly the name of a zone in the time zone data of the program (`tasks::book::zone`). Without a usable cookie it takes the zone the owner was in last, and `UTC` before there is one (`Book::zone_or_stored`).
+- The server computes today once per request and tells the browser (for prefilling forms) in the same response, so both agree.
+- The cookie is written by script, so the first page after the zone changes, or on a new device, uses the zone the owner was in last until the page has fetched the list again. The owner can also set the cookie to any valid zone and so move "today"; that changes only their own view. Both accepted.
+- Tests need a clock: the rules get the time as an argument (`Moment`).
 
 ## Results and errors
 

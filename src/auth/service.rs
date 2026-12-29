@@ -8,7 +8,6 @@
 use std::sync::Arc;
 
 use leptos::logging::{log, warn};
-use sqlx::PgPool;
 
 use super::{
     error::AuthError,
@@ -23,9 +22,7 @@ use crate::{clock, reminders, storage::file::Storage};
 /// Shared dependencies of the auth services, provided to server functions as context.
 #[derive(Clone, Debug)]
 pub struct AuthState {
-    /// Database pool: everything but the login and the push subscriptions.
-    pub pool: PgPool,
-    /// The storage that replaces Postgres (APP010): the login and the push subscriptions.
+    /// All data.
     pub storage: Storage,
     /// Password hashing with a concurrency cap.
     pub passwords: Arc<PasswordService>,
@@ -35,9 +32,8 @@ pub struct AuthState {
 
 impl AuthState {
     /// Creates the state, preparing the password service.
-    pub fn new(pool: PgPool, storage: Storage, trust_proxy: bool) -> Result<Self, AuthError> {
+    pub fn new(storage: Storage, trust_proxy: bool) -> Result<Self, AuthError> {
         Ok(Self {
-            pool,
             storage,
             passwords: Arc::new(PasswordService::new()?),
             trust_proxy,

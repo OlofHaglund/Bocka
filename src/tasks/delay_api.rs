@@ -15,10 +15,10 @@ use leptos::prelude::*;
 /// written.
 #[server]
 pub async fn delay_task(task: String, to: String) -> Result<String, ServerFnError> {
-    use crate::tasks::{delay, http};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    let zone = http::request_zone(&caller.state.pool).await;
-    delay::delay_task(&caller.state.pool, &task, &to, &zone, None)
+    caller
+        .change(move |book, now| book.delay_task(&task, &to, now))
         .await
         .map_err(http::reject)
 }

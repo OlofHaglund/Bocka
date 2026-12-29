@@ -106,9 +106,10 @@ pub struct TaskChoice {
 /// without a session this is status 401 and nothing is read.
 #[server]
 pub async fn list_task_choices() -> Result<Vec<TaskChoice>, ServerFnError> {
-    use crate::tasks::{http, template_store};
+    use crate::tasks::http;
     let caller = http::read_caller().await?;
-    template_store::task_choices(&caller.state.pool)
+    caller
+        .read(|book, _| Ok(book.task_choices()))
         .await
         .map_err(http::reject)
 }
@@ -117,9 +118,10 @@ pub async fn list_task_choices() -> Result<Vec<TaskChoice>, ServerFnError> {
 /// is status 401 and nothing is read.
 #[server]
 pub async fn list_templates() -> Result<TemplateList, ServerFnError> {
-    use crate::tasks::{http, template_store};
+    use crate::tasks::http;
     let caller = http::read_caller().await?;
-    template_store::list(&caller.state.pool)
+    caller
+        .read(|book, _| Ok(book.templates()))
         .await
         .map_err(http::reject)
 }
@@ -136,15 +138,15 @@ pub async fn create_task_from_template(
     template: String,
     view: String,
 ) -> Result<(), ServerFnError> {
-    use crate::tasks::{http, template_store, views::View};
+    use crate::tasks::{http, views::View};
     let view = View::parse(&view);
     let Some(caller) = http::begin(&view).await else {
         return Ok(());
     };
-    let zone = http::request_zone(&caller.state.pool).await;
-    match template_store::create_task_from_template(&caller.state.pool, &template, &zone, None)
-        .await
-    {
+    let created = caller
+        .change(move |book, now| book.create_task_from_template(&template, now))
+        .await;
+    match created {
         Ok(_) => leptos_axum::redirect(&format!("/?view={}&notice=from_template", view.to_value())),
         Err(e) => http::fail(&e, &view),
     }
@@ -175,7 +177,7 @@ pub async fn save_task_template(
     remind_at: Option<String>,
     subtasks: Option<String>,
 ) -> Result<TaskTemplate, ServerFnError> {
-    use crate::tasks::{http, recurrence::RecurText, template_store, templates::TaskTemplateForm};
+    use crate::tasks::{http, recurrence::RecurText, templates::TaskTemplateForm};
     let caller = http::begin_api().await?;
     let recur = RecurText::from_request(
         recur,
@@ -187,16 +189,19 @@ pub async fn save_task_template(
         // A template has no last day: its dates are relative.
         None,
     );
-    let form = TaskTemplateForm {
-        text: &text,
-        description: &description,
-        due_offset: &due_offset,
-        start_offset: &start_offset,
-        recur: recur.as_fields(),
-        remind: remind_at.as_deref().unwrap_or_default(),
-        subtasks: subtasks.as_deref().unwrap_or_default(),
-    };
-    template_store::save_task_template(&caller.state.pool, &id, &form, None)
+    caller
+        .change(move |book, now| {
+            let form = TaskTemplateForm {
+                text: &text,
+                description: &description,
+                due_offset: &due_offset,
+                start_offset: &start_offset,
+                recur: recur.as_fields(),
+                remind: remind_at.as_deref().unwrap_or_default(),
+                subtasks: subtasks.as_deref().unwrap_or_default(),
+            };
+            book.save_task_template(&id, &form, now.at)
+        })
         .await
         .map_err(http::reject)
 }
@@ -220,16 +225,19 @@ pub async fn save_event_template(
     pauses: String,
     tasks: String,
 ) -> Result<EventTemplate, ServerFnError> {
-    use crate::tasks::{http, template_store, templates::EventTemplateForm};
+    use crate::tasks::{http, templates::EventTemplateForm};
     let caller = http::begin_api().await?;
-    let form = EventTemplateForm {
-        name: &name,
-        length: &length_days,
-        tags: &tags,
-        pauses: &pauses,
-        tasks: &tasks,
-    };
-    template_store::save_event_template(&caller.state.pool, &id, &form, None)
+    caller
+        .change(move |book, now| {
+            let form = EventTemplateForm {
+                name: &name,
+                length: &length_days,
+                tags: &tags,
+                pauses: &pauses,
+                tasks: &tasks,
+            };
+            book.save_event_template(&id, &form, now.at)
+        })
         .await
         .map_err(http::reject)
 }
@@ -241,10 +249,10 @@ pub async fn save_event_template(
 /// characters is `template_text_long`. Runs the `Origin` guard first.
 #[server]
 pub async fn save_task_as_template(task: String) -> Result<TaskTemplate, ServerFnError> {
-    use crate::tasks::{http, template_store};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    let zone = http::request_zone(&caller.state.pool).await;
-    template_store::save_task_as_template(&caller.state.pool, &task, &zone, None)
+    caller
+        .change(move |book, now| book.save_task_as_template(&task, now))
         .await
         .map_err(http::reject)
 }
@@ -255,9 +263,10 @@ pub async fn save_task_as_template(task: String) -> Result<TaskTemplate, ServerF
 /// `template_name_taken`. Runs the `Origin` guard first.
 #[server]
 pub async fn save_event_as_template(event: String) -> Result<EventTemplate, ServerFnError> {
-    use crate::tasks::{http, template_store};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    template_store::save_event_as_template(&caller.state.pool, &event, None)
+    caller
+        .change(move |book, now| book.save_event_as_template(&event, now.at))
         .await
         .map_err(http::reject)
 }
@@ -267,9 +276,10 @@ pub async fn save_event_as_template(event: String) -> Result<EventTemplate, Serv
 /// first.
 #[server]
 pub async fn delete_template(id: String) -> Result<(), ServerFnError> {
-    use crate::tasks::{http, template_store};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    template_store::delete_template(&caller.state.pool, &id)
+    caller
+        .change(move |book, _| book.delete_template(&id))
         .await
         .map_err(http::reject)
 }

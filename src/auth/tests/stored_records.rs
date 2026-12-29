@@ -5,7 +5,6 @@
 use std::{process::Command, time::Duration};
 
 use axum::http::StatusCode;
-use sqlx::PgPool;
 
 use super::{harness::*, *};
 use crate::{
@@ -32,90 +31,89 @@ fn device(n: usize) -> String {
 }
 
 /// Stores the push subscription of device `n`.
-async fn subscribe(pool: &PgPool, n: usize) {
-    let key = keys::load_or_create(pool).await.unwrap().public;
-    store::save(
-        &storage_of(pool),
-        &device(n),
-        &key,
-        "AAAAAAAAAAAAAAAAAAAAAA",
-    )
-    .await
-    .unwrap();
+async fn subscribe(storage: &Storage, n: usize) {
+    let key = keys::load_or_create_stored(storage).await.unwrap().public;
+    store::save(storage, &device(n), &key, "AAAAAAAAAAAAAAAAAAAAAA")
+        .await
+        .unwrap();
 }
 
 /// The push addresses that are stored, in order.
-async fn devices(pool: &PgPool) -> Vec<String> {
-    let all = stored_texts(pool, &SUBSCRIPTIONS).await;
+async fn devices(storage: &Storage) -> Vec<String> {
+    let all = stored_texts(storage, &SUBSCRIPTIONS).await;
     all.into_iter().map(|(endpoint, _)| endpoint).collect()
 }
 
 /// Everything that belongs to the login: password, sessions and subscriptions.
-async fn login_records(pool: &PgPool) -> [Vec<(String, String)>; 3] {
+async fn login_records(storage: &Storage) -> [Vec<(String, String)>; 3] {
     [
-        stored_texts(pool, &instance::OWNER).await,
-        stored_texts(pool, &SESSIONS).await,
-        stored_texts(pool, &SUBSCRIPTIONS).await,
+        stored_texts(storage, &instance::OWNER).await,
+        stored_texts(storage, &SESSIONS).await,
+        stored_texts(storage, &SUBSCRIPTIONS).await,
     ]
 }
 
 /// A set-up instance with two sessions and the subscriptions of the devices 1 and 2; returns
 /// the token of the first session.
-async fn two_devices(pool: &PgPool) -> (AuthState, String) {
-    let s = state_of(pool);
+async fn two_devices(storage: &Storage) -> (AuthState, String) {
+    let s = state_of(storage);
     let token = set_up(&s).await.token;
-    new_session(pool).await;
-    subscribe(pool, 1).await;
-    subscribe(pool, 2).await;
+    new_session(storage).await;
+    subscribe(storage, 1).await;
+    subscribe(storage, 2).await;
     (s, token)
 }
 
 // ---- all or nothing ------------------------------------------------------------------
 
 /// Logging out ends the session and removes the subscription of this device.
-#[sqlx::test]
-async fn logout_removes_the_session_and_the_subscription(pool: PgPool) {
-    let (s, token) = two_devices(&pool).await;
+#[tokio::test]
+async fn logout_removes_the_session_and_the_subscription() {
+    let storage = Storage::in_memory();
+    let (s, token) = two_devices(&storage).await;
     service::logout(&s.storage, Some(&token), &device(1))
         .await
         .unwrap();
-    assert_eq!(sessions(&pool).await, 1);
-    assert!(authenticate(&pool, &token).await.is_none());
-    assert_eq!(devices(&pool).await, [device(2)]);
+    assert_eq!(sessions(&storage).await, 1);
+    assert!(authenticate(&storage, &token).await.is_none());
+    assert_eq!(devices(&storage).await, [device(2)]);
 }
 
 /// Logging out the others ends their sessions and removes their subscriptions.
-#[sqlx::test]
-async fn logout_others_removes_the_other_sessions_and_subscriptions(pool: PgPool) {
-    let (s, token) = two_devices(&pool).await;
+#[tokio::test]
+async fn logout_others_removes_the_other_sessions_and_subscriptions() {
+    let storage = Storage::in_memory();
+    let (s, token) = two_devices(&storage).await;
     service::logout_others(&s, Some(&token), &device(1), IP)
         .await
         .unwrap();
-    assert_eq!(sessions(&pool).await, 1);
-    assert!(authenticate(&pool, &token).await.is_some());
-    assert_eq!(devices(&pool).await, [device(1)]);
+    assert_eq!(sessions(&storage).await, 1);
+    assert!(authenticate(&storage, &token).await.is_some());
+    assert_eq!(devices(&storage).await, [device(1)]);
 }
 
 /// A password change ends every session but its new one and removes every subscription.
-#[sqlx::test]
-async fn a_password_change_removes_all_sessions_and_subscriptions(pool: PgPool) {
-    let (s, token) = two_devices(&pool).await;
+#[tokio::test]
+async fn a_password_change_removes_all_sessions_and_subscriptions() {
+    let storage = Storage::in_memory();
+    let (s, token) = two_devices(&storage).await;
     let new = change(&s, &token).await.unwrap();
-    assert_eq!(sessions(&pool).await, 1);
-    assert!(authenticate(&pool, &new.token).await.is_some());
-    assert!(devices(&pool).await.is_empty());
+    assert_eq!(sessions(&storage).await, 1);
+    assert!(authenticate(&storage, &new.token).await.is_some());
+    assert!(devices(&storage).await.is_empty());
 }
 
 /// The reset removes the password, every session and every subscription, and nothing else:
 /// the failed logins stay, so it doesn't free a blocked IP.
-#[sqlx::test]
-async fn a_reset_removes_the_password_all_sessions_and_subscriptions(pool: PgPool) {
-    two_devices(&pool).await;
-    seed_failures(&pool, IP, 3).await;
-    let outcome = cli::reset_password(&storage_of(&pool)).await.unwrap();
+#[tokio::test]
+async fn a_reset_removes_the_password_all_sessions_and_subscriptions() {
+    let storage = Storage::in_memory();
+    two_devices(&storage).await;
+    seed_failures(&storage, IP, 3).await;
+    let outcome = cli::reset_password(&storage).await.unwrap();
     assert_eq!(outcome.sessions_ended, 2);
-    assert_eq!(login_records(&pool).await, [vec![], vec![], vec![]]);
-    assert_eq!(failures(&pool, IP).await, 3);
+    assert_eq!(login_records(&storage).await, [vec![], vec![], vec![]]);
+    assert_eq!(failures(&storage, IP).await, 3);
 }
 
 /// Changes the password to [`OTHER_PASSWORD`] with the session `token`.
@@ -126,18 +124,19 @@ async fn change(s: &AuthState, token: &str) -> Result<NewSession, AuthError> {
 
 /// Logging out the others removes the subscriptions last. When one can't be read, the call
 /// fails and the sessions, ended before, are as they were.
-#[sqlx::test]
-async fn a_failure_halfway_ends_no_session(pool: PgPool) {
-    let (s, token) = two_devices(&pool).await;
-    make_unreadable(&pool, SUBSCRIPTIONS.name(), device(3)).await;
-    let before = login_records(&pool).await;
+#[tokio::test]
+async fn a_failure_halfway_ends_no_session() {
+    let storage = Storage::in_memory();
+    let (s, token) = two_devices(&storage).await;
+    make_unreadable(&storage, SUBSCRIPTIONS.name(), device(3)).await;
+    let before = login_records(&storage).await;
     let error = service::logout_others(&s, Some(&token), "", IP)
         .await
         .unwrap_err();
     assert_eq!(error.code(), "server");
     assert_names_only(&error, SUBSCRIPTIONS.name());
-    assert_eq!(login_records(&pool).await, before);
-    assert!(authenticate(&pool, &token).await.is_some());
+    assert_eq!(login_records(&storage).await, before);
+    assert!(authenticate(&storage, &token).await.is_some());
     assert!(login(&s, PASSWORD).await.is_ok());
 }
 
@@ -154,54 +153,51 @@ fn assert_names_only(error: &AuthError, table: &str) {
 }
 
 /// Stores a record that can't be read under `key`, in place of the one there.
-async fn make_unreadable(pool: &PgPool, table: &'static str, key: String) {
-    change_stored(pool, move |tx| tx.put_text(table, &key, MARK)).await;
+async fn make_unreadable(storage: &Storage, table: &'static str, key: String) {
+    change_stored(storage, move |tx| tx.put_text(table, &key, MARK)).await;
 }
 
 /// A password change removes every other session and every subscription, also those that
 /// can't be read.
-#[sqlx::test]
-async fn a_password_change_removes_unreadable_records(pool: PgPool) {
-    let (s, token) = two_devices(&pool).await;
-    let other = new_session(&pool).await.token;
-    make_unreadable(&pool, SESSIONS.name(), session::key(&other)).await;
-    make_unreadable(&pool, SUBSCRIPTIONS.name(), device(3)).await;
+#[tokio::test]
+async fn a_password_change_removes_unreadable_records() {
+    let storage = Storage::in_memory();
+    let (s, token) = two_devices(&storage).await;
+    let other = new_session(&storage).await.token;
+    make_unreadable(&storage, SESSIONS.name(), session::key(&other)).await;
+    make_unreadable(&storage, SUBSCRIPTIONS.name(), device(3)).await;
     let new = change(&s, &token).await.unwrap();
-    assert_eq!(sessions(&pool).await, 1);
-    assert!(authenticate(&pool, &new.token).await.is_some());
-    assert!(devices(&pool).await.is_empty());
+    assert_eq!(sessions(&storage).await, 1);
+    assert!(authenticate(&storage, &new.token).await.is_some());
+    assert!(devices(&storage).await.is_empty());
     assert!(login(&s, OTHER_PASSWORD).await.is_ok());
 }
 
 /// An unreadable session stops the login, and no new session is created. Unreadable passwords,
 /// sessions and subscriptions together don't stop the reset, the way out of this: it counts
 /// all sessions, and setup and login work afterwards.
-#[sqlx::test]
-async fn a_reset_helps_when_no_record_can_be_read(pool: PgPool) {
-    let (s, token) = two_devices(&pool).await;
-    make_unreadable(&pool, SESSIONS.name(), session::key(&token)).await;
-    let before = login_records(&pool).await;
+#[tokio::test]
+async fn a_reset_helps_when_no_record_can_be_read() {
+    let storage = Storage::in_memory();
+    let (s, token) = two_devices(&storage).await;
+    make_unreadable(&storage, SESSIONS.name(), session::key(&token)).await;
+    let before = login_records(&storage).await;
     let error = login(&s, PASSWORD).await.unwrap_err();
     assert_eq!(error.code(), "server");
     assert_names_only(&error, SESSIONS.name());
-    assert_eq!(login_records(&pool).await, before);
+    assert_eq!(login_records(&storage).await, before);
 
     let owner = instance::OWNER.name();
-    make_unreadable(&pool, owner, instance::PASSWORD_KEY.to_owned()).await;
-    make_unreadable(&pool, SUBSCRIPTIONS.name(), device(1)).await;
+    make_unreadable(&storage, owner, instance::PASSWORD_KEY.to_owned()).await;
+    make_unreadable(&storage, SUBSCRIPTIONS.name(), device(1)).await;
     let outcome = cli::reset_password(&s.storage).await.unwrap();
     assert_eq!(outcome.sessions_ended, 2, "the unreadable one counts too");
-    assert_eq!(login_records(&pool).await, [vec![], vec![], vec![]]);
+    assert_eq!(login_records(&storage).await, [vec![], vec![], vec![]]);
     let new = service::setup(&s, OTHER_PASSWORD, OTHER_PASSWORD, IP, None)
         .await
         .unwrap();
-    assert!(authenticate(&pool, &new.token).await.is_some());
+    assert!(authenticate(&storage, &new.token).await.is_some());
     assert!(login(&s, OTHER_PASSWORD).await.is_ok());
-}
-
-/// A pool that is never connected: for tests that need no database.
-fn no_database() -> PgPool {
-    PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap()
 }
 
 /// Password records that can't be read: no JSON, cut off, and other JSON.
@@ -227,7 +223,7 @@ async fn an_unreadable_password_opens_nothing() {
             .write(move |tx| tx.put_text(instance::OWNER.name(), instance::PASSWORD_KEY, &stored))
             .await
             .unwrap();
-        let s = AuthState::new(no_database(), storage.clone(), false).unwrap();
+        let s = state_of(&storage);
         let options = leptos::prelude::LeptosOptions::builder()
             .output_name("bocka")
             .site_root("target/site")
@@ -285,23 +281,22 @@ fn the_log_does_not_quote_an_unreadable_password() {
 }
 
 /// A session that can't be read is no session. The error doesn't quote it.
-#[sqlx::test]
-async fn an_unreadable_session_is_not_logged_in(pool: PgPool) {
-    let token = set_up_and_log_in(&pool).await;
-    make_unreadable(&pool, SESSIONS.name(), session::key(&token)).await;
-    let error = session::authenticate(&storage_of(&pool), &token)
-        .await
-        .unwrap_err();
+#[tokio::test]
+async fn an_unreadable_session_is_not_logged_in() {
+    let storage = Storage::in_memory();
+    let token = set_up_and_log_in(&storage).await;
+    make_unreadable(&storage, SESSIONS.name(), session::key(&token)).await;
+    let error = session::authenticate(&storage, &token).await.unwrap_err();
     assert_names_only(&error, "sessions");
-    let reply = send(&app(&pool), Call::get("/").session(&token)).await;
+    let reply = send(&app(&storage), Call::get("/").session(&token)).await;
     assert!(redirects_to(&reply, "/login"), "{}", reply.status);
 }
 
-/// `/healthz` is 200 when both the database and the storage answer, and 503 with an empty body
-/// when either fails.
-#[sqlx::test]
-async fn healthz_fails_when_the_database_or_the_storage_fails(pool: PgPool) {
-    let router = app(&pool);
+/// `/healthz` is 200 when the storage answers, and 503 with an empty body when it fails.
+#[tokio::test]
+async fn healthz_fails_when_the_storage_fails() {
+    let storage = Storage::in_memory();
+    let router = app(&storage);
     let health = async || {
         let reply = send(&router, Call::get("/healthz")).await;
         assert_eq!(reply.body, "");
@@ -310,41 +305,41 @@ async fn healthz_fails_when_the_database_or_the_storage_fails(pool: PgPool) {
     assert_eq!(health().await, StatusCode::OK);
     let unreadable =
         |tx: &mut Writing| tx.put_text(instance::OWNER.name(), instance::PASSWORD_KEY, MARK);
-    change_stored(&pool, unreadable).await;
+    change_stored(&storage, unreadable).await;
     assert_eq!(health().await, StatusCode::SERVICE_UNAVAILABLE);
-    mark_set_up(&pool).await;
+    mark_set_up(&storage).await;
     assert_eq!(health().await, StatusCode::OK);
-    pool.close().await;
-    assert_eq!(health().await, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 // ---- limits and times ----------------------------------------------------------------
 
 /// The clock was moved back: every session is from the future and looks newer than the new
 /// one. The new one is kept all the same, and the oldest of the others goes.
-#[sqlx::test]
-async fn a_new_session_is_kept_when_the_others_are_from_the_future(pool: PgPool) {
+#[tokio::test]
+async fn a_new_session_is_kept_when_the_others_are_from_the_future() {
+    let storage = Storage::in_memory();
     let mut tokens = Vec::new();
     for _ in 0..MAX_SESSIONS {
-        tokens.push(new_session(&pool).await.token);
+        tokens.push(new_session(&storage).await.token);
     }
-    change_sessions(&pool, |session| session.created_at += 30 * DAY).await;
-    let new = new_session(&pool).await.token;
-    assert_eq!(sessions(&pool).await, MAX_SESSIONS);
-    assert!(authenticate(&pool, &new).await.is_some());
-    assert!(authenticate(&pool, &tokens[0]).await.is_none());
+    change_sessions(&storage, |session| session.created_at += 30 * DAY).await;
+    let new = new_session(&storage).await.token;
+    assert_eq!(sessions(&storage).await, MAX_SESSIONS);
+    assert!(authenticate(&storage, &new).await.is_some());
+    assert!(authenticate(&storage, &tokens[0]).await.is_none());
     for token in &tokens[1..] {
-        assert!(authenticate(&pool, token).await.is_some());
+        assert!(authenticate(&storage, token).await.is_some());
     }
 }
 
 /// The same for push subscriptions, also when the saved one is one of the ten.
-#[sqlx::test]
-async fn a_new_subscription_is_kept_when_the_others_are_from_the_future(pool: PgPool) {
+#[tokio::test]
+async fn a_new_subscription_is_kept_when_the_others_are_from_the_future() {
+    let storage = Storage::in_memory();
     for n in 1..=store::MAX_SUBSCRIPTIONS {
-        subscribe(&pool, n).await;
+        subscribe(&storage, n).await;
     }
-    change_stored(&pool, |tx| {
+    change_stored(&storage, |tx| {
         for (endpoint, mut stored) in tx.all(&SUBSCRIPTIONS)? {
             stored.saved_at += 30 * DAY;
             tx.put(&SUBSCRIPTIONS, &endpoint, &stored)?;
@@ -353,34 +348,35 @@ async fn a_new_subscription_is_kept_when_the_others_are_from_the_future(pool: Pg
     })
     .await;
     let kept = |numbers: std::ops::RangeInclusive<usize>| numbers.map(device).collect::<Vec<_>>();
-    subscribe(&pool, 1).await;
-    assert_eq!(devices(&pool).await, kept(1..=10), "saved again");
+    subscribe(&storage, 1).await;
+    assert_eq!(devices(&storage).await, kept(1..=10), "saved again");
     // Now device 1 has the only time that is not in the future, so it is the oldest.
-    subscribe(&pool, 11).await;
-    assert_eq!(devices(&pool).await, kept(2..=11));
+    subscribe(&storage, 11).await;
+    assert_eq!(devices(&storage).await, kept(2..=11));
 }
 
 /// A session that is used is extended to 90 days from now, but never beyond 365 days after it
 /// was created.
-#[sqlx::test]
-async fn a_session_is_never_extended_beyond_a_year(pool: PgPool) {
-    let token = new_session(&pool).await.token;
+#[tokio::test]
+async fn a_session_is_never_extended_beyond_a_year() {
+    let storage = Storage::in_memory();
+    let token = new_session(&storage).await.token;
     for (age, left) in [(200, 90), (274, 90), (276, 89), (300, 65), (364, 1)] {
         let created_at = clock::now() - age * DAY;
-        change_sessions(&pool, move |session| {
+        change_sessions(&storage, move |session| {
             session.created_at = created_at;
             session.last_seen_at = clock::now() - 2 * DAY;
             session.expires_at = clock::now() + MINUTE;
         })
         .await;
-        let found = authenticate(&pool, &token).await.unwrap();
+        let found = authenticate(&storage, &token).await.unwrap();
         let max_age = found.refreshed_max_age.unwrap();
         let days = left * DAY / clock::SECOND;
         assert!(
             (days - 60..=days).contains(&max_age),
             "day {age}: {max_age}"
         );
-        let all = storage_of(&pool).read(|tx| tx.all(&SESSIONS)).await;
+        let all = storage.read(|tx| tx.all(&SESSIONS)).await;
         let expires_at = all.unwrap()[0].1.expires_at;
         assert!(expires_at <= created_at + YEAR, "day {age}");
         assert_eq!(expires_at == created_at + YEAR, left < 90, "day {age}");
@@ -389,16 +385,17 @@ async fn a_session_is_never_extended_beyond_a_year(pool: PgPool) {
 
 /// Opening pages with a fresh session writes nothing: the requests are answered while another
 /// transaction is open, which any write would have to wait for.
-#[sqlx::test]
-async fn opening_a_page_with_a_fresh_session_writes_nothing(pool: PgPool) {
-    let token = set_up_and_log_in(&pool).await;
-    let before = login_records(&pool).await;
-    let router = app(&pool);
+#[tokio::test]
+async fn opening_a_page_with_a_fresh_session_writes_nothing() {
+    let storage = Storage::in_memory();
+    let token = set_up_and_log_in(&storage).await;
+    let before = login_records(&storage).await;
+    let router = app(&storage);
     let (opened, is_opened) = std::sync::mpsc::channel();
     let (finish, may_finish) = std::sync::mpsc::channel::<()>();
-    let storage = storage_of(&pool);
+    let written = storage.clone();
     let writing = tokio::spawn(async move {
-        storage
+        written
             .write(move |_| {
                 opened.send(()).unwrap();
                 // An error when the test failed and dropped the other end.
@@ -417,7 +414,7 @@ async fn opening_a_page_with_a_fresh_session_writes_nothing(pool: PgPool) {
     }
     finish.send(()).unwrap();
     writing.await.unwrap().unwrap();
-    assert_eq!(login_records(&pool).await, before);
+    assert_eq!(login_records(&storage).await, before);
 }
 
 /// Some time, for the tests that pass it to the logic.
@@ -485,38 +482,15 @@ fn the_purge_removes_only_failures_older_than_a_day() {
     assert_eq!(throttle::purge_old(&mut tx, NOW).unwrap(), 0);
 }
 
-// ---- a database of an older version (APP010-A5) --------------------------------------
-
-/// Only a password in Postgres and none in the storage means an older version, whose tasks
-/// would be behind an open `/setup`.
-#[sqlx::test]
-async fn a_password_in_postgres_alone_means_an_older_version(pool: PgPool) {
-    let storage = storage_of(&pool);
-    let is_older = async || {
-        let older = instance::is_from_older_version(&pool, &storage).await;
-        older.unwrap()
-    };
-    assert!(!is_older().await, "a new instance");
-    mark_set_up(&pool).await;
-    assert!(!is_older().await, "a set-up instance");
-    // What the older version stored; the app itself no longer writes this column.
-    sqlx::query("UPDATE instance SET password_hash = 'old-hash' WHERE id = 1")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(!is_older().await, "the storage has a password too");
-    cli::reset_password(&storage).await.unwrap();
-    assert!(is_older().await, "only the old password is left");
-}
-
-/// When the password in the storage can't be read, the check fails, so the server doesn't
-/// start as if there were none.
-#[sqlx::test]
-async fn the_check_for_an_older_version_fails_on_an_unreadable_password(pool: PgPool) {
-    change_stored(&pool, |tx| {
+/// When the password in the storage can't be read, asking for it fails, so `/setup` doesn't
+/// open as if there were none (APP010-A5).
+#[tokio::test]
+async fn an_unreadable_password_is_not_a_missing_one() {
+    let storage = Storage::in_memory();
+    change_stored(&storage, |tx| {
         tx.put_text(instance::OWNER.name(), instance::PASSWORD_KEY, MARK)
     })
     .await;
-    let result = instance::is_from_older_version(&pool, &storage_of(&pool)).await;
+    let result = instance::is_set_up(&storage).await;
     assert_names_only(&result.unwrap_err(), "owner");
 }

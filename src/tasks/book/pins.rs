@@ -5,11 +5,11 @@ use super::{
         api::{EventLink, PinnedItem, TagView, ViewLink},
         error::TaskError,
         tags::TagError,
-        view_store::view_gone,
         views::View,
     },
     Book,
     records::Event,
+    views::view_gone,
 };
 
 /// An event for the browser.

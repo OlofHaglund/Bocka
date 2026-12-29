@@ -83,8 +83,8 @@ instance on the internet.
 
 - Backup files are not encrypted, and Bocka makes none by itself. Anyone with the
   file can read all tasks.
-- The text of a deleted task stays in the database for up to 60 seconds, so that
-  it can be undone, and in database backups made during that time.
+- The text of a deleted task stays in the data file for up to 60 seconds, so that
+  it can be undone, and in copies of the file made during that time.
 
 **Images and libraries**
 

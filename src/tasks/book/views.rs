@@ -8,14 +8,39 @@ use super::{
         error::TaskError,
         tags::name_key,
         validation::{CalDate, parse_handle},
-        view_store::{
-            Creating, MAX_EVENTS, MAX_VIEWS, MAX_VIEWS_PER_WINDOW, VIEW_RATE_WINDOW_SECS, view_gone,
-        },
     },
     Book, free_moment, new_handle,
     records::CustomView,
 };
 use crate::clock::SECOND;
+
+/// Most custom views the instance can have.
+pub const MAX_VIEWS: i64 = 20;
+
+/// Most events the instance can have (EV001).
+pub const MAX_EVENTS: i64 = 100;
+
+/// Most views and events that can be created within [`VIEW_RATE_WINDOW_SECS`].
+pub const MAX_VIEWS_PER_WINDOW: i64 = 5;
+
+/// Length of the rolling creation window, in seconds.
+pub const VIEW_RATE_WINDOW_SECS: i64 = 60;
+
+/// What [`check_limits`] is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Creating {
+    /// A custom view.
+    View,
+    /// An event (EV001).
+    Event,
+}
+
+/// Logs a missing view or event (never the handle) and returns
+/// [`TaskError::ViewGone`].
+pub(crate) fn view_gone() -> TaskError {
+    leptos::logging::warn!("view gone");
+    TaskError::ViewGone
+}
 
 /// `ids` in the order they are stored in.
 pub(super) fn sorted(mut ids: Vec<String>) -> Vec<String> {

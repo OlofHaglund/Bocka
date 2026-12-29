@@ -5,18 +5,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
     super::{
-        delete::UNDO_SECS,
         error::TaskError,
-        service::{MAX_ACTIVE_TASKS, MAX_TOTAL_TASKS},
         subtasks::check_link,
-        tag_store::MAX_TAGS,
         tags::{TagError, ancestor_names, name_key},
         validation::parse_handle,
     },
-    Book, Moment, new_handle,
+    Book, Moment,
+    create::{MAX_ACTIVE_TASKS, MAX_TOTAL_TASKS},
+    new_handle,
     records::{DeletedTask, Tag, Task},
+    tags::MAX_TAGS,
 };
 use crate::clock::SECOND;
+
+/// How long an undo token works, in seconds. The banner shows for 10 seconds; the
+/// margin covers slow networks.
+pub const UNDO_SECS: i64 = 60;
 
 /// Logs an undo that failed and returns its error.
 fn undo_failed(error: TaskError) -> TaskError {

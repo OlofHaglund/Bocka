@@ -11,9 +11,10 @@ use leptos::prelude::*;
 /// or unknown handle is `task_gone`. Runs the `Origin` guard first.
 #[server]
 pub async fn delete_task(task: String) -> Result<String, ServerFnError> {
-    use crate::tasks::{delete, http};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    delete::delete_task(&caller.state.pool, &task)
+    caller
+        .change(move |book, now| book.delete_task(&task, now.at))
         .await
         .map_err(http::reject)
 }
@@ -24,9 +25,10 @@ pub async fn delete_task(task: String) -> Result<String, ServerFnError> {
 /// Runs the `Origin` guard first.
 #[server]
 pub async fn undo_delete_task(token: String) -> Result<(), ServerFnError> {
-    use crate::tasks::{delete, http};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    delete::undo_delete_task(&caller.state.pool, &token, None)
+    caller
+        .change(move |book, now| book.undo_delete_task(&token, now))
         .await
         .map_err(http::reject)
 }
@@ -36,9 +38,10 @@ pub async fn undo_delete_task(token: String) -> Result<(), ServerFnError> {
 /// and deletes nothing. Runs the `Origin` guard first.
 #[server]
 pub async fn delete_view(view: String) -> Result<(), ServerFnError> {
-    use crate::tasks::{http, view_store};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    view_store::delete_view(&caller.state.pool, &view)
+    caller
+        .change(move |book, _| book.delete_view(&view))
         .await
         .map_err(http::reject)
 }
@@ -47,9 +50,10 @@ pub async fn delete_view(view: String) -> Result<(), ServerFnError> {
 /// not an event is `view_gone` and deletes nothing. Runs the `Origin` guard first.
 #[server]
 pub async fn delete_event(event: String) -> Result<(), ServerFnError> {
-    use crate::tasks::{event_store, http};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    event_store::delete_event(&caller.state.pool, &event)
+    caller
+        .change(move |book, now| book.delete_event(&event, now))
         .await
         .map_err(http::reject)
 }

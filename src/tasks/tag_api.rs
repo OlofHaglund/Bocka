@@ -54,9 +54,10 @@ pub struct TagUsage {
 /// Returns the task's tags. Runs the `Origin` guard first.
 #[server]
 pub async fn add_task_tag(task: String, name: String) -> Result<Vec<TagView>, ServerFnError> {
-    use crate::tasks::{http, tag_store};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    tag_store::add_task_tag(&caller.state.pool, &task, &name, None)
+    caller
+        .change(move |book, now| book.add_task_tag(&task, &name, now.at))
         .await
         .map_err(http::reject)
 }
@@ -66,9 +67,10 @@ pub async fn add_task_tag(task: String, name: String) -> Result<Vec<TagView>, Se
 /// is deleted. Returns the task's tags. Runs the `Origin` guard first.
 #[server]
 pub async fn remove_task_tag(task: String, tag: String) -> Result<Vec<TagView>, ServerFnError> {
-    use crate::tasks::{http, tag_store};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    tag_store::remove_task_tag(&caller.state.pool, &task, &tag)
+    caller
+        .change(move |book, _| book.remove_task_tag(&task, &tag))
         .await
         .map_err(http::reject)
 }
@@ -77,9 +79,10 @@ pub async fn remove_task_tag(task: String, tag: String) -> Result<Vec<TagView>, 
 /// (case insensitive, no wildcards). Read-only; no user is status 401.
 #[server]
 pub async fn search_tags(prefix: String) -> Result<Vec<TagView>, ServerFnError> {
-    use crate::tasks::{http, tag_store};
+    use crate::tasks::http;
     let caller = http::read_caller().await?;
-    tag_store::search_tags(&caller.state.pool, &prefix)
+    caller
+        .read(move |book, _| Ok(book.search_tags(&prefix)))
         .await
         .map_err(http::reject)
 }
@@ -88,9 +91,10 @@ pub async fn search_tags(prefix: String) -> Result<Vec<TagView>, ServerFnError> 
 /// `tag_gone`. Read-only; needs a session.
 #[server]
 pub async fn get_tag_usage(tag: String) -> Result<TagUsage, ServerFnError> {
-    use crate::tasks::{http, tag_edit};
+    use crate::tasks::http;
     let caller = http::read_caller().await?;
-    tag_edit::tag_usage(&caller.state.pool, &tag)
+    caller
+        .read(move |book, _| book.tag_usage(&tag))
         .await
         .map_err(http::reject)
 }
@@ -101,9 +105,10 @@ pub async fn get_tag_usage(tag: String) -> Result<TagUsage, ServerFnError> {
 /// Runs the `Origin` guard first.
 #[server]
 pub async fn rename_tag(tag: String, name: String) -> Result<(), ServerFnError> {
-    use crate::tasks::{http, tag_edit};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    tag_edit::rename_tag(&caller.state.pool, &tag, &name)
+    caller
+        .change(move |book, _| book.rename_tag(&tag, &name))
         .await
         .map_err(http::reject)
 }
@@ -115,9 +120,10 @@ pub async fn rename_tag(tag: String, name: String) -> Result<(), ServerFnError> 
 /// first.
 #[server]
 pub async fn delete_tag(tag: String, confirmed: String) -> Result<Vec<String>, ServerFnError> {
-    use crate::tasks::{http, tag_edit};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    tag_edit::delete_tag(&caller.state.pool, &tag, &confirmed)
+    caller
+        .change(move |book, now| book.delete_tag(&tag, &confirmed, now))
         .await
         .map_err(http::reject)
 }

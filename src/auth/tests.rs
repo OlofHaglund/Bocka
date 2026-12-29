@@ -1,12 +1,13 @@
-//! Database-backed tests for the single-owner auth stories (AU002 login, AU003
+//! Tests for the single-owner auth stories (AU002 login, AU003
 //! sessions, AU006 first-run setup, AU007 change password, AU008 command-line
 //! reset) and their abuse cases, written from `user-stories/` and
-//! `design/login-screen.md`. Each `#[sqlx::test]` gets its own freshly migrated
-//! database and, with it, its own empty storage ([`harness::storage_of`]).
+//! `design/login-screen.md`. Each test has its own empty
+//! storage in memory.
 //!
 //! This file holds the shared helpers. Tests by subject: [`setup`], [`login`],
 //! [`sessions`], [`change_password`], [`cli`] and [`http`] (the real router
-//! called in-process; its harness is [`harness`], also used by the task tests).
+//! called in-process; its harness is [`harness`], also used by the task tests, as are
+//! the tasks of [`data`]).
 //! [`while_checking`] has what changes during a password check, and [`stored_records`] the
 //! records in the storage: together or not at all, unreadable ones, limits.
 //! [`origin_guard`] checks that every state-changing endpoint has the `Origin` check.
@@ -15,6 +16,7 @@
 //! ([`time_travel`]). "Not hashed" checks use the verification counter of the
 //! password service or a service with no permits (any hashing would hang).
 
+pub(crate) mod data;
 pub(crate) mod harness;
 
 mod change_password;
@@ -30,9 +32,9 @@ mod while_checking;
 
 use std::sync::Arc;
 
-use sqlx::PgPool;
+use crate::storage::file::Storage;
 
-use self::harness::{change_sessions, change_stored, state_of, storage_of, stored_texts};
+use self::harness::{change_sessions, change_stored, state_of, stored_texts};
 use super::{
     error::AuthError,
     instance,
@@ -58,17 +60,17 @@ const WRONG: &str = "wrong horse battery!!";
 /// The client IP of most tests.
 const IP: &str = "203.0.113.5";
 
-/// A fresh state on `pool` (proxy headers not trusted).
-fn state(pool: PgPool) -> AuthState {
-    state_of(&pool)
+/// A fresh state on `storage` (proxy headers not trusted).
+fn state(storage: Storage) -> AuthState {
+    state_of(&storage)
 }
 
 /// A state whose password service has no permits: any argon2 work would wait
 /// forever, so a call that returns proves it did not hash.
-fn state_that_cannot_hash(pool: PgPool) -> AuthState {
+fn state_that_cannot_hash(storage: Storage) -> AuthState {
     AuthState {
         passwords: Arc::new(PasswordService::with_permits(0).unwrap()),
-        ..state_of(&pool)
+        ..state_of(&storage)
     }
 }
 
@@ -90,63 +92,58 @@ fn code<T: std::fmt::Debug>(result: Result<T, AuthError>) -> &'static str {
 }
 
 /// Number of stored sessions.
-async fn sessions(pool: &PgPool) -> usize {
-    stored_texts(pool, &SESSIONS).await.len()
+async fn sessions(storage: &Storage) -> usize {
+    stored_texts(storage, &SESSIONS).await.len()
 }
 
 /// The stored password hash (`None`: not set up).
-async fn stored_hash(pool: &PgPool) -> Option<String> {
-    storage_of(pool)
-        .read(instance::password_hash)
-        .await
-        .unwrap()
+async fn stored_hash(storage: &Storage) -> Option<String> {
+    storage.read(instance::password_hash).await.unwrap()
 }
 
 /// The session of `token` as a request would find it.
-async fn authenticate(pool: &PgPool, token: &str) -> Option<Authenticated> {
-    session::authenticate(&storage_of(pool), token)
-        .await
-        .unwrap()
+async fn authenticate(storage: &Storage, token: &str) -> Option<Authenticated> {
+    session::authenticate(storage, token).await.unwrap()
 }
 
 /// The recorded login failures: every IP with its times.
-async fn failure_times(pool: &PgPool) -> Vec<(String, Vec<i64>)> {
-    storage_of(pool).read(|tx| tx.all(&FAILURES)).await.unwrap()
+async fn failure_times(storage: &Storage) -> Vec<(String, Vec<i64>)> {
+    storage.read(|tx| tx.all(&FAILURES)).await.unwrap()
 }
 
 /// Number of recorded login failures of `ip`.
-async fn failures(pool: &PgPool, ip: &str) -> usize {
-    let all = failure_times(pool).await;
+async fn failures(storage: &Storage, ip: &str) -> usize {
+    let all = failure_times(storage).await;
     all.iter()
         .find(|(key, _)| key == ip)
         .map_or(0, |(_, times)| times.len())
 }
 
 /// Number of recorded login failures from any IP.
-async fn all_failures(pool: &PgPool) -> usize {
-    let all = failure_times(pool).await;
+async fn all_failures(storage: &Storage) -> usize {
+    let all = failure_times(storage).await;
     all.iter().map(|(_, times)| times.len()).sum()
 }
 
 /// Whether an attempt from `ip` is refused now.
-async fn blocked(pool: &PgPool, ip: &'static str) -> bool {
-    storage_of(pool)
+async fn blocked(storage: &Storage, ip: &'static str) -> bool {
+    storage
         .read(move |tx| throttle::login_blocked(tx, ip, clock::now()))
         .await
         .unwrap()
 }
 
 /// Records `n` failures from `ip` directly (cheaper than `n` argon2 verifications).
-async fn seed_failures(pool: &PgPool, ip: &'static str, n: usize) {
-    change_stored(pool, move |tx| {
+async fn seed_failures(storage: &Storage, ip: &'static str, n: usize) {
+    change_stored(storage, move |tx| {
         (0..n).try_for_each(|_| throttle::record_login_failure(tx, ip, clock::now()))
     })
     .await;
 }
 
 /// Records `n` failures from `n` different IPs (`10.0.x.y`).
-async fn seed_failures_from_many_ips(pool: &PgPool, n: usize) {
-    change_stored(pool, move |tx| {
+async fn seed_failures_from_many_ips(storage: &Storage, n: usize) {
+    change_stored(storage, move |tx| {
         (1..=n).try_for_each(|g| {
             let ip = format!("10.0.{}.{}", g / 250, g % 250);
             throttle::record_login_failure(tx, &ip, clock::now())
@@ -156,14 +153,14 @@ async fn seed_failures_from_many_ips(pool: &PgPool, n: usize) {
 }
 
 /// Moves every stored time of every session and attempt back by `time`.
-async fn time_travel(pool: &PgPool, time: i64) {
-    change_sessions(pool, move |session| {
+async fn time_travel(storage: &Storage, time: i64) {
+    change_sessions(storage, move |session| {
         session.created_at -= time;
         session.last_seen_at -= time;
         session.expires_at -= time;
     })
     .await;
-    change_stored(pool, move |tx| {
+    change_stored(storage, move |tx| {
         for (ip, times) in tx.all(&FAILURES)? {
             let earlier: Vec<i64> = times.iter().map(|at| at - time).collect();
             tx.put(&FAILURES, &ip, &earlier)?;
@@ -174,7 +171,7 @@ async fn time_travel(pool: &PgPool, time: i64) {
 }
 
 /// Moves the last use of every session to `ago` before now.
-async fn last_seen(pool: &PgPool, ago: i64) {
+async fn last_seen(storage: &Storage, ago: i64) {
     let at = clock::now() - ago;
-    change_sessions(pool, move |session| session.last_seen_at = at).await;
+    change_sessions(storage, move |session| session.last_seen_at = at).await;
 }

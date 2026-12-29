@@ -47,7 +47,7 @@ pub struct RunReport {
 
 impl RunReport {
     /// Logs the counts of a pass, named `what`.
-    pub(super) fn log(&self, what: &str) {
+    pub(crate) fn log(&self, what: &str) {
         log!(
             "{what}: notified={} stale={} skipped={} delivered={} failed={} removed_subscriptions={}",
             self.notified,
@@ -132,7 +132,7 @@ pub async fn run_once<S: PushSender>(
 /// Sends one `payload` to every device of `subscriptions` and counts the answers in
 /// `report`. A 404 or 410 deletes the subscription; a device that cannot be reached is
 /// added to `unreachable` and skipped from then on.
-pub(super) async fn send_to_all<S: PushSender>(
+pub(crate) async fn send_to_all<S: PushSender>(
     storage: &Storage,
     sender: &S,
     subscriptions: &[Subscription],

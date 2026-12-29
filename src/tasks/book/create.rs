@@ -2,18 +2,128 @@
 
 use super::{
     super::{
+        custom_views::{ViewError, parse_tag_handles},
         error::TaskError,
         phases::Phase,
-        service::{
-            InEvent, MAX_ACTIVE_TASKS, MAX_CREATES_PER_WINDOW, MAX_TOTAL_TASKS, NewTask,
-            RATE_WINDOW_SECS, ValidTask, validate_new,
-        },
-        validation::parse_handle,
+        recurrence::{RecurFields, Rule, parse_recurrence, parse_until},
+        tags::{TagError, parse_title},
+        validation::{CalDate, RemindAt, parse_handle, validate_dates, validate_remind},
     },
     Book, free_moment, new_handle,
     records::{Repeat, Task},
 };
 use crate::clock::SECOND;
+
+/// Most active (unchecked) tasks the instance can have.
+pub const MAX_ACTIVE_TASKS: i64 = 500;
+
+/// Most tasks in total, active and completed.
+pub const MAX_TOTAL_TASKS: i64 = 2000;
+
+/// Most tasks that can be created within [`RATE_WINDOW_SECS`].
+pub const MAX_CREATES_PER_WINDOW: i64 = 20;
+
+/// Length of the rolling creation window, in seconds.
+pub const RATE_WINDOW_SECS: i64 = 60;
+
+/// What to create: the raw request values of the create form.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NewTask<'a> {
+    /// The title as typed, with `#word` tags.
+    pub title: &'a str,
+    /// Due date text (empty: none).
+    pub due: &'a str,
+    /// Start date text (empty: none).
+    pub start: &'a str,
+    /// Tag handles separated by whitespace (the tags prefilled by the view).
+    pub tags: &'a str,
+    /// The repeat rule fields (all empty: no rule).
+    pub recur: RecurFields<'a>,
+    /// The reminder time `HH:MM` (empty: none).
+    pub remind: &'a str,
+}
+
+/// The event phase sent with the create form of an event view (EV001 phases): the
+/// raw event handle and phase word, both empty outside an event view.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InEvent<'a> {
+    /// The event's handle.
+    pub event: &'a str,
+    /// The phase word (`before`, `start_day`, `during`, `after`).
+    pub phase: &'a str,
+}
+
+/// A task that passed [`validate_new`]: what [`insert_valid`] stores.
+#[derive(Debug, Clone)]
+pub(crate) struct ValidTask {
+    /// The title without its tags.
+    pub title: String,
+    /// The tag names found in the title.
+    pub tag_names: Vec<String>,
+    /// The tag handles sent with the form.
+    pub handles: Vec<String>,
+    /// The due date.
+    pub due: Option<CalDate>,
+    /// The start date.
+    pub start: Option<CalDate>,
+    /// The repeat rule (only with a due date).
+    pub rule: Option<Rule>,
+    /// The last day of the repeat rule (`None`: forever).
+    pub until: Option<CalDate>,
+    /// The reminder time (only with a due date).
+    pub remind: Option<RemindAt>,
+    /// The normalised description; `None` for none. The create form has no
+    /// description; a task template (TK008) may have one.
+    pub description: Option<String>,
+}
+
+/// The validation of [`create`], without the database: title and its tags, dates,
+/// repeat rule, reminder and tag handles, in that order. Rejections are logged with
+/// their code and input lengths only.
+pub(crate) fn validate_new(new: &NewTask<'_>) -> Result<ValidTask, TaskError> {
+    let (raw_title, raw_due, raw_start) = (new.title, new.due, new.start);
+    let parsed = parse_title(raw_title)
+        .map_err(TaskError::from)
+        .inspect_err(|e| {
+            leptos::logging::warn!(
+                "task rejected: code={} length={}",
+                e.code(),
+                raw_title.chars().count()
+            );
+        })?;
+    let (due, start) = validate_dates(raw_due, raw_start).inspect_err(|e| {
+        leptos::logging::warn!(
+            "task rejected: code={} lengths={}/{}",
+            TaskError::Date(*e).code(),
+            raw_due.len(),
+            raw_start.len()
+        );
+    })?;
+    let recur =
+        parse_recurrence(&new.recur, due).and_then(|rule| Ok((rule, parse_until(&new.recur)?)));
+    let (rule, until) = recur.inspect_err(|e| {
+        leptos::logging::warn!("task rejected: code={}", TaskError::Recur(*e).code());
+    })?;
+    let remind = validate_remind(new.remind, due).inspect_err(|e| {
+        leptos::logging::warn!("task rejected: code={}", TaskError::Remind(*e).code());
+    })?;
+    let handles = parse_tag_handles(new.tags).map_err(|e| match e {
+        // The limit is the same as a view's, the message is not.
+        TaskError::View(ViewError::Tags) => TagError::Count.into(),
+        e => e,
+    })?;
+    Ok(ValidTask {
+        title: parsed.title,
+        tag_names: parsed.tags,
+        handles,
+        due,
+        start,
+        rule,
+        until,
+        remind,
+        description: None,
+    })
+}
 
 impl Book {
     /// Checks the request values, then the limits, and creates the task. Returns its handle.

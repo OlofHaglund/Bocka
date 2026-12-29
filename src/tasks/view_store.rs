@@ -7,6 +7,8 @@
 
 use sqlx::{PgConnection, PgPool};
 
+pub(super) use super::book::views::{Creating, view_gone};
+pub use super::book::views::{MAX_EVENTS, MAX_VIEWS, MAX_VIEWS_PER_WINDOW, VIEW_RATE_WINDOW_SECS};
 use super::{
     api::{TagView, ViewDetail, ViewLink},
     custom_views::{NewView, ViewError, ViewForm, validate_view},
@@ -15,15 +17,6 @@ use super::{
     service::lock_instance,
     tags::TagError,
 };
-
-/// Most custom views the instance can have.
-pub const MAX_VIEWS: i64 = 20;
-/// Most events the instance can have (EV001).
-pub const MAX_EVENTS: i64 = 100;
-/// Most views and events that can be created within [`VIEW_RATE_WINDOW_SECS`].
-pub const MAX_VIEWS_PER_WINDOW: i64 = 5;
-/// Length of the rolling creation window, in seconds.
-pub const VIEW_RATE_WINDOW_SECS: i64 = 60;
 
 /// The name of the unique index that decides name races.
 const NAME_INDEX: &str = "views_name_key";
@@ -76,15 +69,6 @@ pub async fn create_view(
         id: handle,
         name: new.name,
     })
-}
-
-/// What [`check_limits`] is asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Creating {
-    /// A custom view.
-    View,
-    /// An event (EV001).
-    Event,
 }
 
 /// Checks the limits on creating: at most [`MAX_VIEWS`] views (`view_limit`) or
@@ -394,11 +378,4 @@ pub async fn delete_view(pool: &PgPool, handle: &str) -> Result<(), TaskError> {
     tx.commit().await?;
     leptos::logging::log!("view deleted");
     Ok(())
-}
-
-/// Logs a missing view or event (never the handle) and returns
-/// [`TaskError::ViewGone`].
-pub(super) fn view_gone() -> TaskError {
-    leptos::logging::warn!("view gone");
-    TaskError::ViewGone
 }

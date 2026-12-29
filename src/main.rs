@@ -1,4 +1,4 @@
-//! Server entry point: loads configuration, prepares the database and serves the app.
+//! Server entry point: loads configuration, opens the data file and serves the app.
 
 // The home page's view type is deep (rows with nested subtask rows, TK009); the
 // binary computes its layout too, so it needs the library's limit.
@@ -21,12 +21,12 @@ fn main() {
         .block_on(serve());
 }
 
-/// Loads configuration, prepares the database and serves the app (or runs a
+/// Loads configuration, opens the data file and serves the app (or runs a
 /// command-line subcommand).
 #[cfg(feature = "ssr")]
 async fn serve() {
     use bocka::auth::service::AuthState;
-    use bocka::{auth::instance, config::Config, db, reminders, storage::file::Storage};
+    use bocka::{background, config::Config, reminders, storage::file::Storage};
     use leptos::logging::log;
     use leptos::prelude::*;
     use std::net::SocketAddr;
@@ -43,31 +43,8 @@ async fn serve() {
 
     let storage = Storage::open(&config.data_file)
         .unwrap_or_else(|err| panic!("cannot open the data file: {err}"));
-    let pool = db::connect(&config.database_url)
-        .await
-        .unwrap_or_else(|err| panic!("cannot connect to the database: {err}"));
-    db::migrate(&pool)
-        .await
-        .unwrap_or_else(|err| panic!("database migration failed: {err}"));
-
-    if instance::is_from_older_version(&pool, &storage)
-        .await
-        .unwrap_or_else(|err| panic!("cannot read the password: {err}"))
-    {
-        panic!(
-            "this database is from an older version of Bocka, which kept the password in it; \
-             download a backup with that version, start this one with a new database, and \
-             restore the backup"
-        );
-    }
-
-    bocka::tasks::timezone::load(&pool)
-        .await
-        .unwrap_or_else(|err| panic!("cannot load time zone names: {err}"));
-
-    // Reminders (TK006): the VAPID key pair is generated on the first start and reused
-    // afterwards; the scheduler sends due reminders every 30 seconds.
-    let vapid = reminders::keys::load_or_create(&pool)
+    // Reminders (TK006): the VAPID key pair is made on the first start and reused afterwards.
+    let vapid = reminders::keys::load_or_create_stored(&storage)
         .await
         .unwrap_or_else(|err| panic!("cannot load the VAPID keys: {err}"));
     let push_sender = reminders::sender::WebPushSender::new(
@@ -75,18 +52,13 @@ async fn serve() {
         std::env::var("VAPID_CONTACT").ok().as_deref(),
     )
     .unwrap_or_else(|err| panic!("cannot prepare web push: {err}"));
-    let push_sender = std::sync::Arc::new(push_sender);
-    reminders::scheduler::spawn(pool.clone(), storage.clone(), push_sender.clone());
-    // Notifications of the action "Notify my devices" (TK014).
-    reminders::outbox::spawn(pool.clone(), storage.clone(), push_sender);
-    // Task timers (TK013): their actions run when the time is up.
-    bocka::tasks::timer_store::spawn(pool.clone());
+    background::spawn(storage.clone(), std::sync::Arc::new(push_sender));
 
     let conf = get_configuration(None).expect("invalid Leptos configuration");
     let leptos_options = conf.leptos_options;
     let addr = leptos_options.site_addr;
 
-    let auth_state = AuthState::new(pool, storage, config.trust_proxy)
+    let auth_state = AuthState::new(storage, config.trust_proxy)
         .unwrap_or_else(|err| panic!("cannot prepare authentication: {err}"));
     let app = bocka::router::build(auth_state, leptos_options);
 

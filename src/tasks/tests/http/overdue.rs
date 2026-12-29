@@ -4,14 +4,14 @@
 //! " (overdue)"; nothing else is marked. Dates are computed relative to today in
 //! the zone used (no fixed calendar dates).
 
-use sqlx::PgPool;
+use crate::auth::tests::data::{add, complete_at, date_in, remove_tasks};
+use crate::storage::file::Storage;
 
 use super::{
-    Call, db_date, login,
+    Call, login,
     pages::{markup, tags},
     send,
 };
-use crate::tasks::tests::{add, complete_at};
 
 /// The markup of the row (`<li data-menu ...>`) whose title is `title`, in the
 /// active list (`completed` false) or the completed area (`completed` true).
@@ -45,17 +45,22 @@ fn marked(row: &str) -> bool {
 /// The page of `path` for the session, in `zone` (`None`: no `tz` cookie), with
 /// today in that zone before and after the request; retried when midnight passed
 /// in between, so the expectation is about a known day.
-async fn page_in(pool: &PgPool, token: &str, path: &str, zone: Option<&str>) -> (String, String) {
+async fn page_in(
+    storage: &Storage,
+    token: &str,
+    path: &str,
+    zone: Option<&str>,
+) -> (String, String) {
     for _ in 0..3 {
-        let before = db_date(pool, zone.unwrap_or("UTC"), 0).await;
+        let before = date_in(zone.unwrap_or("UTC"), 0);
         let call = Call::get(path).session(token);
         let call = match zone {
             Some(z) => call.tz(z),
             None => call,
         };
-        let reply = send(&super::app(pool), call).await;
+        let reply = send(&super::app(storage), call).await;
         assert!(reply.status.is_success(), "{}", reply.status);
-        let after = db_date(pool, zone.unwrap_or("UTC"), 0).await;
+        let after = date_in(zone.unwrap_or("UTC"), 0);
         if before == after {
             return (markup(&reply.body), before);
         }
@@ -67,30 +72,30 @@ async fn page_in(pool: &PgPool, token: &str, path: &str, zone: Option<&str>) -> 
 /// is marked; tasks due D or D+1, without a due date, with only a past start date,
 /// with a past start date and a future due date, and a task due D-1 completed
 /// today are not marked.
-#[sqlx::test]
-async fn only_active_tasks_due_before_today_are_marked(pool: PgPool) {
-    let token = login(&pool).await;
+#[tokio::test]
+async fn only_active_tasks_due_before_today_are_marked() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
     let zone = "UTC";
-    let d = |days| db_date(&pool, zone, days);
-    let (yesterday, today, tomorrow, last_year) =
-        (d(-1).await, d(0).await, d(1).await, d(-400).await);
-    add(&pool, "DUE-YESTERDAY", Some(&yesterday), None).await;
-    add(&pool, "DUE-LONG-AGO", Some(&last_year), None).await;
-    add(&pool, "DUE-TODAY", Some(&today), None).await;
-    add(&pool, "DUE-TOMORROW", Some(&tomorrow), None).await;
-    add(&pool, "NO-DUE", None, None).await;
-    add(&pool, "ONLY-PAST-START", None, Some(&yesterday)).await;
+    let d = |days| date_in(zone, days);
+    let (yesterday, today, tomorrow, last_year) = (d(-1), d(0), d(1), d(-400));
+    add(&storage, "DUE-YESTERDAY", Some(&yesterday), None).await;
+    add(&storage, "DUE-LONG-AGO", Some(&last_year), None).await;
+    add(&storage, "DUE-TODAY", Some(&today), None).await;
+    add(&storage, "DUE-TOMORROW", Some(&tomorrow), None).await;
+    add(&storage, "NO-DUE", None, None).await;
+    add(&storage, "ONLY-PAST-START", None, Some(&yesterday)).await;
     add(
-        &pool,
+        &storage,
         "PAST-START-LATER-DUE",
         Some(&tomorrow),
         Some(&last_year),
     )
     .await;
-    let (done, _) = add(&pool, "DONE-WAS-LATE", Some(&yesterday), None).await;
-    complete_at(&pool, done, "now").await;
+    let done = add(&storage, "DONE-WAS-LATE", Some(&yesterday), None).await;
+    complete_at(&storage, done, "now").await;
 
-    let (html, now) = page_in(&pool, &token, "/?view=all", Some(zone)).await;
+    let (html, now) = page_in(&storage, &token, "/?view=all", Some(zone)).await;
     if now != today {
         // Midnight passed after the fixtures were written; the dates no longer
         // say what the test means.
@@ -136,13 +141,14 @@ async fn only_active_tasks_due_before_today_are_marked(pool: PgPool) {
 /// TK002-A7: the marker is not only a colour: the hidden text is a text node in
 /// the date span (read by screen readers), and it carries no attribute or markup
 /// from the task.
-#[sqlx::test]
-async fn the_overdue_marker_has_a_text_for_screen_readers(pool: PgPool) {
-    let token = login(&pool).await;
-    let yesterday = db_date(&pool, "UTC", -1).await;
-    add(&pool, "<b>LATE</b>", Some(&yesterday), None).await;
-    let (html, _) = page_in(&pool, &token, "/?view=all", Some("UTC")).await;
-    if db_date(&pool, "UTC", -1).await != yesterday {
+#[tokio::test]
+async fn the_overdue_marker_has_a_text_for_screen_readers() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let yesterday = date_in("UTC", -1);
+    add(&storage, "<b>LATE</b>", Some(&yesterday), None).await;
+    let (html, _) = page_in(&storage, &token, "/?view=all", Some("UTC")).await;
+    if date_in("UTC", -1) != yesterday {
         return; // midnight passed after the fixture was written
     }
     assert!(html.contains("&lt;b&gt;LATE&lt;/b&gt;"), "{html}");
@@ -166,20 +172,19 @@ async fn the_overdue_marker_has_a_text_for_screen_readers(pool: PgPool) {
 /// results for a task due on the day in between. Kiritimati (UTC+14) is always at
 /// least one calendar day ahead of Etc/GMT+12 (UTC-12), so a task due the day
 /// before Kiritimati's today is overdue there and not overdue in Etc/GMT+12.
-#[sqlx::test]
-async fn the_owner_zone_decides_what_is_overdue(pool: PgPool) {
-    let token = login(&pool).await;
+#[tokio::test]
+async fn the_owner_zone_decides_what_is_overdue() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
     let (ahead, behind) = ("Pacific/Kiritimati", "Etc/GMT+12");
     for _ in 0..3 {
-        sqlx::query("DELETE FROM tasks")
-            .execute(&pool)
-            .await
-            .unwrap();
-        let between = db_date(&pool, ahead, -1).await;
-        add(&pool, "IN-BETWEEN", Some(&between), None).await;
-        let (html_ahead, today_ahead) = page_in(&pool, &token, "/?view=all", Some(ahead)).await;
-        let (html_behind, today_behind) = page_in(&pool, &token, "/?view=all", Some(behind)).await;
-        if db_date(&pool, ahead, -1).await != between {
+        remove_tasks(&storage).await;
+        let between = date_in(ahead, -1);
+        add(&storage, "IN-BETWEEN", Some(&between), None).await;
+        let (html_ahead, today_ahead) = page_in(&storage, &token, "/?view=all", Some(ahead)).await;
+        let (html_behind, today_behind) =
+            page_in(&storage, &token, "/?view=all", Some(behind)).await;
+        if date_in(ahead, -1) != between {
             continue; // midnight in Kiritimati passed; try again with a new date
         }
         assert!(today_behind <= between && between < today_ahead);
@@ -200,14 +205,15 @@ async fn the_owner_zone_decides_what_is_overdue(pool: PgPool) {
 
 /// TK002-A7 / VL001-A3: a hostile or unknown `tz` cookie cannot move "today": the
 /// marker then follows UTC like the rest of the page.
-#[sqlx::test]
-async fn hostile_tz_cookies_mark_by_utc(pool: PgPool) {
-    let token = login(&pool).await;
-    let yesterday = db_date(&pool, "UTC", -1).await;
-    let today = db_date(&pool, "UTC", 0).await;
-    add(&pool, "UTC-YESTERDAY", Some(&yesterday), None).await;
-    add(&pool, "UTC-TODAY", Some(&today), None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn hostile_tz_cookies_mark_by_utc() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let yesterday = date_in("UTC", -1);
+    let today = date_in("UTC", 0);
+    add(&storage, "UTC-YESTERDAY", Some(&yesterday), None).await;
+    add(&storage, "UTC-TODAY", Some(&today), None).await;
+    let router = super::app(&storage);
     for tz in [
         "Europe/Nowhere",
         "'; DROP TABLE tasks;--",
@@ -216,7 +222,7 @@ async fn hostile_tz_cookies_mark_by_utc(pool: PgPool) {
         "",
     ] {
         let reply = send(&router, Call::get("/?view=all").session(&token).tz(tz)).await;
-        if db_date(&pool, "UTC", 0).await != today {
+        if date_in("UTC", 0) != today {
             return;
         }
         let html = markup(&reply.body);
@@ -233,14 +239,15 @@ async fn hostile_tz_cookies_mark_by_utc(pool: PgPool) {
 
 /// The marker is the same in the Today view, where overdue tasks are listed with
 /// the tasks due today (views.md), so the owner can tell them apart there.
-#[sqlx::test]
-async fn today_view_marks_only_the_late_tasks(pool: PgPool) {
-    let token = login(&pool).await;
-    let yesterday = db_date(&pool, "UTC", -1).await;
-    let today = db_date(&pool, "UTC", 0).await;
-    add(&pool, "LATE-ONE", Some(&yesterday), None).await;
-    add(&pool, "ON-TIME", Some(&today), None).await;
-    let (html, now) = page_in(&pool, &token, "/?view=today", Some("UTC")).await;
+#[tokio::test]
+async fn today_view_marks_only_the_late_tasks() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let yesterday = date_in("UTC", -1);
+    let today = date_in("UTC", 0);
+    add(&storage, "LATE-ONE", Some(&yesterday), None).await;
+    add(&storage, "ON-TIME", Some(&today), None).await;
+    let (html, now) = page_in(&storage, &token, "/?view=today", Some("UTC")).await;
     if now != today {
         return;
     }

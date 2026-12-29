@@ -2,7 +2,6 @@
 //! up yet (AU006).
 
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 
 use super::error::AuthError;
 use crate::storage::{Read, StorageError, Table, Write, file::Storage};
@@ -44,18 +43,4 @@ pub fn set_hash(tx: &mut impl Write, hash: &str, now: i64) -> Result<(), Storage
 /// Harmless when none is set.
 pub fn clear_hash(tx: &mut impl Write) -> Result<(), StorageError> {
     tx.remove(&OWNER, PASSWORD_KEY).map(drop)
-}
-
-/// True when the storage has no password but the Postgres database has one: the database is
-/// from a version that kept the login there. Starting would leave `/setup` open with the
-/// owner's tasks behind it (APP010-A5). Goes away together with Postgres.
-pub async fn is_from_older_version(pool: &PgPool, storage: &Storage) -> Result<bool, AuthError> {
-    if is_set_up(storage).await? {
-        return Ok(false);
-    }
-    let old: Option<bool> =
-        sqlx::query_scalar("SELECT password_hash IS NOT NULL FROM instance WHERE id = 1")
-            .fetch_optional(pool)
-            .await?;
-    Ok(old == Some(true))
 }

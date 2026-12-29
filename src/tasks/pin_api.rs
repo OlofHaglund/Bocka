@@ -11,9 +11,10 @@ use leptos::prelude::*;
 /// written. Runs the `Origin` guard first, then requires a session.
 #[server]
 pub async fn set_pinned(view: String, pinned: bool) -> Result<(), ServerFnError> {
-    use crate::tasks::{http, pin_store, views::View};
+    use crate::tasks::{http, views::View};
     let caller = http::begin_api().await?;
-    pin_store::set_pinned(&caller.state.pool, &View::parse(&view), pinned)
+    caller
+        .change(move |book, now| book.set_pinned(&View::parse(&view), pinned, now.at))
         .await
         .map_err(http::reject)
 }

@@ -3,16 +3,12 @@
 //! work, a file without them restores, one without the other or a bad date is refused
 //! (EV003-A4). Also: whatever an event pauses, its backup can be restored.
 
+use crate::storage::file::Storage;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::*;
 use crate::tasks::{
-    edit::update_dates,
-    event_store::{delete_event_at, get_event, update_event},
-    events::EventForm,
-    recurrence::RecurFields,
-    service::set_completed,
+    book::records::Task, events::EventForm, recurrence::RecurFields, validation::CalDate,
 };
 
 /// The rich file, its first task moved by the event "Vacation" (2026-12-20 to
@@ -47,75 +43,73 @@ async fn restore_ok(router: &axum::Router, token: &str, file: &Value) {
 }
 
 /// The remembered dates of all tasks that have some, with the due date.
-async fn pairs(pool: &PgPool) -> Vec<(Option<String>, Option<String>, String)> {
-    sqlx::query_as(
-        "SELECT unpaused_due_date::text, moved_due_date::text, due_date::text
-           FROM task_recurrence r JOIN tasks t ON t.id = r.task_id
-          WHERE unpaused_due_date IS NOT NULL OR moved_due_date IS NOT NULL",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap()
+async fn pairs(storage: &Storage) -> Vec<(Option<String>, Option<String>, String)> {
+    let text = |day: Option<CalDate>| day.map(|day| day.to_string());
+    let tasks = data::tasks(storage).await.into_iter();
+    let pair = |(_, task): (String, Task)| {
+        let repeat = task.repeat?;
+        let pair = (text(repeat.unpaused_due), text(repeat.moved_due));
+        (pair != (None, None)).then(|| (pair.0, pair.1, text(task.due).unwrap()))
+    };
+    tasks.filter_map(pair).collect()
 }
 
 /// Deletes the event "Vacation" on 2026-12-01 and returns the first task's due date.
-async fn due_without_the_event(pool: &PgPool) -> String {
-    let now: i64 =
-        sqlx::query_scalar("SELECT extract(epoch FROM '2026-12-01Z'::timestamptz)::int8")
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    delete_event_at(pool, &id(401), Some(now)).await.unwrap();
-    sqlx::query_scalar("SELECT due_date::text FROM tasks WHERE public_id = $1::uuid")
-        .bind(id(101))
-        .fetch_one(pool)
-        .await
-        .unwrap()
+async fn due_without_the_event(storage: &Storage) -> String {
+    let now = data::time("2026-12-01 00:00Z") / SECOND;
+    data::change_at(storage, now, |book, now| {
+        book.delete_event(&id(401), now).unwrap();
+    })
+    .await;
+    data::due_of(storage, &id(101)).await.unwrap()
 }
 
 /// EV003: export and restore keep the remembered dates, only on the task that has them,
 /// and the task goes back when the event is deleted after the restore.
-#[sqlx::test]
-async fn remembered_dates_survive_a_round_trip(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn remembered_dates_survive_a_round_trip() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     restore_ok(&router, &token, &good_file()).await;
     let first = exported(&router, &token).await;
     let text = first.to_string();
     assert_eq!(text.matches("unpaused_due_date").count(), 1);
     assert_eq!(text.matches("moved_due_date").count(), 1);
     restore_ok(&router, &token, &rich()).await;
-    assert!(pairs(&pool).await.is_empty());
+    assert!(pairs(&storage).await.is_empty());
     restore_ok(&router, &token, &first).await;
     assert_eq!(exported(&router, &token).await, first);
     let day = |text: &str| Some(text.to_owned());
     assert_eq!(
-        pairs(&pool).await,
+        pairs(&storage).await,
         [(day("2026-12-21"), day("2027-01-04"), "2027-01-04".into())]
     );
-    assert_eq!(due_without_the_event(&pool).await, "2026-12-21");
+    assert_eq!(due_without_the_event(&storage).await, "2026-12-21");
 }
 
 /// EV003: a file without the fields (an older one), or with `null`, restores; the task
 /// then stays where it is when the event is deleted.
-#[sqlx::test]
-async fn a_file_without_remembered_dates_restores(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn a_file_without_remembered_dates_restores() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     for file in [
         moved_file(None, None),
         moved_file(Some(Value::Null), Some(Value::Null)),
     ] {
         restore_ok(&router, &token, &good_file()).await;
         restore_ok(&router, &token, &file).await;
-        assert!(pairs(&pool).await.is_empty());
-        assert_eq!(due_without_the_event(&pool).await, "2027-01-04");
+        assert!(pairs(&storage).await.is_empty());
+        assert_eq!(due_without_the_event(&storage).await, "2027-01-04");
     }
 }
 
 /// EV003-A4: one date without the other, and impossible dates, are refused and change
-/// nothing; the database refuses them too.
-#[sqlx::test]
-async fn bad_remembered_dates_are_refused(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+/// nothing.
+#[tokio::test]
+async fn bad_remembered_dates_are_refused() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     restore_ok(&router, &token, &good_file()).await;
     let before = exported(&router, &token).await;
     let good = || Some(json!("2026-12-21"));
@@ -146,25 +140,14 @@ async fn bad_remembered_dates_are_refused(pool: PgPool) {
         assert!(code.starts_with(want), "{what}: {code}");
         assert_eq!(exported(&router, &token).await, before, "{what}");
     }
-    for change in [
-        "unpaused_due_date = NULL",
-        "moved_due_date = NULL",
-        "unpaused_due_date = '1999-12-31'",
-        "moved_due_date = '2101-01-01'",
-        "moved_due_date = 'infinity'",
-    ] {
-        let sql =
-            format!("UPDATE task_recurrence SET {change} WHERE unpaused_due_date IS NOT NULL");
-        let r = sqlx::query(sqlx::AssertSqlSafe(sql)).execute(&pool).await;
-        assert!(r.is_err(), "{change}");
-    }
 }
 
 /// Dates that cannot come from the app but pass the check do no harm: the task never
 /// gets a later date, and one that does not match its due date has no effect.
-#[sqlx::test]
-async fn odd_remembered_dates_do_no_harm(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn odd_remembered_dates_do_no_harm() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     for (unpaused, moved, want) in [
         ("2099-01-05", "2027-01-04", "2027-01-04"),
         ("2000-01-01", "2027-01-04", "2026-12-07"),
@@ -173,15 +156,16 @@ async fn odd_remembered_dates_do_no_harm(pool: PgPool) {
     ] {
         let file = moved_file(Some(json!(unpaused)), Some(json!(moved)));
         restore_ok(&router, &token, &file).await;
-        assert_eq!(due_without_the_event(&pool).await, want, "{unpaused}");
+        assert_eq!(due_without_the_event(&storage).await, want, "{unpaused}");
     }
 }
 
 /// EV003 keeps the pause of a task that is completed or no longer repeats; the backup
 /// of such an event must still restore (APP002).
-#[sqlx::test]
-async fn a_pause_of_a_finished_task_does_not_spoil_the_backup(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn a_pause_of_a_finished_task_does_not_spoil_the_backup() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let mut file = good_file();
     set(
         &mut file["tasks"][0]["recurrence"],
@@ -189,10 +173,15 @@ async fn a_pause_of_a_finished_task_does_not_spoil_the_backup(pool: PgPool) {
         json!("2027-01-04"),
     );
     restore_ok(&router, &token, &file).await;
-    set_completed(&pool, &id(101), true, "2027-01-04", "UTC", None)
-        .await
-        .unwrap();
-    let event = get_event(&pool, &id(401)).await.unwrap();
+    data::set_completed(
+        &storage,
+        &id(101),
+        true,
+        "2027-01-04",
+        clock::now() / SECOND,
+    )
+    .await;
+    let event = data::look(&storage, |book| book.get_event(&id(401)).unwrap()).await;
     assert_eq!(event.pauses, [id(102)], "the completed one is not shown");
     let form = EventForm {
         name: "Edited",
@@ -201,20 +190,23 @@ async fn a_pause_of_a_finished_task_does_not_spoil_the_backup(pool: PgPool) {
         tags: &id(4),
         pauses: &id(102),
     };
-    update_event(&pool, &id(401), &form, None).await.unwrap();
+    data::change_at(&storage, clock::now() / SECOND, |book, now| {
+        book.update_event(&id(401), &form, now).unwrap();
+    })
+    .await;
     let backup = exported(&router, &token).await;
     restore_ok(&router, &token, &backup).await;
 }
 
 /// The handles of all stored event pauses, in order.
-async fn stored_pauses(pool: &PgPool) -> Vec<String> {
-    sqlx::query_scalar(
-        "SELECT t.public_id::text FROM event_pauses p JOIN tasks t ON t.id = p.task_id
-          ORDER BY t.public_id",
-    )
-    .fetch_all(pool)
+async fn stored_pauses(storage: &Storage) -> Vec<String> {
+    data::look(storage, |book| {
+        let events = book.events.iter();
+        let mut pauses: Vec<String> = events.flat_map(|(_, e)| e.paused.clone()).collect();
+        pauses.sort();
+        pauses
+    })
     .await
-    .unwrap()
 }
 
 /// A weekly task, its rule active or ended by its last check.
@@ -242,12 +234,13 @@ fn pausing(tasks: Vec<Value>) -> Value {
 
 /// A file of version 0.2.0 with pauses of a completed task, of one whose rule was
 /// removed and of an active one restores with the active one only.
-#[sqlx::test]
-async fn an_old_file_with_stale_pauses_restores_without_them(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn an_old_file_with_stale_pauses_restores_without_them() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let tasks = vec![weekly(1, false), task(2, "no rule"), weekly(3, true)];
     restore_ok(&router, &token, &pausing(tasks)).await;
-    assert_eq!(stored_pauses(&pool).await, [id(103)]);
+    assert_eq!(stored_pauses(&storage).await, [id(103)]);
     let after = exported(&router, &token).await;
     assert_eq!(after["events"][0]["pauses"], json!([id(103)]));
     assert_eq!(after["tasks"].as_array().unwrap().len(), 3);
@@ -255,9 +248,10 @@ async fn an_old_file_with_stale_pauses_restores_without_them(pool: PgPool) {
 
 /// EV001, EV002: an event and an event template that pause all 500 active tasks survive a
 /// round trip; stale pauses of the event are still left out.
-#[sqlx::test]
-async fn five_hundred_pauses_survive_a_round_trip(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn five_hundred_pauses_survive_a_round_trip() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let want: Vec<String> = (101..=600).map(id).collect();
     let tasks = (1..=500)
         .map(|n| weekly(n, true))
@@ -273,7 +267,7 @@ async fn five_hundred_pauses_survive_a_round_trip(pool: PgPool) {
         }]),
     );
     restore_ok(&router, &token, &file).await;
-    assert_eq!(stored_pauses(&pool).await, want);
+    assert_eq!(stored_pauses(&storage).await, want);
     let first = exported(&router, &token).await;
     for list in ["events", "event_templates"] {
         let mut pauses: Vec<String> =
@@ -286,22 +280,26 @@ async fn five_hundred_pauses_survive_a_round_trip(pool: PgPool) {
 }
 
 /// The export leaves out the pauses of a completed task and of one whose rule was
-/// removed, and keeps the active one; the database keeps them all.
-#[sqlx::test]
-async fn stale_event_pauses_are_left_out_of_the_export(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+/// removed, and keeps the active one; the stored event keeps them all.
+#[tokio::test]
+async fn stale_event_pauses_are_left_out_of_the_export() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let mut once = weekly(1, true);
     set(&mut once["recurrence"], "until", json!("2026-11-16"));
     let file = pausing(vec![once, weekly(2, true), weekly(3, true)]);
     restore_ok(&router, &token, &file).await;
-    set_completed(&pool, &id(101), true, "2026-11-16", "UTC", None)
-        .await
-        .unwrap();
+    data::set_completed(
+        &storage,
+        &id(101),
+        true,
+        "2026-11-16",
+        clock::now() / SECOND,
+    )
+    .await;
     let no_rule = RecurFields::default();
-    update_dates(&pool, &id(102), "2026-11-16", "", &no_rule, "")
-        .await
-        .unwrap();
-    assert_eq!(stored_pauses(&pool).await, [id(101), id(102), id(103)]);
+    data::update_dates(&storage, &id(102), "2026-11-16", "", &no_rule, "").await;
+    assert_eq!(stored_pauses(&storage).await, [id(101), id(102), id(103)]);
     let backup = exported(&router, &token).await;
     assert_eq!(backup["events"][0]["pauses"], json!([id(103)]));
     restore_ok(&router, &token, &backup).await;

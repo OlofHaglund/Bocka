@@ -22,21 +22,18 @@ task and fires on the task's due date; the notification shows the task title.
 
 ## Owner's time zone
 
-The scheduler runs without a request, so the zone is stored:
-`instance.time_zone` (default `UTC`), set from the validated `tz` cookie
-(timezone.rs) when an authenticated page or `list_tasks` call sees a
-different valid value. The cookie rules are unchanged.
+The background work runs without a request, so the zone is stored in the settings
+(`Settings::time_zone`), set when `list_tasks` sees another valid `tz` cookie.
 
 ## Scheduler
 
 - A background task in the server, every 30 seconds.
-- It selects active tasks (`completed_at IS NULL`) with a reminder whose fire
-  time has passed and whose `reminded_for` is not the current due date, with
-  `FOR UPDATE SKIP LOCKED`, at most 50 per run.
+- It takes open tasks with a reminder whose fire time has passed and whose
+  `reminded_for` is not the current due date, at most 50 per run.
 - A fire time more than 24 hours old is only marked (`reminded_for = due_date`),
   not sent (server was down; no burst of stale notifications).
-- **Mark first, then send.** The selected tasks get `reminded_for = due_date` in
-  the same short transaction. Sending happens after it, without any lock, so
+- **Mark first, then send.** The selected tasks get `reminded_for = due_date` and are
+  saved. Sending happens after it, without holding anything up, so
   editing or checking a task never waits for a push service.
 - Right before a reminder is sent, the task is read again. Completed, deleted or
   given another date or time meanwhile: nothing is sent. Otherwise one push goes

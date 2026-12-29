@@ -8,6 +8,7 @@ use std::time::Duration;
 use leptos::logging::{log, warn};
 use sqlx::{Acquire, PgConnection, PgPool};
 
+pub use super::book::timers::{POPUP_HOURS, POPUP_MAX};
 use super::{
     action_store,
     api::TaskDetail,
@@ -22,10 +23,6 @@ use super::{
 pub const INTERVAL: Duration = Duration::from_secs(5);
 /// Most timers ended in one pass; more are left for the next pass.
 pub const MAX_PER_RUN: i64 = 50;
-/// How long the popup shows a timer that ended.
-pub const POPUP_HOURS: i32 = 12;
-/// Most ended timers in the popup.
-pub const POPUP_MAX: i64 = 50;
 
 /// Starts the timer of the task `handle`, or starts it over.
 pub async fn start(

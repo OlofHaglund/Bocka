@@ -46,10 +46,10 @@ pub struct CompletedList {
 /// without a session this is status 401 and nothing is read.
 #[server]
 pub async fn list_completed() -> Result<CompletedList, ServerFnError> {
-    use crate::tasks::{completed, http};
+    use crate::tasks::http;
     let caller = http::read_caller().await?;
-    let zone = http::request_zone(&caller.state.pool).await;
-    completed::list(&caller.state.pool, &zone, None)
+    caller
+        .read(|book, now| Ok(book.completed_list(now)))
         .await
         .map_err(http::reject)
 }
@@ -58,9 +58,10 @@ pub async fn list_completed() -> Result<CompletedList, ServerFnError> {
 /// Choosing `month` holds the removal back 24 hours. Runs the `Origin` guard first.
 #[server]
 pub async fn set_keep_completed(keep: String) -> Result<(), ServerFnError> {
-    use crate::tasks::{completed, http};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    completed::set_keep(&caller.state.pool, &keep, None)
+    caller
+        .change(move |book, now| book.set_keep_completed(&keep, now.at))
         .await
         .map_err(http::reject)
 }
@@ -69,16 +70,10 @@ pub async fn set_keep_completed(keep: String) -> Result<(), ServerFnError> {
 /// of open tasks, a repeating task's undo). Runs the `Origin` guard first.
 #[server]
 pub async fn reopen_task(task: String) -> Result<(), ServerFnError> {
-    use crate::tasks::{http, service};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    let zone = http::request_zone(&caller.state.pool).await;
-    let check = service::Check {
-        completed: false,
-        complete_subtasks: false,
-        shown_due: "",
-        zone: &zone,
-    };
-    service::set_completed_with(&caller.state.pool, &task, &check, None)
+    caller
+        .change(move |book, now| book.uncheck_task(&task, now))
         .await
         .map_err(http::reject)
 }

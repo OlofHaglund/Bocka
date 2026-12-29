@@ -107,7 +107,8 @@ impl Storage {
 
     /// Runs `work` and saves everything it changed, or nothing if it returns an error or
     /// panics. One at a time: a second call waits, so `work` can check and then change
-    /// without anything happening in between.
+    /// without anything happening in between. Work that wrote nothing costs no write to the
+    /// disk.
     pub async fn write<T, E>(
         &self,
         work: impl FnOnce(&mut Writing) -> Result<T, E> + Send + 'static,
@@ -125,10 +126,15 @@ impl Storage {
         &self,
         work: impl FnOnce(&mut Writing) -> Result<T, E>,
     ) -> Result<T, E> {
-        let mut tx = Writing(self.database.begin_write().map_err(failed)?);
+        let mut tx = Writing {
+            tx: self.database.begin_write().map_err(failed)?,
+            has_changes: false,
+        };
         // Leaving early drops the transaction, which undoes it.
         let value = work(&mut tx)?;
-        tx.0.commit().map_err(failed)?;
+        if tx.has_changes {
+            tx.tx.commit().map_err(failed)?;
+        }
         Ok(value)
     }
 }
@@ -229,28 +235,35 @@ impl ReadText for Reading {
 }
 
 /// An open transaction that reads and writes, and sees its own changes.
-pub struct Writing(WriteTransaction);
+pub struct Writing {
+    /// The transaction of the library.
+    tx: WriteTransaction,
+    /// Something was written, so there is something to save.
+    has_changes: bool,
+}
 
 impl ReadText for Writing {
     fn get_text(&self, table: &'static str, key: &str) -> Result<Option<String>, StorageError> {
-        get(&self.0.open_table(definition(table)).map_err(failed)?, key)
+        get(&self.tx.open_table(definition(table)).map_err(failed)?, key)
     }
 
     fn all_texts(&self, table: &'static str) -> Result<Vec<(String, String)>, StorageError> {
-        all(&self.0.open_table(definition(table)).map_err(failed)?)
+        all(&self.tx.open_table(definition(table)).map_err(failed)?)
     }
 }
 
 impl WriteText for Writing {
     fn put_text(&mut self, table: &'static str, key: &str, text: &str) -> Result<(), StorageError> {
-        let mut table = self.0.open_table(definition(table)).map_err(failed)?;
+        let mut table = self.tx.open_table(definition(table)).map_err(failed)?;
         table.insert(key, text).map_err(failed)?;
+        self.has_changes = true;
         Ok(())
     }
 
     fn remove_key(&mut self, table: &'static str, key: &str) -> Result<bool, StorageError> {
-        let mut table = self.0.open_table(definition(table)).map_err(failed)?;
-        let removed = table.remove(key).map_err(failed)?;
-        Ok(removed.is_some())
+        let mut table = self.tx.open_table(definition(table)).map_err(failed)?;
+        let removed = table.remove(key).map_err(failed)?.is_some();
+        self.has_changes |= removed;
+        Ok(removed)
     }
 }

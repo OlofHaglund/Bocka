@@ -5,14 +5,78 @@
 
 use leptos::{logging::warn, prelude::*};
 
-use super::{error::TaskError, views::View};
+use axum::http::{HeaderMap, header};
+
+use super::{
+    book::{self, Book, Moment, zone::Zone},
+    error::TaskError,
+    timezone,
+    views::View,
+};
 use crate::auth::{http as auth_http, middleware::Authenticated, service::AuthState, session};
 
 /// The signed-in caller of a server function. Being logged in is the only
-/// permission, so the caller carries only the shared dependencies.
+/// permission, so the caller carries only the shared dependencies and the time zone.
 pub struct Caller {
-    /// Shared dependencies (storage, database pool).
+    /// Shared dependencies (storage, password service).
     pub state: AuthState,
+    /// The time zone of the request, if it names a known one.
+    zone: Option<Zone>,
+}
+
+impl Caller {
+    /// Runs `work` on the data as it is now, at this moment where the owner is
+    /// ([`Book::zone_or_stored`]).
+    pub async fn read<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Book, Moment<'_>) -> Result<T, TaskError> + Send + 'static,
+    ) -> Result<T, TaskError> {
+        let zone = self.zone.clone();
+        book::read(&self.state.storage, move |book| {
+            let zone = book.zone_or_stored(zone);
+            work(book, zone.now())
+        })
+        .await
+    }
+
+    /// Like [`Caller::read`], and saves what `work` changed, or nothing if it fails.
+    pub async fn change<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Book, Moment<'_>) -> Result<T, TaskError> + Send + 'static,
+    ) -> Result<T, TaskError> {
+        let zone = self.zone.clone();
+        book::change(&self.state.storage, move |book| {
+            let zone = book.zone_or_stored(zone);
+            work(book, zone.now())
+        })
+        .await
+    }
+
+    /// Stores the owner's zone for what happens while no page is open
+    /// (`design/reminders.md`), when the request names one that differs from the stored one.
+    /// A failure is only logged.
+    pub async fn remember_zone(&self) {
+        let Some(name) = self.zone.as_ref().map(|zone| zone.name().to_owned()) else {
+            return;
+        };
+        let known = name.clone();
+        let is_known = move |book: &Book| Ok(book.settings().time_zone == Some(known));
+        let storage = &self.state.storage;
+        let stored = match book::read(storage, is_known).await {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                book::change(storage, move |book| {
+                    book.remember_zone(&name);
+                    Ok(())
+                })
+                .await
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = stored {
+            warn!("cannot store the time zone: {e}");
+        }
+    }
 }
 
 /// Runs the `Origin` guard first, then resolves the session with
@@ -35,7 +99,10 @@ pub async fn caller() -> Result<Caller, TaskError> {
         warn!("task change without a valid session: ip={}", g.ip);
         return Err(TaskError::Unauthenticated);
     }
-    Ok(Caller { state: g.state })
+    Ok(Caller {
+        state: g.state,
+        zone: request_zone().await,
+    })
 }
 
 /// Starts a state-changing form action (see [`caller`]). On failure the redirect
@@ -76,7 +143,10 @@ pub async fn read_caller() -> Result<Caller, ServerFnError> {
     }
     let state = use_context::<AuthState>()
         .ok_or_else(|| ServerFnError::new("AuthState missing from context"))?;
-    Ok(Caller { state })
+    Ok(Caller {
+        state,
+        zone: request_zone().await,
+    })
 }
 
 /// Turns a service error into the answer of a dialog function: sets the HTTP
@@ -105,40 +175,16 @@ pub fn reject(err: TaskError) -> ServerFnError {
     ServerFnError::new(err.code())
 }
 
-/// The time zone of the request: the `tz` cookie if it names a zone the database
-/// knows, otherwise the fallback ([`super::timezone::resolve`]). A request whose
-/// headers cannot be read gets the fallback.
-pub async fn request_zone(pool: &sqlx::PgPool) -> String {
-    use super::timezone;
-    use axum::http::{HeaderMap, header};
-    let headers: HeaderMap = leptos_axum::extract().await.unwrap_or_default();
-    let candidate = timezone::candidate_from_cookies(
-        headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok()),
-    );
-    timezone::resolve(pool, candidate).await
+/// The time zone that the browser names in the `tz` cookie, if it is a known one.
+pub fn cookie_zone(headers: &HeaderMap) -> Option<Zone> {
+    let cookies = headers.get_all(header::COOKIE).iter();
+    timezone::candidate_from_cookies(cookies.filter_map(|v| v.to_str().ok())).and_then(Zone::named)
 }
 
-/// Stores the owner's zone for the reminder scheduler when the request's `tz` cookie
-/// names a known zone that differs from the stored one (`design/reminders.md`).
-/// A missing or unknown cookie changes nothing. Failures are only logged.
-pub async fn remember_zone(pool: &sqlx::PgPool) {
-    use super::timezone;
-    use axum::http::{HeaderMap, header};
+/// [`cookie_zone`] of the request a server function answers.
+async fn request_zone() -> Option<Zone> {
     let headers: HeaderMap = leptos_axum::extract().await.unwrap_or_default();
-    let candidate = timezone::candidate_from_cookies(
-        headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok()),
-    );
-    if let Some(zone) = timezone::accepted(pool, candidate).await
-        && let Err(e) = crate::reminders::store::remember_zone(pool, &zone).await
-    {
-        warn!("cannot store the time zone: {e}");
-    }
+    cookie_zone(&headers)
 }
 
 /// Redirects back to the view: `/?view=<canonical>`.

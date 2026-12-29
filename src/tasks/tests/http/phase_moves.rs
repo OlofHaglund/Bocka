@@ -9,25 +9,31 @@
 //! `set_task_event_phase` are in `phases.rs`; the drag itself is in
 //! `scripts/browser-test.py` (`phase_moves`).
 
+use crate::auth::tests::data::{
+    add, change_at, create, create_event, date_in, due_of, insert_tag, link, phases,
+};
+use crate::storage::file::Storage;
 use axum::http::StatusCode;
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
 use super::{
     BAD_ORIGINS, Call, api, enc, login,
     pages::{attr, markup, tags},
     send,
 };
-use crate::tasks::{
-    event_api::SetTaskEventPhase,
-    recurrence::RecurFields,
-    service::{NewTask, create, set_completed},
-    tests::{add, handle_of, insert_tag, link},
-};
+use crate::clock::{self, SECOND};
+use crate::tasks::{book::create::NewTask, event_api::SetTaskEventPhase, recurrence::RecurFields};
 
 /// Creates an event directly (no pauses); `k` spaces the creations out so the
 /// rate never applies. Returns its handle.
-async fn event(pool: &PgPool, name: &str, start: &str, end: &str, tags: &str, k: i64) -> String {
+async fn event(
+    storage: &Storage,
+    name: &str,
+    start: &str,
+    end: &str,
+    tags: &str,
+    k: i64,
+) -> String {
     let form = crate::tasks::events::EventForm {
         name,
         start,
@@ -35,33 +41,7 @@ async fn event(pool: &PgPool, name: &str, start: &str, end: &str, tags: &str, k:
         tags,
         pauses: "",
     };
-    crate::tasks::event_store::create_event(pool, &form, Some(1_700_000_000 + k * 100))
-        .await
-        .unwrap()
-        .id
-}
-
-/// Every stored phase row as (event handle, task handle, phase), sorted.
-async fn rows(pool: &PgPool) -> Vec<(String, String, String)> {
-    sqlx::query_as(
-        "SELECT e.public_id::text, t.public_id::text, p.phase
-           FROM event_task_phases p
-           JOIN events e ON e.id = p.event_id
-           JOIN tasks t ON t.id = p.task_id
-          ORDER BY 1, 2",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap()
-}
-
-/// The stored due date of a task.
-async fn due_of(pool: &PgPool, task: &str) -> Option<String> {
-    sqlx::query_scalar("SELECT due_date::text FROM tasks WHERE public_id = $1::uuid")
-        .bind(task)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    create_event(storage, &form, 1_700_000_000 + k * 100).await
 }
 
 /// The body of a `set_task_event_phase` call, as the page sends it.
@@ -122,15 +102,16 @@ fn active_part(html: &str) -> &str {
 /// after a reload, with the marker as its due date doesn't fit, the due date is
 /// unchanged, and its phase in another event is unchanged. Undo (the same call
 /// with the old phase) puts it back.
-#[sqlx::test]
-async fn a_move_changes_only_the_event_of_the_view(pool: PgPool) {
-    let token = login(&pool).await;
-    let (trip_id, trip) = insert_tag(&pool, "Trip").await;
-    let ev = event(&pool, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
-    let other = event(&pool, "Week", "2026-12-01", "2026-12-20", &trip, 2).await;
-    let (id, task) = add(&pool, "Pack", Some("2026-12-09"), None).await;
-    link(&pool, id, trip_id).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn a_move_changes_only_the_event_of_the_view() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "Trip").await;
+    let ev = event(&storage, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
+    let other = event(&storage, "Week", "2026-12-01", "2026-12-20", &trip, 2).await;
+    let task = add(&storage, "Pack", Some("2026-12-09"), None).await;
+    link(&storage, &task, &trip).await;
+    let router = super::app(&storage);
     // Its phase in the other event is After.
     let r = send(
         &router,
@@ -155,7 +136,7 @@ async fn a_move_changes_only_the_event_of_the_view(pool: PgPool) {
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(
-        rows(&pool).await,
+        phases(&storage).await,
         {
             let mut want = vec![
                 (ev.clone(), task.clone(), "during".to_owned()),
@@ -166,7 +147,7 @@ async fn a_move_changes_only_the_event_of_the_view(pool: PgPool) {
         },
         "the other event keeps After"
     );
-    assert_eq!(due_of(&pool, &task).await.as_deref(), Some("2026-12-09"));
+    assert_eq!(due_of(&storage, &task).await.as_deref(), Some("2026-12-09"));
     let html = event_page(&router, &ev, &token).await;
     let all = active_part(&html);
     assert!(!section(all, "before").contains("Pack"));
@@ -184,36 +165,37 @@ async fn a_move_changes_only_the_event_of_the_view(pool: PgPool) {
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(
-        rows(&pool).await,
+        phases(&storage).await,
         [(other.clone(), task.clone(), "after".to_owned())]
     );
     let html = event_page(&router, &ev, &token).await;
     let all = active_part(&html);
     assert!(section(all, "before").contains("Pack"));
     assert!(!section(all, "during").contains("Pack"));
-    assert_eq!(due_of(&pool, &task).await.as_deref(), Some("2026-12-09"));
+    assert_eq!(due_of(&storage, &task).await.as_deref(), Some("2026-12-09"));
 }
 
 /// EV007-A2: the call a drop makes from a foreign site writes nothing; a call for
 /// an event the task is not part of is refused (`event_not_member`) and leaves its
 /// other phases alone.
-#[sqlx::test]
-async fn a_move_from_another_site_or_into_a_foreign_event_writes_nothing(pool: PgPool) {
-    let token = login(&pool).await;
-    let (trip_id, trip) = insert_tag(&pool, "Trip").await;
-    let (_, home) = insert_tag(&pool, "home").await;
-    let ev = event(&pool, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
-    let foreign = event(&pool, "House", "2026-12-10", "2026-12-14", &home, 2).await;
-    let (id, task) = add(&pool, "Pack", Some("2026-12-09"), None).await;
-    link(&pool, id, trip_id).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn a_move_from_another_site_or_into_a_foreign_event_writes_nothing() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "Trip").await;
+    let home = insert_tag(&storage, "home").await;
+    let ev = event(&storage, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
+    let foreign = event(&storage, "House", "2026-12-10", "2026-12-14", &home, 2).await;
+    let task = add(&storage, "Pack", Some("2026-12-09"), None).await;
+    link(&storage, &task, &trip).await;
+    let router = super::app(&storage);
     let r = send(
         &router,
         api(SetTaskEventPhase::PATH, body(&task, &ev, "after"), &token),
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let before = rows(&pool).await;
+    let before = phases(&storage).await;
     for origin in BAD_ORIGINS {
         let call = api(SetTaskEventPhase::PATH, body(&task, &ev, "during"), &token).origin(origin);
         let r = send(&router, call).await;
@@ -230,20 +212,21 @@ async fn a_move_from_another_site_or_into_a_foreign_event_writes_nothing(pool: P
     .await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
     assert_eq!(r.body, "ServerError|event_not_member");
-    assert_eq!(rows(&pool).await, before);
+    assert_eq!(phases(&storage).await, before);
 }
 
 /// EV007 (`design/events.md`): every section of an event view names its phase in
 /// `data-phase` (the touch drag reads it); no section is a drop target before a
 /// drag; other views have no `data-phase`.
-#[sqlx::test]
-async fn sections_name_their_phase(pool: PgPool) {
-    let token = login(&pool).await;
-    let (trip_id, trip) = insert_tag(&pool, "Trip").await;
-    let ev = event(&pool, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
-    let (id, _) = add(&pool, "Pack", Some("2026-12-09"), None).await;
-    link(&pool, id, trip_id).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn sections_name_their_phase() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "Trip").await;
+    let ev = event(&storage, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
+    let id = add(&storage, "Pack", Some("2026-12-09"), None).await;
+    link(&storage, id, &trip).await;
+    let router = super::app(&storage);
     let html = event_page(&router, &ev, &token).await;
     let found: Vec<&str> = tags(&html)
         .into_iter()
@@ -268,18 +251,14 @@ async fn sections_name_their_phase(pool: PgPool) {
 /// EV006 on the page: a weekly task in Before, checked into a date after its
 /// phase, is not in the sections but in the completed area; unchecking it brings
 /// it back to Before without a marker.
-#[sqlx::test]
-async fn a_checked_repeating_task_leaves_the_sections(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, trip) = insert_tag(&pool, "Trip").await;
-    // Today is the database's: the event starts the day after tomorrow.
-    let (today, start, end): (String, String, String) = sqlx::query_as(
-        "SELECT current_date::text, (current_date + 2)::text, (current_date + 4)::text",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    let ev = event(&pool, "Holiday", &start, &end, &trip, 1).await;
+#[tokio::test]
+async fn a_checked_repeating_task_leaves_the_sections() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "Trip").await;
+    // The event starts the day after tomorrow.
+    let [today, start, end] = [0, 2, 4].map(|days| date_in("UTC", days));
+    let ev = event(&storage, "Holiday", &start, &end, &trip, 1).await;
     let new = NewTask {
         title: "REPEATER",
         due: &today,
@@ -296,23 +275,24 @@ async fn a_checked_repeating_task_leaves_the_sections(pool: PgPool) {
         },
         remind: "",
     };
-    let id = create(&pool, &new, None).await.unwrap();
-    let task = handle_of(&pool, id).await;
-    let router = super::app(&pool);
+    let task = create(&storage, &new, clock::now() / SECOND).await;
+    let router = super::app(&storage);
     let html = event_page(&router, &ev, &token).await;
     assert!(section(active_part(&html), "before").contains("REPEATER"));
 
-    set_completed(&pool, &task, true, &today, "UTC", None)
-        .await
-        .unwrap();
+    change_at(&storage, clock::now() / SECOND, |book, now| {
+        book.check_task(&task, &today, true, now).unwrap();
+    })
+    .await;
     let html = event_page(&router, &ev, &token).await;
     assert!(!active_part(&html).contains("REPEATER"), "hidden");
     let completed = &html[html.find("completed-heading").expect("completed area")..];
     assert_eq!(completed.matches("REPEATER").count(), 1, "{completed}");
 
-    set_completed(&pool, &task, false, "", "UTC", None)
-        .await
-        .unwrap();
+    change_at(&storage, clock::now() / SECOND, |book, now| {
+        book.uncheck_task(&task, now).unwrap();
+    })
+    .await;
     let html = event_page(&router, &ev, &token).await;
     let back = row(section(active_part(&html), "before"), "REPEATER");
     assert!(!back.contains("event-marker"), "{back}");

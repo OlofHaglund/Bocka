@@ -2,35 +2,35 @@
 //! through the real router (answers, error codes, Origin, session, hostile titles). The
 //! rules are tested in `tests/timers.rs`, the page in `scripts/browser-test.py`.
 
+use crate::auth::tests::data::{UNKNOWN, add, complete_at, finish_timers, tasks};
+use crate::storage::file::Storage;
 use axum::http::{StatusCode, header};
 use leptos::server_fn::ServerFn;
 use serde_json::Value;
-use sqlx::PgPool;
 
 use super::{BAD_ORIGINS, Call, api, enc, invalid_cookies, login, send};
 use crate::tasks::{
-    tests::{UNKNOWN, add},
+    book::records::Timer,
     timer_api::{ListTimers, StartTimer, StopTimer},
-    timer_store::run_due,
 };
+use crate::{background::end_timers, clock};
 
-/// The stored timers as text, to prove that a request changed nothing.
-async fn timers(pool: &PgPool) -> Vec<String> {
-    sqlx::query_scalar("SELECT r::text FROM task_timers r ORDER BY task_id")
-        .fetch_all(pool)
-        .await
-        .unwrap()
+/// The stored timers, to prove that a request changed nothing.
+async fn timers(storage: &Storage) -> Vec<Timer> {
+    let tasks = tasks(storage).await.into_iter();
+    tasks.filter_map(|(_, task)| task.timer).collect()
 }
 
 /// TK013: start and stop answer with the task, `list_timers` with the running and the
 /// ended timers and the server's clock, none of it cached. A hostile title is plain JSON
 /// text (TK013-A5).
-#[sqlx::test]
-async fn start_list_and_stop(pool: PgPool) {
-    let token = login(&pool).await;
+#[tokio::test]
+async fn start_list_and_stop() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
     let title = "<img src=x onerror=alert(1)>";
-    let (id, task) = add(&pool, title, None, None).await;
-    let router = super::app(&pool);
+    let task = add(&storage, title, None, None).await;
+    let router = super::app(&storage);
     let json = async |path: &'static str, body: String| -> Value {
         let r = send(&router, api(path, body, &token)).await;
         assert_eq!(r.status, StatusCode::OK, "{path}: {}", r.body);
@@ -46,12 +46,8 @@ async fn start_list_and_stop(pool: PgPool) {
     let left = list["running"][0]["ends_at"].as_i64().unwrap() - list["now"].as_i64().unwrap();
     assert!((5390..=5401).contains(&left), "{left}");
 
-    sqlx::query("UPDATE task_timers SET ends_at = now() WHERE task_id = $1")
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(run_due(&pool, None).await.unwrap(), 1);
+    finish_timers(&storage).await;
+    assert_eq!(end_timers(&storage, clock::now()).await.unwrap(), 1);
     let list = json(ListTimers::PATH, String::new()).await;
     assert_eq!(list["running"], serde_json::json!([]));
     let ended = &list["ended"][0];
@@ -68,16 +64,17 @@ async fn start_list_and_stop(pool: PgPool) {
 
 /// TK013-A3: a wrong length is 400 and an unknown task 404, both with the code only (not
 /// what was sent), and nothing changes.
-#[sqlx::test]
-async fn wrong_values_are_refused(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, task) = add(&pool, "Wash", None, None).await;
-    let (done_id, done) = add(&pool, "Done", None, None).await;
-    super::super::complete_at(&pool, done_id, "2026-01-01 10:00+00").await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn wrong_values_are_refused() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let task = add(&storage, "Wash", None, None).await;
+    let done = add(&storage, "Done", None, None).await;
+    complete_at(&storage, &done, "2026-01-01 10:00+00").await;
+    let router = super::app(&storage);
     let good = format!("task={task}&minutes=5");
     send(&router, api(StartTimer::PATH, good, &token)).await;
-    let before = timers(&pool).await;
+    let before = timers(&storage).await;
     assert_eq!(before.len(), 1);
     for (task, minutes, status, code) in [
         (&*task, "0", 400, "timer_invalid"),
@@ -102,19 +99,20 @@ async fn wrong_values_are_refused(pool: PgPool) {
         (r.status, r.body.as_str()),
         (StatusCode::NOT_FOUND, "ServerError|task_gone")
     );
-    assert_eq!(timers(&pool).await, before);
+    assert_eq!(timers(&storage).await, before);
 }
 
 /// TK013-A2: start and stop from another site are 403, all three without a valid session
 /// 401, and a link starts or stops nothing. The titles are in no refusal.
-#[sqlx::test]
-async fn origin_and_session_are_needed(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, task) = add(&pool, "Secret title", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn origin_and_session_are_needed() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let task = add(&storage, "Secret title", None, None).await;
+    let router = super::app(&storage);
     let start = format!("task={task}&minutes=5");
     send(&router, api(StartTimer::PATH, start, &token)).await;
-    let before = timers(&pool).await;
+    let before = timers(&storage).await;
     assert_eq!(before.len(), 1);
     let calls = [
         (StartTimer::PATH, format!("task={task}&minutes=1")),
@@ -134,7 +132,7 @@ async fn origin_and_session_are_needed(pool: PgPool) {
         let r = send(&router, Call::get(&link).session(&token)).await;
         assert!(!r.status.is_success(), "GET {path}: {}", r.status);
     }
-    for cookie in invalid_cookies(&pool).await {
+    for cookie in invalid_cookies(&storage).await {
         for (path, body) in &calls {
             let mut call = Call::post(path, body.clone()).json();
             if let Some(c) = &cookie {
@@ -148,5 +146,5 @@ async fn origin_and_session_are_needed(pool: PgPool) {
             );
         }
     }
-    assert_eq!(timers(&pool).await, before);
+    assert_eq!(timers(&storage).await, before);
 }

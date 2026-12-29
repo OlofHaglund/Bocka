@@ -3,17 +3,13 @@
 //! the delay dialog in the home page. The rules are in `tests/delay.rs`. The menu
 //! items and the calendar are drawn in the browser only.
 
+use crate::auth::tests::data::{UNKNOWN, add, complete_at, date_in, due_of};
+use crate::storage::file::Storage;
 use axum::http::StatusCode;
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
-use super::{
-    BAD_ORIGINS, Call, api, db_date, enc, invalid_cookies, login, pages::markup, send, world,
-};
-use crate::tasks::{
-    delay_api::DelayTask,
-    tests::{UNKNOWN, add, complete_at, snapshot},
-};
+use super::{BAD_ORIGINS, Call, api, enc, invalid_cookies, login, pages::markup, send, world};
+use crate::tasks::delay_api::DelayTask;
 
 /// The body of a `delay_task` call.
 fn body(task: &str, to: &str) -> String {
@@ -22,36 +18,38 @@ fn body(task: &str, to: &str) -> String {
 
 /// TK011, A4: `tomorrow` is counted in the zone of the `tz` cookie (two zones that
 /// are never on the same day); the answer is the new due date as a JSON string.
-#[sqlx::test]
-async fn tomorrow_uses_the_owners_zone(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn tomorrow_uses_the_owners_zone() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     for zone in ["Pacific/Kiritimati", "Pacific/Pago_Pago"] {
-        let (_, h) = add(&pool, "t", None, None).await;
-        let earliest = db_date(&pool, zone, 1).await;
+        let h = add(&storage, "t", None, None).await;
+        let earliest = date_in(zone, 1);
         let r = send(
             &router,
             api(DelayTask::PATH, body(&h, "tomorrow"), &token).tz(zone),
         )
         .await;
         // Midnight may pass during the call.
-        let latest = db_date(&pool, zone, 1).await;
+        let latest = date_in(zone, 1);
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
         let due: String = serde_json::from_str(&r.body).unwrap();
         assert!(due == earliest || due == latest, "{zone}: {due}");
-        assert_eq!(snapshot(&pool, &h).await.due, Some(due));
+        assert_eq!(due_of(&storage, &h).await, Some(due));
     }
 }
 
 /// TK011-A2: a foreign, `null` or missing `Origin` is 403 `origin`; without a valid
 /// session 401 `unauthenticated`; nothing is written.
-#[sqlx::test]
-async fn delay_needs_origin_and_session(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "t", None, None).await;
-    let cookies = invalid_cookies(&pool).await;
-    let before = world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn delay_needs_origin_and_session() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "t", None, None).await;
+    let cookies = invalid_cookies(&storage).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     for body in [body(&h, "tomorrow"), body(&h, "2100-01-01")] {
         for origin in BAD_ORIGINS {
             let call = api(DelayTask::PATH, body.clone(), &token).origin(origin);
@@ -69,21 +67,21 @@ async fn delay_needs_origin_and_session(pool: PgPool) {
             assert_eq!(r.body, "ServerError|unauthenticated", "{cookie:?}");
         }
     }
-    assert_eq!(world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK011-A3: refusals carry only their code, 404 for handles and 400 for the rest;
 /// nothing is written.
-#[sqlx::test]
-async fn delay_errors_have_their_status_and_code(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "SECRET", Some("2099-01-01"), None).await;
-    let (_, starts) = add(&pool, "SECRET", None, Some("2099-01-01")).await;
-    let (id, done) = add(&pool, "SECRET", None, None).await;
-    complete_at(&pool, id, "now").await;
-    let id = id.to_string();
-    let before = world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn delay_errors_have_their_status_and_code() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "SECRET", Some("2099-01-01"), None).await;
+    let starts = add(&storage, "SECRET", None, Some("2099-01-01")).await;
+    let done = add(&storage, "SECRET", None, None).await;
+    complete_at(&storage, &done, "now").await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     let bad = StatusCode::BAD_REQUEST;
     for (task, to, status, want) in [
         (h.as_str(), "tomorrow", bad, "delay_date"),
@@ -96,21 +94,22 @@ async fn delay_errors_have_their_status_and_code(pool: PgPool) {
         (&done, "tomorrow", bad, "delay_done"),
         (UNKNOWN, "tomorrow", StatusCode::NOT_FOUND, "task_gone"),
         ("abc", "tomorrow", StatusCode::NOT_FOUND, "task_gone"),
-        (&id, "tomorrow", StatusCode::NOT_FOUND, "task_gone"),
+        (&h[1..], "tomorrow", StatusCode::NOT_FOUND, "task_gone"),
     ] {
         let r = send(&router, api(DelayTask::PATH, body(task, to), &token)).await;
         assert_eq!(r.status, status, "{want} {to:?}");
         assert_eq!(r.body, format!("ServerError|{want}"), "{to:?}");
     }
-    assert_eq!(world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK011: the home page has the (closed) delay dialog, named for screen readers.
-#[sqlx::test]
-async fn home_page_has_the_delay_dialog(pool: PgPool) {
-    let token = login(&pool).await;
-    add(&pool, "t", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn home_page_has_the_delay_dialog() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    add(&storage, "t", None, None).await;
+    let router = super::app(&storage);
     let page = send(&router, Call::get("/?view=all").session(&token)).await;
     assert_eq!(page.status, StatusCode::OK);
     let html = markup(&page.body);

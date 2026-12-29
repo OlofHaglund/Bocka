@@ -3,15 +3,11 @@
 //! older files restore without them, and hostile values are refused with the codes of
 //! the dialog while nothing changes (TK014-A5).
 
+use crate::storage::file::Storage;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::*;
-use crate::tasks::{
-    edit::get_detail,
-    service::set_completed,
-    timer_store::{run_due, start},
-};
+use crate::background::end_timers;
 
 /// [`small`] with its task repeating on Mondays and these fields set.
 fn with(fields: &[(&str, Value)]) -> Value {
@@ -24,6 +20,14 @@ fn with(fields: &[(&str, Value)]) -> Value {
         set(task, key, value.clone());
     }
     file
+}
+
+/// Starts the timer of the task of [`small`] at `now`.
+async fn start(storage: &Storage, minutes: &str, now: i64) {
+    data::change_at(storage, now, |book, now| {
+        book.start_timer(&id(101), minutes, now.at).unwrap();
+    })
+    .await;
 }
 
 /// An action of a file.
@@ -46,9 +50,10 @@ async fn restore_ok(router: &Router, token: &str, file: &Value) {
 /// TK014: both types (a `notify` has no text) and the title that comes back are in the
 /// file and work after the restore; a waiting notification and what undoes a check are
 /// not.
-#[sqlx::test]
-async fn the_title_and_the_types_survive_a_round_trip(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn the_title_and_the_types_survive_a_round_trip() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let actions = json!([
         action("completed", "notify", Value::Null),
         action("timer_ended", "change_title", json!("<b>Hang up</b>")),
@@ -56,8 +61,8 @@ async fn the_title_and_the_types_survive_a_round_trip(pool: PgPool) {
     ]);
     restore_ok(&router, &token, &with(&[("actions", actions.clone())])).await;
     let now = 1_794_139_200;
-    start(&pool, &id(101), "1", Some(now)).await.unwrap();
-    assert_eq!(run_due(&pool, Some(now + 60)).await.unwrap(), 1);
+    start(&storage, "1", now).await;
+    assert_eq!(end_timers(&storage, (now + 60) * SECOND).await.unwrap(), 1);
 
     let first = exported(&router, &token).await;
     let task = &first["tasks"][0];
@@ -69,19 +74,15 @@ async fn the_title_and_the_types_survive_a_round_trip(pool: PgPool) {
     assert!(!first.to_string().contains("Time is up"));
     restore_ok(&router, &token, &first).await;
     assert_eq!(exported(&router, &token).await, first);
-    let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM action_notifications")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(waiting, 0);
+
+    let waiting = data::look(&storage, |book| book.notifications.len());
+    assert_eq!(waiting.await, 0);
 
     let check = |completed, shown| {
-        let pool = &pool;
+        let storage = &storage;
         async move {
-            set_completed(pool, &id(101), completed, shown, "UTC", Some(now))
-                .await
-                .unwrap();
-            get_detail(pool, &id(101)).await.unwrap().title
+            data::set_completed(storage, &id(101), completed, shown, now).await;
+            data::task(storage, id(101)).await.title
         }
     };
     assert_eq!(check(true, "2026-11-09").await, "small task");
@@ -92,9 +93,10 @@ async fn the_title_and_the_types_survive_a_round_trip(pool: PgPool) {
 
 /// TK014: a file without `title_before` (or with `null`) restores with none, and it
 /// replaces the one that was there; a `notify` without `text` and `days` is fine.
-#[sqlx::test]
-async fn files_without_them_restore(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn files_without_them_restore() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let long = "x".repeat(200);
     let short = json!([{ "trigger": "completed", "type": "notify" }]);
     for (file, want) in [
@@ -107,18 +109,16 @@ async fn files_without_them_restore(pool: PgPool) {
         ),
     ] {
         restore_ok(&router, &token, &file).await;
-        let stored: Option<String> = sqlx::query_scalar("SELECT original FROM task_titles")
-            .fetch_optional(&pool)
-            .await
-            .unwrap();
+        let stored = data::task(&storage, id(101)).await.original_title;
         assert_eq!(stored.as_deref(), want);
     }
 }
 
 /// TK014-A5: hostile values are refused and the data stays as it was.
-#[sqlx::test]
-async fn hostile_values_are_refused(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn hostile_values_are_refused() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     restore_ok(&router, &token, &with(&[("title_before", json!("Old"))])).await;
     let before = exported(&router, &token).await;
     let title = |value: Value| with(&[("title_before", value)]);

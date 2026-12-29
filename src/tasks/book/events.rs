@@ -10,15 +10,15 @@ use super::{
         events::{EventForm, validate_event},
         phases::Phase,
         recurrence::{RecurSpec, settled_due, shifted_start},
-        service::{NewTask, validate_new},
         templates::TemplateLine,
         validation::{CalDate, parse_handle},
-        view_store::{Creating, MAX_EVENTS, view_gone},
     },
-    Book, Moment, free_moment, new_handle,
+    Book, Moment,
+    create::{NewTask, validate_new},
+    free_moment, new_handle,
     pins::event_link,
     records::{Event, Task},
-    views::sorted,
+    views::{Creating, MAX_EVENTS, sorted, view_gone},
 };
 
 /// True for an open task whose repeat rule is active: only those can be paused.

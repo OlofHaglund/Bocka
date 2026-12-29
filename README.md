@@ -15,59 +15,35 @@ On first time setup, the user sets a password for the application.
 
 ### Podman installation
 
-Create an environment file for the settings.
+Create a volume for your data and start Bocka.
+
 ```bash
-cat > bocka.env <<EOF
-POSTGRES_USER=todo
-POSTGRES_PASSWORD=$(openssl rand -hex 24)
-POSTGRES_DB=todo
-TRUST_PROXY=false
-EOF
-```
+podman volume create bocka-data
 
-Create a Podman pod.
-```bash
-podman pod create --name bocka -p 127.0.0.1:3000:3000
-podman volume create bocka-pgdata
-
-podman run -d --pod bocka --name bocka-postgres --restart unless-stopped \
-  --env-file bocka.env -v bocka-pgdata:/var/lib/postgresql/data \
-  docker.io/library/postgres:17-alpine postgres -c listen_addresses=localhost
-
-
-podman run -d --pod bocka --name bocka-app --restart unless-stopped \
-  --env-file bocka.env --user 10001 --read-only --cap-drop ALL \
+podman run -d --name bocka --restart unless-stopped \
+  -p 127.0.0.1:3000:3000 -v bocka-data:/data \
+  -e DATA_FILE=/data/bocka.redb -e TRUST_PROXY=false \
+  --user 10001 --read-only --cap-drop ALL \
   --security-opt no-new-privileges \
   docker.io/j0ffe/bocka:main
 ```
 
-### Docker installation.
+### Docker installation
 
-Create an environment file for the settings.
-```bash
-cat > bocka.env <<EOF
-POSTGRES_USER=todo
-POSTGRES_PASSWORD=$(openssl rand -hex 24)
-POSTGRES_DB=todo
-TRUST_PROXY=false
-EOF
-```
-Create Docker containers.
+Create a volume for your data and start Bocka.
 
 ```bash
-docker volume create bocka-pgdata
+docker volume create bocka-data
 
-docker run -d --name bocka-postgres --restart unless-stopped \
-  --env-file bocka.env -v bocka-pgdata:/var/lib/postgresql/data \
-  -p 127.0.0.1:3000:3000 \
-  postgres:17-alpine postgres -c listen_addresses=localhost
-
-docker run -d --name bocka-app --restart unless-stopped \
-  --network container:bocka-postgres \
-  --env-file bocka.env --user 10001 --read-only --cap-drop ALL \
+docker run -d --name bocka --restart unless-stopped \
+  -p 127.0.0.1:3000:3000 -v bocka-data:/data \
+  -e DATA_FILE=/data/bocka.redb -e TRUST_PROXY=false \
+  --user 10001 --read-only --cap-drop ALL \
   --security-opt no-new-privileges \
   docker.io/j0ffe/bocka:main
 ```
+
+Version 0.4 and older kept the data in Postgres. How to move it is described in [the documentation](https://bocka.olofhaglund.name/installation/move.html).
 
 ### Build from source
 
@@ -80,18 +56,9 @@ git clone https://github.com/OlofHaglund/Bocka && cd Bocka
 Install dependencies
 
 ```bash
-sudo dnf install -y git gcc openssl-devel rustup postgresql-server postgresql
+sudo dnf install -y git gcc openssl-devel rustup
 rustup-init -y && source ~/.cargo/env
 cargo install --locked cargo-leptos --version 0.3.11
-```
-
-Setup PostgreSQL
-
-```bash
-sudo postgresql-setup --initdb
-sudo systemctl enable --now postgresql
-sudo -u postgres createuser "$USER"
-sudo -u postgres createdb -O "$USER" bocka
 ```
 
 Build Bocka
@@ -103,7 +70,6 @@ cargo leptos build --release
 Run Bocka
 
 ```bash
-DATABASE_URL="postgres://$USER@localhost/bocka?host=/run/postgresql" \
 DATA_FILE=bocka.redb \
 LEPTOS_SITE_ROOT=target/site \
 LEPTOS_SITE_ADDR=127.0.0.1:3000 \
@@ -133,18 +99,10 @@ cargo install --locked cargo-audit      # optional, for dependency checks
 
 On the first build, `rust-toolchain.toml` installs stable Rust with the wasm target, `rustfmt` and `clippy`.
 
-Environment file
+Settings
 
 ```bash
 cp .env.example .env
-sed -i "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" .env
-```
-
-Start the development database
-
-```bash
-scripts/db.sh up        # Postgres 17 in podman, on 127.0.0.1:5432
-scripts/db.sh status
 ```
 
 Start Bocka
@@ -161,7 +119,7 @@ scripts/docs.sh         # docs/ into public/doc (git-ignored)
 
 The app is reachable on http://127.0.0.1:3000/ reloads automatically when you change the code.
 
-Migrations run automatically at start. The first build takes several minutes.
+The data is in the file `bocka.redb`. The first build takes several minutes.
 
 Run the checks. Build once first (`cargo leptos build`), and again after changes in `public/`: some tests read the built files in `target/site`.
 
@@ -173,9 +131,9 @@ cargo fmt --check
 cargo leptos build                           # catches errors clippy misses
 ```
 
-`scripts/db.sh test` starts a Postgres of its own and removes it afterwards, so it doesn't need `.env` or touch the development database. Add a name to run some of the tests: `scripts/db.sh test tasks::tests::tags`. `cargo test --features ssr` also works, against the development database, but takes about ten times as long.
+Some older tests still compare with Postgres, which the app itself no longer uses: `scripts/db.sh test` starts one of its own and removes it afterwards. Add a name to run some of the tests: `scripts/db.sh test tasks::tests::tags`.
 
-Test the app in a real browser (Firefox, without a window). It needs the development database, the guide (`scripts/docs.sh`) and a current `cargo leptos build`, and takes about a minute.
+Test the app in a real browser (Firefox, without a window). It needs the guide (`scripts/docs.sh`) and a current `cargo leptos build`, and takes about three minutes.
 
 ```bash
 scripts/browser-test.py

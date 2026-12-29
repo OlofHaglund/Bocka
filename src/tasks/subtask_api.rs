@@ -21,9 +21,10 @@ use super::api::{SubtaskItem, TaskRef};
 /// session; on any error nothing is written.
 #[server]
 pub async fn create_subtask(parent: String, title: String) -> Result<SubtaskItem, ServerFnError> {
-    use crate::tasks::{http, subtask_store};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    subtask_store::create(&caller.state.pool, &parent, &title, None)
+    caller
+        .change(move |book, now| book.create_subtask(&parent, &title, now.at))
         .await
         .map_err(http::reject)
 }
@@ -43,9 +44,10 @@ pub async fn set_task_parent(
     task: String,
     parent: String,
 ) -> Result<Option<String>, ServerFnError> {
-    use crate::tasks::{http, subtask_store};
+    use crate::tasks::http;
     let caller = http::begin_api().await?;
-    subtask_store::set_parent(&caller.state.pool, &task, &parent)
+    caller
+        .change(move |book, _| book.set_parent(&task, &parent))
         .await
         .map_err(http::reject)
 }
@@ -59,9 +61,10 @@ pub async fn set_task_parent(
 /// nothing is read.
 #[server]
 pub async fn list_parent_candidates(task: String) -> Result<Vec<TaskRef>, ServerFnError> {
-    use crate::tasks::{http, subtask_store};
+    use crate::tasks::http;
     let caller = http::read_caller().await?;
-    subtask_store::parent_candidates(&caller.state.pool, &task)
+    caller
+        .read(move |book, _| book.parent_candidates(&task))
         .await
         .map_err(http::reject)
 }

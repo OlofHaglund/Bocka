@@ -6,33 +6,21 @@
 //! text shown as text. The due dates of the create-event dialog are in
 //! `../template_lines.rs` (rule) and `scripts/browser-test.py` (`template_lines`).
 
+use crate::auth::tests::data::{insert_tag, save_event_template};
+use crate::storage::file::Storage;
 use axum::http::StatusCode;
-use sqlx::PgPool;
 
 use super::{
     Call, login,
     pages::{attr, markup, tag_with, tags},
     send,
 };
-use crate::tasks::{
-    template_store as ts,
-    templates::EventTemplateForm,
-    tests::{NOW, insert_tag},
-};
+use crate::tasks::templates::EventTemplateForm;
 
-/// An event template saved directly with the length `length` (one minute
-/// apart, outside the rate). Returns its handle.
-async fn template(
-    pool: &PgPool,
-    name: &str,
-    length: &str,
-    tags: &str,
-    lines: &str,
-    k: i64,
-) -> String {
-    ts::save_event_template(
-        pool,
-        "",
+/// An event template saved directly with the length `length`. Returns its handle.
+async fn template(storage: &Storage, name: &str, length: &str, tags: &str, lines: &str) -> String {
+    save_event_template(
+        storage,
         &EventTemplateForm {
             name,
             length,
@@ -40,11 +28,8 @@ async fn template(
             pauses: "",
             tasks: lines,
         },
-        Some(NOW - 100_000 + 61 * k),
     )
     .await
-    .unwrap()
-    .id
 }
 
 /// The text a reader sees: tags and comments left out, whitespace collapsed.
@@ -116,30 +101,29 @@ fn l(text: &str, when: Option<&str>, sub: bool) -> Line {
 /// nothing for a line without days, subtask lines under their task; the
 /// `<details>` summary counts the top-level lines and is open with at most five;
 /// a template without lines shows no list.
-#[sqlx::test]
-async fn templates_page_lists_the_lines_by_phase(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, trip) = insert_tag(&pool, "T").await;
+#[tokio::test]
+async fn templates_page_lists_the_lines_by_phase() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "T").await;
     let five = template(
-        &pool,
+        &storage,
         "Beach",
         "3",
         &trip,
-        "during\t2\tSwim #beach\nsub\t\tTowel\nbefore\t3\tPack\nbefore\t1\tCall\nafter\t0\tUnpack\nstart_day\t0\tArrive",
-        1,
-    )
-    .await;
+        "during\t2\tSwim #beach\nsub\t\tTowel\nbefore\t3\tPack\nbefore\t1\tCall\nafter\t0\tUnpack\nstart_day\t0\tArrive").await;
     let six = template(
-        &pool,
+        &storage,
         "Camp",
         "",
         &trip,
-        "after\t6\tPhotos\nbefore\t\tSomeday\nsub\t\tFirst\nsub\t\tSecond\nbefore\t0\tLast check\nduring\t1\tHike\nstart_day\t\tLook around\nduring\t300\tFar",
-        2,
+        "after\t6\tPhotos\nbefore\t\tSomeday\nsub\t\tFirst\nsub\t\tSecond\nbefore\t0\tLast check\nduring\t1\tHike\nstart_day\t\tLook around\nduring\t300\tFar").await;
+    let empty = template(&storage, "Empty", "2", &trip, "").await;
+    let r = send(
+        &super::app(&storage),
+        Call::get("/templates").session(&token),
     )
     .await;
-    let empty = template(&pool, "Empty", "2", &trip, "", 3).await;
-    let r = send(&super::app(&pool), Call::get("/templates").session(&token)).await;
     assert_eq!(r.status, StatusCode::OK);
     let html = markup(&r.body);
 
@@ -216,8 +200,12 @@ async fn templates_page_lists_the_lines_by_phase(pool: PgPool) {
         ]
     );
     // A phase without lines is left out.
-    let only = template(&pool, "Only after", "2", &trip, "after\t1\tLater", 4).await;
-    let r = send(&super::app(&pool), Call::get("/templates").session(&token)).await;
+    let only = template(&storage, "Only after", "2", &trip, "after\t1\tLater").await;
+    let r = send(
+        &super::app(&storage),
+        Call::get("/templates").session(&token),
+    )
+    .await;
     let html = markup(&r.body);
     assert_eq!(
         phases(entry(&html, &only)),
@@ -236,20 +224,22 @@ async fn templates_page_lists_the_lines_by_phase(pool: PgPool) {
 
 /// EV002 update check 1, EV002-A3: hostile line texts are text nodes in the list,
 /// in no tag or attribute.
-#[sqlx::test]
-async fn templates_page_lines_escape_hostile_text(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, trip) = insert_tag(&pool, "T").await;
+#[tokio::test]
+async fn templates_page_lines_escape_hostile_text() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "T").await;
     let id = template(
-        &pool,
+        &storage,
         "Trip",
         "3",
         &trip,
-        "1\t<img src=x onerror=alert(1)> #t\nsub\t\t<script>alert(2)</script>\nduring\t1\t\"q\" & 'a'",
-        1,
+        "1\t<img src=x onerror=alert(1)> #t\nsub\t\t<script>alert(2)</script>\nduring\t1\t\"q\" & 'a'").await;
+    let r = send(
+        &super::app(&storage),
+        Call::get("/templates").session(&token),
     )
     .await;
-    let r = send(&super::app(&pool), Call::get("/templates").session(&token)).await;
     assert_eq!(r.status, StatusCode::OK);
     assert!(!r.body.contains("<img src=x"), "raw markup in the body");
     assert!(

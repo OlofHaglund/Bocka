@@ -1,18 +1,19 @@
 //! APP001 backup: session, headers, secrets, content, and the export, restore,
 //! export round trip with ids and links.
 
+use crate::storage::file::Storage;
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use leptos::server_fn::ServerFn;
 use serde_json::Value;
-use sqlx::PgPool;
 
 use super::*;
 use crate::{
     auth::tests::harness::{BAD_ORIGINS, Call, expire_session, new_session, send},
     reminders::{keys, store},
+    tasks::{book::records::Task, recurrence::Rule},
 };
 
 /// Sorts the lists of an export by id so two files compare independent of order.
@@ -39,18 +40,19 @@ async fn load_rich(router: &axum::Router, token: &str) -> Value {
 }
 
 /// APP001-A1: no, garbage, expired and logged-out cookies get 401 with an empty body.
-#[sqlx::test]
-async fn download_without_a_session_is_401_with_no_body(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn download_without_a_session_is_401_with_no_body() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     load_rich(&router, &token).await;
-    let other = new_session(&pool).await.token;
+    let other = new_session(&storage).await.token;
     send(
         &router,
         Call::post(crate::auth::api::Logout::PATH, "").session(&other),
     )
     .await;
-    let expired = new_session(&pool).await.token;
-    expire_session(&pool, &expired).await;
+    let expired = new_session(&storage).await.token;
+    expire_session(&storage, &expired).await;
     for cookie in [
         None,
         Some("garbage"),
@@ -65,9 +67,10 @@ async fn download_without_a_session_is_401_with_no_body(pool: PgPool) {
 }
 
 /// APP001-A3, A4: headers of the download.
-#[sqlx::test]
-async fn download_headers(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn download_headers() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = download(&router, Some(&token)).await;
     assert_eq!(reply.status, 200);
     let h = |name: &str| {
@@ -119,9 +122,10 @@ async fn download_headers(pool: PgPool) {
 }
 
 /// APP001: an empty instance gives a valid version 1 file with empty lists.
-#[sqlx::test]
-async fn empty_instance_exports_a_valid_file(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn empty_instance_exports_a_valid_file() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let value = exported(&router, &token).await;
     assert_eq!(value["format"], "bocka-backup");
     assert_eq!(value["version"], 1);
@@ -134,9 +138,10 @@ async fn empty_instance_exports_a_valid_file(pool: PgPool) {
 
 /// APP001: the file has every record with all its fields; ids are the UUIDs of the
 /// restored file, references are consistent, instants are RFC 3339 UTC.
-#[sqlx::test]
-async fn export_has_every_record_with_all_fields(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn export_has_every_record_with_all_fields() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let fixture = load_rich(&router, &token).await;
     let raw = download(&router, Some(&token)).await.body;
     let value: Value = serde_json::from_str(&raw).unwrap();
@@ -149,6 +154,20 @@ async fn export_has_every_record_with_all_fields(pool: PgPool) {
         want.as_object_mut().unwrap().remove(key);
     }
     let mut got = got;
+    // Records of the same moment in a file are a microsecond apart afterwards, in its order.
+    for list in ["tasks", "views", "events"] {
+        for (i, record) in got[list].as_array_mut().unwrap().iter_mut().enumerate() {
+            assert_eq!(record["id"], want[list][i]["id"], "{list}");
+            let at = record["created_at"].as_str().unwrap();
+            let shift = if i == 0 {
+                String::new()
+            } else {
+                format!(".{i:06}").trim_end_matches('0').to_owned()
+            };
+            let second = at.strip_suffix(&format!("{shift}Z")).expect(at);
+            record["created_at"] = format!("{second}Z").into();
+        }
+    }
     got.as_object_mut().unwrap().remove("app_version");
     got.as_object_mut().unwrap().remove("time_zone");
     assert_eq!(sorted(got.clone()), sorted(want));
@@ -184,29 +203,29 @@ async fn export_has_every_record_with_all_fields(pool: PgPool) {
 
 /// APP001-A2: the file holds no hash, session token, push endpoint or key, VAPID key
 /// (checked in the bytes), and no secret-sounding field names.
-#[sqlx::test]
-async fn export_contains_no_secrets(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn export_contains_no_secrets() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     load_rich(&router, &token).await;
-    let vapid = keys::load_or_create(&pool).await.unwrap();
+    let vapid = keys::load_or_create_stored(&storage).await.unwrap();
     store::save(
-        &storage_of(&pool),
+        &storage,
         "https://fcm.googleapis.com/fcm/send/secret-endpoint-xyz",
         &vapid.public,
         "AAAAAAAAAAAAAAAAAAAAAA",
     )
     .await
     .unwrap();
-    new_session(&pool).await;
+    new_session(&storage).await;
     let raw = download(&router, Some(&token)).await.body;
-    let hash = password_hash(&pool).await;
-    let private: String = sqlx::query_scalar("SELECT vapid_private FROM instance WHERE id = 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let sessions = stored_texts(&pool, &SESSIONS).await;
+    let hash = password_hash(&storage).await;
+    let pair = stored_texts(&storage, &KEYS).await.remove(0).1;
+    let pair: Value = serde_json::from_str(&pair).unwrap();
+    let private = pair["private"].as_str().unwrap().to_owned();
+    let sessions = stored_texts(&storage, &SESSIONS).await;
     assert_eq!(sessions.len(), 2);
-    assert_eq!(stored_texts(&pool, &SUBSCRIPTIONS).await.len(), 1);
+    assert_eq!(stored_texts(&storage, &SUBSCRIPTIONS).await.len(), 1);
     let mut needles = vec![
         hash.clone(),
         "argon2".to_owned(),
@@ -243,9 +262,10 @@ async fn export_contains_no_secrets(pool: PgPool) {
 
 /// APP001: export, restore of that export, export gives the same content apart
 /// from `exported_at`, with rich data; the second restore is a no-op in content.
-#[sqlx::test]
-async fn round_trip_is_identical(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn round_trip_is_identical() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     load_rich(&router, &token).await;
     let first = download(&router, Some(&token)).await.body;
     let reply = restore(&router, Restore::new(&token, first.clone().into_bytes())).await;
@@ -270,21 +290,14 @@ async fn round_trip_is_identical(pool: PgPool) {
 
 /// APP001/APP002: data made through the app's own functions (not a file) survives
 /// export and restore unchanged.
-#[sqlx::test]
-async fn round_trip_of_data_made_by_the_app(pool: PgPool) {
+#[tokio::test]
+async fn round_trip_of_data_made_by_the_app() {
+    let storage = Storage::in_memory();
     use crate::tasks::{
-        custom_views::ViewForm,
-        event_store::create_event,
-        events::EventForm,
-        recurrence::RecurFields,
-        service::{NewTask, create, set_completed},
-        view_store::create_view,
+        book::create::NewTask, custom_views::ViewForm, events::EventForm, recurrence::RecurFields,
     };
-    let (router, token) = owner(&pool).await;
-    let now: i64 = sqlx::query_scalar("SELECT extract(epoch FROM now())::bigint")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let (router, token) = owner(&storage).await;
+    let now = clock::now() / SECOND;
     let rules = [
         ("weekly", "", "", "3", "", ""),
         ("monthly_day", "", "", "", "", "15"),
@@ -296,8 +309,8 @@ async fn round_trip_of_data_made_by_the_app(pool: PgPool) {
     ];
     for (i, (kind, n, unit, weekday, month, day)) in rules.into_iter().enumerate() {
         let title = format!("Repeating {i} #Chores");
-        let made = create(
-            &pool,
+        data::create(
+            &storage,
             &NewTask {
                 title: &title,
                 due: "2026-12-03",
@@ -314,25 +327,15 @@ async fn round_trip_of_data_made_by_the_app(pool: PgPool) {
                 },
                 remind: "09:00",
             },
-            Some(now - 1000 + i as i64 * 61),
+            now - 1000 + i as i64 * 61,
         )
-        .await
-        .unwrap();
-        let _ = made;
+        .await;
     }
-    let done: String = sqlx::query_scalar("SELECT public_id::text FROM tasks ORDER BY id LIMIT 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    set_completed(&pool, &done, true, "2026-12-03", "UTC", Some(now - 500))
-        .await
-        .unwrap();
-    let tag: String = sqlx::query_scalar("SELECT public_id::text FROM tags LIMIT 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    create_view(
-        &pool,
+    let (done, _) = data::tasks(&storage).await.remove(0);
+    data::set_completed(&storage, &done, true, "2026-12-03", now - 500).await;
+    let tag = data::tag_handle(&storage, "Chores").await;
+    data::create_view(
+        &storage,
         &ViewForm {
             name: "Chores view",
             match_mode: "all",
@@ -344,17 +347,12 @@ async fn round_trip_of_data_made_by_the_app(pool: PgPool) {
             window_basis: "",
             window_days: "",
         },
-        Some(now - 400),
+        now - 400,
     )
-    .await
-    .unwrap();
-    let paused: String =
-        sqlx::query_scalar("SELECT public_id::text FROM tasks ORDER BY id LIMIT 1")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    create_event(
-        &pool,
+    .await;
+    let paused = done;
+    data::create_event(
+        &storage,
         &EventForm {
             name: "Away",
             start: "2026-12-10",
@@ -362,10 +360,9 @@ async fn round_trip_of_data_made_by_the_app(pool: PgPool) {
             tags: &tag,
             pauses: &paused,
         },
-        Some(now - 300),
+        now - 300,
     )
-    .await
-    .unwrap();
+    .await;
     let before = exported(&router, &token).await;
     assert_eq!(before["tasks"].as_array().unwrap().len(), 7);
     let raw = download(&router, Some(&token)).await.body;
@@ -380,9 +377,10 @@ async fn round_trip_of_data_made_by_the_app(pool: PgPool) {
 
 /// APP002: ids are kept, so `/?view=tag:<uuid>`, `custom:` and `event:` links of the
 /// file work after the restore and show the right tasks.
-#[sqlx::test]
-async fn ids_and_view_links_survive_a_restore(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn ids_and_view_links_survive_a_restore() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let mut f = rich();
     // Make the tag view and the views distinguishable by their tasks.
     f["tasks"][10]["title"] = "Unique untagged".into();
@@ -394,10 +392,8 @@ async fn ids_and_view_links_survive_a_restore(pool: PgPool) {
     f["tasks"][9]["start_date"] = "2099-11-20".into();
     load_rich_file(&router, &token, &f).await;
     let tag_task = "Plain with everything";
-    let ids: Vec<String> = sqlx::query_scalar("SELECT public_id::text FROM tasks ORDER BY id")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+    let tasks = data::tasks(&storage).await.into_iter();
+    let ids: Vec<String> = tasks.map(|(id, _)| id).collect();
     for n in 101..=111 {
         assert!(ids.contains(&id(n)), "task {n} id kept");
     }
@@ -455,9 +451,10 @@ async fn load_rich_file(router: &axum::Router, token: &str, file: &Value) {
 
 /// The download needs no Origin (a plain GET) but stays a GET only: other methods
 /// are refused and cross-site Origins give no CORS grant.
-#[sqlx::test]
-async fn download_gives_no_cors_grant_and_only_get(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn download_gives_no_cors_grant_and_only_get() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     for origin in BAD_ORIGINS.into_iter().flatten() {
         let reply = send(
             &router,
@@ -489,13 +486,11 @@ async fn download_gives_no_cors_grant_and_only_get(pool: PgPool) {
 /// APP001/APP002: a rule on several weekdays is exported with the list `weekdays` and
 /// its first day as `weekday`, a rule on one day without the list; both survive a
 /// restore.
-#[sqlx::test]
-async fn several_weekdays_round_trip(pool: PgPool) {
-    use crate::tasks::{
-        recurrence::RecurFields,
-        service::{NewTask, create},
-    };
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn several_weekdays_round_trip() {
+    let storage = Storage::in_memory();
+    use crate::tasks::{book::create::NewTask, recurrence::RecurFields};
+    let (router, token) = owner(&storage).await;
     for (title, weekday) in [("one", "3"), ("several", "357"), ("daily", "1234567")] {
         let new = NewTask {
             title,
@@ -507,7 +502,7 @@ async fn several_weekdays_round_trip(pool: PgPool) {
             },
             ..Default::default()
         };
-        create(&pool, &new, None).await.unwrap();
+        data::create(&storage, &new, clock::now() / SECOND).await;
     }
     let first = exported(&router, &token).await;
     let rule_of = |title: &str| {
@@ -529,23 +524,24 @@ async fn several_weekdays_round_trip(pool: PgPool) {
         reply.location()
     );
     assert_eq!(exported(&router, &token).await, first);
-    let stored: Vec<String> =
-        sqlx::query_scalar("SELECT weekday FROM task_recurrence ORDER BY weekday")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
+    let tasks = data::tasks(&storage).await.into_iter();
+    let mut stored: Vec<String> = tasks
+        .filter_map(|(_, task)| match task.repeat?.rule {
+            Rule::Weekly { weekdays } => Some(weekdays.to_string()),
+            _ => None,
+        })
+        .collect();
+    stored.sort();
     assert_eq!(stored, ["1234567", "3", "357"]);
 }
 
 /// `design/backup-format.md`: a last day is exported as `until` (also of an ended
 /// rule), left out for a rule that repeats forever, and survives a restore.
-#[sqlx::test]
-async fn the_last_day_round_trips(pool: PgPool) {
-    use crate::tasks::{
-        recurrence::RecurFields,
-        service::{NewTask, create, set_completed},
-    };
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn the_last_day_round_trips() {
+    let storage = Storage::in_memory();
+    use crate::tasks::{book::create::NewTask, recurrence::RecurFields};
+    let (router, token) = owner(&storage).await;
     for (title, until) in [
         ("forever", ""),
         ("until", "2027-06-30"),
@@ -563,16 +559,10 @@ async fn the_last_day_round_trips(pool: PgPool) {
             },
             ..Default::default()
         };
-        create(&pool, &new, None).await.unwrap();
+        data::create(&storage, &new, clock::now() / SECOND).await;
     }
-    let ended: String =
-        sqlx::query_scalar("SELECT public_id::text FROM tasks WHERE title = 'ended'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    set_completed(&pool, &ended, true, "2026-12-03", "UTC", None)
-        .await
-        .unwrap();
+    let (ended, _) = data::task_called(&storage, "ended").await;
+    data::set_completed(&storage, &ended, true, "2026-12-03", clock::now() / SECOND).await;
     let first = exported(&router, &token).await;
     let rule_of = |title: &str| {
         let tasks = first["tasks"].as_array().unwrap();
@@ -592,13 +582,10 @@ async fn the_last_day_round_trips(pool: PgPool) {
         reply.location()
     );
     assert_eq!(exported(&router, &token).await, first);
-    let stored: Vec<Option<String>> = sqlx::query_scalar(
-        "SELECT r.until::text FROM task_recurrence r JOIN tasks t ON t.id = r.task_id
-          ORDER BY t.title",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let mut tasks = data::tasks(&storage).await;
+    tasks.sort_by_key(|(_, task)| task.title.clone());
+    let until = |task: &Task| task.repeat.as_ref()?.until.map(|day| day.to_string());
+    let stored: Vec<Option<String>> = tasks.iter().map(|(_, task)| until(task)).collect();
     let day = |text: &str| Some(text.to_owned());
     assert_eq!(
         stored,
@@ -613,28 +600,26 @@ async fn the_last_day_round_trips(pool: PgPool) {
 
 /// task-model.md "Joining characters": a joined emoji in a task, a view and an event
 /// is stored byte for byte and survives export and restore.
-#[sqlx::test]
-async fn joined_emoji_round_trip(pool: PgPool) {
+#[tokio::test]
+async fn joined_emoji_round_trip() {
+    let storage = Storage::in_memory();
     use crate::tasks::{
-        custom_views::ViewForm,
-        edit::update_description,
-        event_store::create_event,
-        events::EventForm,
-        recurrence::RecurFields,
-        service::{NewTask, create},
-        view_store::create_view,
+        book::create::NewTask, custom_views::ViewForm, events::EventForm, recurrence::RecurFields,
     };
     /// The stored title, description, view name and event name.
-    async fn stored(pool: &PgPool) -> (String, String, String, String) {
-        sqlx::query_as(
-            "SELECT (SELECT title FROM tasks), (SELECT description FROM tasks),
-                    (SELECT name FROM views), (SELECT name FROM events)",
-        )
-        .fetch_one(pool)
+    async fn stored(storage: &Storage) -> (String, String, String, String) {
+        data::look(storage, |book| {
+            let (_, task) = book.tasks.iter().next().unwrap();
+            (
+                task.title.clone(),
+                task.description.clone().unwrap(),
+                book.views.iter().next().unwrap().1.name.clone(),
+                book.events.iter().next().unwrap().1.name.clone(),
+            )
+        })
         .await
-        .unwrap()
     }
-    let (router, token) = owner(&pool).await;
+    let (router, token) = owner(&storage).await;
     let coder = "\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}";
     let persian = "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0645}";
     let want = (
@@ -643,8 +628,8 @@ async fn joined_emoji_round_trip(pool: PgPool) {
         format!("View {coder}"),
         format!("Event {coder}"),
     );
-    create(
-        &pool,
+    let task = data::create(
+        &storage,
         &NewTask {
             title: &format!("{} #Work", want.0),
             due: "",
@@ -653,19 +638,15 @@ async fn joined_emoji_round_trip(pool: PgPool) {
             recur: RecurFields::default(),
             remind: "",
         },
-        None,
+        clock::now() / SECOND,
     )
-    .await
-    .unwrap();
-    let task: String = sqlx::query_scalar("SELECT public_id::text FROM tasks")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    update_description(&pool, &task, &want.1).await.unwrap();
-    let tag: String = sqlx::query_scalar("SELECT public_id::text FROM tags")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    .await;
+
+    data::change_at(&storage, 0, |book, _| {
+        book.update_description(&task, &want.1).unwrap();
+    })
+    .await;
+    let tag = data::tag_handle(&storage, "Work").await;
     let view = ViewForm {
         name: &want.2,
         match_mode: "all",
@@ -677,7 +658,7 @@ async fn joined_emoji_round_trip(pool: PgPool) {
         window_basis: "",
         window_days: "",
     };
-    create_view(&pool, &view, None).await.unwrap();
+    data::create_view(&storage, &view, clock::now() / SECOND).await;
     let event = EventForm {
         name: &want.3,
         start: "2026-12-10",
@@ -685,8 +666,8 @@ async fn joined_emoji_round_trip(pool: PgPool) {
         tags: &tag,
         pauses: "",
     };
-    create_event(&pool, &event, None).await.unwrap();
-    assert_eq!(stored(&pool).await, want);
+    data::create_event(&storage, &event, clock::now() / SECOND).await;
+    assert_eq!(stored(&storage).await, want);
 
     let before = exported(&router, &token).await;
     let raw = download(&router, Some(&token)).await.body;
@@ -696,6 +677,6 @@ async fn joined_emoji_round_trip(pool: PgPool) {
         "{}",
         reply.location()
     );
-    assert_eq!(stored(&pool).await, want);
+    assert_eq!(stored(&storage).await, want);
     assert_eq!(exported(&router, &token).await, before);
 }

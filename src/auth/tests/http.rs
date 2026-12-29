@@ -3,9 +3,9 @@
 //! and logout with their `Origin` checks, cookie attributes, throttling by peer
 //! address and the cache headers of the auth pages.
 
+use crate::storage::file::Storage;
 use axum::http::{Method, StatusCode};
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
 use super::{harness::*, *};
 use crate::{
@@ -74,10 +74,10 @@ fn assert_session_cookie(reply: &Reply) -> String {
 
 /// A set-up instance and its router: the password is [`PASSWORD`], one session
 /// exists and its token is returned.
-async fn owner(pool: &PgPool) -> (axum::Router, String) {
-    let s = state(pool.clone());
+async fn owner(storage: &Storage) -> (axum::Router, String) {
+    let s = state(storage.clone());
     let token = set_up(&s).await.token;
-    (app(pool), token)
+    (app(storage), token)
 }
 
 // ---- redirect table (pure) -------------------------------------------------
@@ -210,9 +210,10 @@ fn private_paths_are_the_auth_pages_home_and_api() {
 
 /// Fresh database: `/`, `/login` and `/password` redirect to `/setup`; `/setup`
 /// shows the form with its fields and texts.
-#[sqlx::test]
-async fn fresh_instance_sends_every_page_to_setup(pool: PgPool) {
-    let router = app(&pool);
+#[tokio::test]
+async fn fresh_instance_sends_every_page_to_setup() {
+    let storage = Storage::in_memory();
+    let router = app(&storage);
     for path in ["/", "/login", "/password", "/anything"] {
         let reply = send(&router, Call::get(path)).await;
         assert!(
@@ -235,9 +236,10 @@ async fn fresh_instance_sends_every_page_to_setup(pool: PgPool) {
 
 /// Set up, logged out: `/` and `/password` go to `/login`, `/setup` too; `/login`
 /// shows the form with a password field only (plus the fixed hidden username).
-#[sqlx::test]
-async fn logged_out_visitors_get_the_login_page(pool: PgPool) {
-    let (router, _) = owner(&pool).await;
+#[tokio::test]
+async fn logged_out_visitors_get_the_login_page() {
+    let storage = Storage::in_memory();
+    let (router, _) = owner(&storage).await;
     for path in ["/", "/password", "/setup"] {
         let reply = send(&router, Call::get(path)).await;
         assert!(
@@ -255,9 +257,10 @@ async fn logged_out_visitors_get_the_login_page(pool: PgPool) {
 
 /// Logged in: `/login` and `/setup` go to `/`; `/` and `/settings` are shown and
 /// `/password` leads on to `/settings` (APP003).
-#[sqlx::test]
-async fn logged_in_visitors_get_home_and_the_settings_page(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn logged_in_visitors_get_home_and_the_settings_page() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     for path in ["/login", "/setup"] {
         let reply = send(&router, Call::get(path).session(&token)).await;
         assert!(redirects_to(&reply, "/"), "{path}: {}", reply.location());
@@ -282,10 +285,11 @@ async fn logged_in_visitors_get_home_and_the_settings_page(pool: PgPool) {
 
 /// Unknown, malformed, expired and replayed cookies count as logged out: a
 /// redirect to `/login`, never a 500.
-#[sqlx::test]
-async fn bad_cookies_are_logged_out(pool: PgPool) {
-    let (router, old) = owner(&pool).await;
-    end_session(&pool, &old).await;
+#[tokio::test]
+async fn bad_cookies_are_logged_out() {
+    let storage = Storage::in_memory();
+    let (router, old) = owner(&storage).await;
+    end_session(&storage, &old).await;
     let unknown = session::new_token().unwrap();
     for cookie in [
         "session=garbage".to_owned(),
@@ -306,9 +310,10 @@ async fn bad_cookies_are_logged_out(pool: PgPool) {
 }
 
 /// The auth pages, home and their redirects are `private, no-store`.
-#[sqlx::test]
-async fn auth_pages_are_not_cacheable(pool: PgPool) {
-    let fresh = app(&pool);
+#[tokio::test]
+async fn auth_pages_are_not_cacheable() {
+    let storage = Storage::in_memory();
+    let fresh = app(&storage);
     for path in ["/setup", "/login"] {
         let reply = send(&fresh, Call::get(path)).await;
         let cache = reply
@@ -322,7 +327,7 @@ async fn auth_pages_are_not_cacheable(pool: PgPool) {
             reply.status
         );
     }
-    let (router, token) = owner(&pool).await;
+    let (router, token) = owner(&storage).await;
     for path in ["/", "/settings"] {
         let reply = send(&router, Call::get(path).session(&token)).await;
         assert_eq!(reply.status, StatusCode::OK);
@@ -336,9 +341,10 @@ async fn auth_pages_are_not_cacheable(pool: PgPool) {
 }
 
 /// The error banner shows fixed texts for known codes and never echoes the value.
-#[sqlx::test]
-async fn error_banner_uses_fixed_texts(pool: PgPool) {
-    let (router, _) = owner(&pool).await;
+#[tokio::test]
+async fn error_banner_uses_fixed_texts() {
+    let storage = Storage::in_memory();
+    let (router, _) = owner(&storage).await;
     let reply = send(&router, Call::get("/login?error=invalid")).await;
     assert!(reply.body.contains("Invalid password."));
     let hostile = send(
@@ -354,9 +360,10 @@ async fn error_banner_uses_fixed_texts(pool: PgPool) {
 
 /// A valid setup post stores the hash, sets the session cookie with all
 /// attributes, redirects to `/`, and neither body nor headers contain the password.
-#[sqlx::test]
-async fn setup_post_logs_the_owner_in(pool: PgPool) {
-    let router = app(&pool);
+#[tokio::test]
+async fn setup_post_logs_the_owner_in() {
+    let storage = Storage::in_memory();
+    let router = app(&storage);
     let reply = send(
         &router,
         Call::post(Setup::PATH, setup_form(PASSWORD, PASSWORD)),
@@ -369,8 +376,13 @@ async fn setup_post_logs_the_owner_in(pool: PgPool) {
         reply.location()
     );
     let token = assert_session_cookie(&reply);
-    assert!(stored_hash(&pool).await.unwrap().starts_with("$argon2id$"));
-    assert_eq!(sessions(&pool).await, 1);
+    assert!(
+        stored_hash(&storage)
+            .await
+            .unwrap()
+            .starts_with("$argon2id$")
+    );
+    assert_eq!(sessions(&storage).await, 1);
     assert!(!format!("{:?}{}", reply.headers, reply.body).contains(PASSWORD));
     let home = send(&router, Call::get("/").session(&token)).await;
     assert_eq!(home.status, StatusCode::OK);
@@ -378,9 +390,10 @@ async fn setup_post_logs_the_owner_in(pool: PgPool) {
 
 /// A rejected setup (too short, too long, mismatch) redirects back with an error
 /// code only: nothing stored, the password nowhere in the response.
-#[sqlx::test]
-async fn rejected_setup_redirects_with_a_code_only(pool: PgPool) {
-    let router = app(&pool);
+#[tokio::test]
+async fn rejected_setup_redirects_with_a_code_only() {
+    let storage = Storage::in_memory();
+    let router = app(&storage);
     let long = "l".repeat(129);
     let cases = [
         (setup_form("short pw", "short pw"), "pw_short"),
@@ -400,16 +413,17 @@ async fn rejected_setup_redirects_with_a_code_only(pool: PgPool) {
         assert!(reply.session_token().is_none());
         assert!(!reply.body.contains("long enough password"));
     }
-    assert_eq!(stored_hash(&pool).await, None);
-    assert_eq!(sessions(&pool).await, 0);
+    assert_eq!(stored_hash(&storage).await, None);
+    assert_eq!(sessions(&storage).await, 0);
 }
 
 /// After setup a setup post changes nothing and redirects to `/login`; the old
 /// password still logs in.
-#[sqlx::test]
-async fn setup_post_after_setup_changes_nothing(pool: PgPool) {
-    let (router, _) = owner(&pool).await;
-    let hash = stored_hash(&pool).await;
+#[tokio::test]
+async fn setup_post_after_setup_changes_nothing() {
+    let storage = Storage::in_memory();
+    let (router, _) = owner(&storage).await;
+    let hash = stored_hash(&storage).await;
     let reply = send(
         &router,
         Call::post(Setup::PATH, setup_form(OTHER_PASSWORD, OTHER_PASSWORD)),
@@ -417,16 +431,17 @@ async fn setup_post_after_setup_changes_nothing(pool: PgPool) {
     .await;
     assert!(redirects_to(&reply, "/login"), "{}", reply.location());
     assert!(reply.session_token().is_none());
-    assert_eq!(stored_hash(&pool).await, hash);
+    assert_eq!(stored_hash(&storage).await, hash);
     let ok = send(&router, Call::post(Login::PATH, login_form(PASSWORD))).await;
     assert!(redirects_to(&ok, "/"));
 }
 
 /// Two concurrent setup posts with different passwords: exactly one succeeds
 /// (cookie, redirect to `/`), the other redirects to `/login`; no 5xx.
-#[sqlx::test]
-async fn concurrent_setup_posts_have_one_winner(pool: PgPool) {
-    let router = app(&pool);
+#[tokio::test]
+async fn concurrent_setup_posts_have_one_winner() {
+    let storage = Storage::in_memory();
+    let router = app(&storage);
     let (a, b) = tokio::join!(
         send(
             &router,
@@ -454,13 +469,14 @@ async fn concurrent_setup_posts_have_one_winner(pool: PgPool) {
     assert_eq!(winners, 1);
     let loser = if a.session_token().is_some() { &b } else { &a };
     assert_eq!(loser.location(), "/login");
-    assert_eq!(sessions(&pool).await, 1);
+    assert_eq!(sessions(&storage).await, 1);
 }
 
 /// A setup post with a foreign, `null` or missing `Origin` stores nothing.
-#[sqlx::test]
-async fn setup_with_a_bad_origin_stores_nothing(pool: PgPool) {
-    let router = app(&pool);
+#[tokio::test]
+async fn setup_with_a_bad_origin_stores_nothing() {
+    let storage = Storage::in_memory();
+    let router = app(&storage);
     for origin in BAD_ORIGINS {
         let call = Call::post(Setup::PATH, setup_form(PASSWORD, PASSWORD)).origin(origin);
         let reply = send(&router, call).await;
@@ -470,29 +486,31 @@ async fn setup_with_a_bad_origin_stores_nothing(pool: PgPool) {
             reply.location()
         );
         assert!(reply.session_token().is_none());
-        assert_eq!(stored_hash(&pool).await, None, "{origin:?}");
-        assert_eq!(sessions(&pool).await, 0);
+        assert_eq!(stored_hash(&storage).await, None, "{origin:?}");
+        assert_eq!(sessions(&storage).await, 0);
     }
 }
 
 // ---- login -----------------------------------------------------------------
 
 /// The correct password sets the cookie (all attributes) and redirects to `/`.
-#[sqlx::test]
-async fn login_post_sets_the_cookie_and_redirects_home(pool: PgPool) {
-    let (router, _) = owner(&pool).await;
+#[tokio::test]
+async fn login_post_sets_the_cookie_and_redirects_home() {
+    let storage = Storage::in_memory();
+    let (router, _) = owner(&storage).await;
     let reply = send(&router, Call::post(Login::PATH, login_form(PASSWORD))).await;
     assert!(redirects_to(&reply, "/"), "{}", reply.location());
     let token = assert_session_cookie(&reply);
-    assert_eq!(sessions(&pool).await, 2);
+    assert_eq!(sessions(&storage).await, 2);
     let home = send(&router, Call::get("/").session(&token)).await;
     assert_eq!(home.status, StatusCode::OK);
 }
 
 /// A wrong password redirects to `/login?error=invalid` with no cookie and no session.
-#[sqlx::test]
-async fn login_post_with_a_wrong_password_creates_no_session(pool: PgPool) {
-    let (router, _) = owner(&pool).await;
+#[tokio::test]
+async fn login_post_with_a_wrong_password_creates_no_session() {
+    let storage = Storage::in_memory();
+    let (router, _) = owner(&storage).await;
     let reply = send(&router, Call::post(Login::PATH, login_form(WRONG))).await;
     assert!(
         redirects_to(&reply, "/login?error=invalid"),
@@ -500,25 +518,27 @@ async fn login_post_with_a_wrong_password_creates_no_session(pool: PgPool) {
         reply.location()
     );
     assert!(reply.set_cookies().is_empty());
-    assert_eq!(sessions(&pool).await, 1);
+    assert_eq!(sessions(&storage).await, 1);
     assert!(!reply.location().contains(WRONG) && !reply.body.contains(WRONG));
 }
 
 /// Before setup a login post goes to `/setup` and creates no session.
-#[sqlx::test]
-async fn login_post_before_setup_goes_to_setup(pool: PgPool) {
-    let router = app(&pool);
+#[tokio::test]
+async fn login_post_before_setup_goes_to_setup() {
+    let storage = Storage::in_memory();
+    let router = app(&storage);
     let reply = send(&router, Call::post(Login::PATH, login_form(PASSWORD))).await;
     assert!(redirects_to(&reply, "/setup"), "{}", reply.location());
-    assert_eq!(sessions(&pool).await, 0);
+    assert_eq!(sessions(&storage).await, 0);
 }
 
 /// A planted `session=KNOWN` cookie is replaced: the response sets a different
 /// token and `KNOWN` does not authenticate afterwards (AU002-A4). A planted token
 /// that is a real session loses its row.
-#[sqlx::test]
-async fn login_replaces_a_planted_cookie(pool: PgPool) {
-    let (router, real) = owner(&pool).await;
+#[tokio::test]
+async fn login_replaces_a_planted_cookie() {
+    let storage = Storage::in_memory();
+    let (router, real) = owner(&storage).await;
     let known = session::new_token().unwrap();
     for planted in [&known, &real] {
         let reply = send(
@@ -535,9 +555,10 @@ async fn login_replaces_a_planted_cookie(pool: PgPool) {
 
 /// A login post with a foreign, `null` or missing `Origin` is refused and creates
 /// no session, and costs no failure (it is rejected before the password is read).
-#[sqlx::test]
-async fn login_with_a_bad_origin_is_refused(pool: PgPool) {
-    let (router, _) = owner(&pool).await;
+#[tokio::test]
+async fn login_with_a_bad_origin_is_refused() {
+    let storage = Storage::in_memory();
+    let (router, _) = owner(&storage).await;
     for origin in BAD_ORIGINS {
         let reply = send(
             &router,
@@ -551,15 +572,16 @@ async fn login_with_a_bad_origin_is_refused(pool: PgPool) {
         );
         assert!(reply.session_token().is_none());
     }
-    assert_eq!(sessions(&pool).await, 1);
-    assert_eq!(all_failures(&pool).await, 0);
+    assert_eq!(sessions(&storage).await, 1);
+    assert_eq!(all_failures(&storage).await, 0);
 }
 
 /// A password of 129+ characters is refused; the body limit refuses much larger
 /// bodies; neither creates a session.
-#[sqlx::test]
-async fn oversized_login_input_is_refused(pool: PgPool) {
-    let (router, _) = owner(&pool).await;
+#[tokio::test]
+async fn oversized_login_input_is_refused() {
+    let storage = Storage::in_memory();
+    let (router, _) = owner(&storage).await;
     let reply = send(
         &router,
         Call::post(Login::PATH, login_form(&"p".repeat(129))),
@@ -574,15 +596,16 @@ async fn oversized_login_input_is_refused(pool: PgPool) {
     let reply = send(&router, Call::post(Login::PATH, huge)).await;
     assert!(reply.session_token().is_none());
     assert!(reply.status.is_client_error() || reply.status.is_redirection());
-    assert_eq!(sessions(&pool).await, 1);
+    assert_eq!(sessions(&storage).await, 1);
 }
 
 /// Ten wrong logins from one peer block the eleventh, even with the right
 /// password; another peer still logs in; rotating `X-Forwarded-For` does not
 /// help (it is not trusted here).
-#[sqlx::test]
-async fn login_throttle_is_per_peer_address(pool: PgPool) {
-    let (router, _) = owner(&pool).await;
+#[tokio::test]
+async fn login_throttle_is_per_peer_address() {
+    let storage = Storage::in_memory();
+    let (router, _) = owner(&storage).await;
     for i in 0..10 {
         let call = Call::post(Login::PATH, login_form(WRONG))
             .header("x-forwarded-for", format!("198.51.100.{i}"));
@@ -615,10 +638,11 @@ async fn login_throttle_is_per_peer_address(pool: PgPool) {
 
 /// With 100 failures across IPs the next login is throttled for everyone while an
 /// existing session still loads the home page (AU002-A2).
-#[sqlx::test]
-async fn global_throttle_does_not_end_existing_sessions(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
-    seed_failures_from_many_ips(&pool, 100).await;
+#[tokio::test]
+async fn global_throttle_does_not_end_existing_sessions() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
+    seed_failures_from_many_ips(&storage, 100).await;
     let reply = send(&router, Call::post(Login::PATH, login_form(PASSWORD))).await;
     assert!(
         redirects_to(&reply, "/login?error=throttled"),
@@ -633,12 +657,13 @@ async fn global_throttle_does_not_end_existing_sessions(pool: PgPool) {
 
 /// A request after a day of idleness re-sends the cookie with a new `Max-Age`
 /// (never more than 90 days); a fresh session gets no new cookie.
-#[sqlx::test]
-async fn stale_session_gets_a_refreshed_cookie(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn stale_session_gets_a_refreshed_cookie() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let fresh = send(&router, Call::get("/").session(&token)).await;
     assert!(fresh.set_cookies().is_empty(), "{:?}", fresh.set_cookies());
-    last_seen(&pool, 2 * DAY).await;
+    last_seen(&storage, 2 * DAY).await;
     let stale = send(&router, Call::get("/").session(&token)).await;
     assert_eq!(assert_session_cookie(&stale), token);
 }
@@ -647,10 +672,11 @@ async fn stale_session_gets_a_refreshed_cookie(pool: PgPool) {
 
 /// Without a session `/settings` (and `/password`) redirects to `/login` and the function changes
 /// nothing.
-#[sqlx::test]
-async fn change_without_a_session_changes_nothing(pool: PgPool) {
-    let (router, _) = owner(&pool).await;
-    let hash = stored_hash(&pool).await;
+#[tokio::test]
+async fn change_without_a_session_changes_nothing() {
+    let storage = Storage::in_memory();
+    let (router, _) = owner(&storage).await;
+    let hash = stored_hash(&storage).await;
     let reply = send(
         &router,
         Call::post(
@@ -660,15 +686,16 @@ async fn change_without_a_session_changes_nothing(pool: PgPool) {
     )
     .await;
     assert!(redirects_to(&reply, "/login"), "{}", reply.location());
-    assert_eq!(stored_hash(&pool).await, hash);
-    assert_eq!(sessions(&pool).await, 1);
+    assert_eq!(stored_hash(&storage).await, hash);
+    assert_eq!(sessions(&storage).await, 1);
 }
 
 /// A valid change redirects to `/settings?notice=password_changed`, sets a new cookie, ends
 /// the old session and the response contains no password; the notice is shown.
-#[sqlx::test]
-async fn valid_change_over_http(pool: PgPool) {
-    let (router, old) = owner(&pool).await;
+#[tokio::test]
+async fn valid_change_over_http() {
+    let storage = Storage::in_memory();
+    let (router, old) = owner(&storage).await;
     let other_device = send(&router, Call::post(Login::PATH, login_form(PASSWORD))).await;
     let other_token = other_device.session_token().unwrap();
     let call = Call::post(
@@ -684,7 +711,7 @@ async fn valid_change_over_http(pool: PgPool) {
     );
     let new = assert_session_cookie(&reply);
     assert_ne!(new, old);
-    assert_eq!(sessions(&pool).await, 1);
+    assert_eq!(sessions(&storage).await, 1);
     for dead in [&old, &other_token] {
         let probe = send(&router, Call::get("/").session(dead)).await;
         assert!(redirects_to(&probe, "/login"));
@@ -704,10 +731,11 @@ async fn valid_change_over_http(pool: PgPool) {
 
 /// Wrong current password and bad new passwords redirect to `/settings?error=..`;
 /// the hash stays and the codes are fixed.
-#[sqlx::test]
-async fn refused_change_redirects_with_a_code(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
-    let hash = stored_hash(&pool).await;
+#[tokio::test]
+async fn refused_change_redirects_with_a_code() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
+    let hash = stored_hash(&storage).await;
     let cases = [
         (
             change_form(WRONG, OTHER_PASSWORD, OTHER_PASSWORD),
@@ -732,15 +760,16 @@ async fn refused_change_redirects_with_a_code(pool: PgPool) {
         );
         assert!(reply.session_token().is_none());
     }
-    assert_eq!(stored_hash(&pool).await, hash);
-    assert_eq!(sessions(&pool).await, 1);
+    assert_eq!(stored_hash(&storage).await, hash);
+    assert_eq!(sessions(&storage).await, 1);
 }
 
 /// A foreign, `null` or missing `Origin` changes nothing.
-#[sqlx::test]
-async fn change_with_a_bad_origin_changes_nothing(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
-    let hash = stored_hash(&pool).await;
+#[tokio::test]
+async fn change_with_a_bad_origin_changes_nothing() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
+    let hash = stored_hash(&storage).await;
     for origin in BAD_ORIGINS {
         let call = Call::post(
             ChangePassword::PATH,
@@ -754,17 +783,18 @@ async fn change_with_a_bad_origin_changes_nothing(pool: PgPool) {
             "{origin:?}: {}",
             reply.location()
         );
-        assert_eq!(stored_hash(&pool).await, hash);
-        assert!(authenticate(&pool, &token).await.is_some());
+        assert_eq!(stored_hash(&storage).await, hash);
+        assert!(authenticate(&storage, &token).await.is_some());
     }
-    assert_eq!(all_failures(&pool).await, 0);
+    assert_eq!(all_failures(&storage).await, 0);
 }
 
 /// Wrong current passwords count toward the throttle over HTTP too: after ten,
 /// the correct current password is refused.
-#[sqlx::test]
-async fn change_failures_trip_the_throttle(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn change_failures_trip_the_throttle() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     for _ in 0..10 {
         let call = Call::post(
             ChangePassword::PATH,
@@ -790,9 +820,10 @@ async fn change_failures_trip_the_throttle(pool: PgPool) {
 
 /// Logout deletes the row, clears the cookie and redirects to `/login`; replaying
 /// the old cookie is logged out.
-#[sqlx::test]
-async fn logout_ends_the_session_and_clears_the_cookie(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn logout_ends_the_session_and_clears_the_cookie() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = send(&router, Call::post(Logout::PATH, "").session(&token)).await;
     assert!(redirects_to(&reply, "/login"), "{}", reply.location());
     let cleared = reply
@@ -801,15 +832,16 @@ async fn logout_ends_the_session_and_clears_the_cookie(pool: PgPool) {
         .find(|c| c.starts_with("session=;"))
         .expect("cookie cleared");
     assert!(cleared.contains("Max-Age=0"));
-    assert_eq!(sessions(&pool).await, 0);
+    assert_eq!(sessions(&storage).await, 0);
     let replay = send(&router, Call::get("/").session(&token)).await;
     assert!(redirects_to(&replay, "/login"));
 }
 
 /// Logout with a foreign, `null` or missing `Origin` is refused: the session stays.
-#[sqlx::test]
-async fn logout_with_a_bad_origin_is_refused(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn logout_with_a_bad_origin_is_refused() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     for origin in BAD_ORIGINS {
         let reply = send(
             &router,
@@ -821,18 +853,19 @@ async fn logout_with_a_bad_origin_is_refused(pool: PgPool) {
             "{origin:?}: {}",
             reply.location()
         );
-        assert!(authenticate(&pool, &token).await.is_some(), "{origin:?}");
+        assert!(authenticate(&storage, &token).await.is_some(), "{origin:?}");
     }
 }
 
 /// Logout without a session is harmless and still ends at the login page.
-#[sqlx::test]
-async fn logout_without_a_session_goes_to_login(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn logout_without_a_session_goes_to_login() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = send(&router, Call::post(Logout::PATH, "")).await;
     assert!(redirects_to(&reply, "/login"));
-    assert_eq!(sessions(&pool).await, 1);
-    assert!(authenticate(&pool, &token).await.is_some());
+    assert_eq!(sessions(&storage).await, 1);
+    assert!(authenticate(&storage, &token).await.is_some());
 }
 
 // ---- log out on all other devices (APP004) ---------------------------------------
@@ -843,41 +876,37 @@ fn push_endpoint(n: usize) -> String {
 }
 
 /// Stores the push subscriptions of the devices 1, 2 and 3.
-async fn subscribe_three(pool: &PgPool) {
-    let key = keys::load_or_create(pool).await.unwrap().public;
+async fn subscribe_three(storage: &Storage) {
+    let key = keys::load_or_create_stored(storage).await.unwrap().public;
     for n in 1..=3 {
-        store::save(
-            &storage_of(pool),
-            &push_endpoint(n),
-            &key,
-            "AAAAAAAAAAAAAAAAAAAAAA",
-        )
-        .await
-        .unwrap();
+        store::save(storage, &push_endpoint(n), &key, "AAAAAAAAAAAAAAAAAAAAAA")
+            .await
+            .unwrap();
     }
 }
 
 /// The endpoints of all stored push subscriptions, oldest first.
-async fn push_endpoints(pool: &PgPool) -> Vec<String> {
-    let all = storage_of(pool).read(store::all).await.unwrap();
+async fn push_endpoints(storage: &Storage) -> Vec<String> {
+    let all = storage.read(store::all).await.unwrap();
     all.into_iter().map(|s| s.endpoint).collect()
 }
 
 /// True when `token` is a valid session.
-async fn is_logged_in(pool: &PgPool, token: &str) -> bool {
-    authenticate(pool, token).await.is_some()
+async fn is_logged_in(storage: &Storage, token: &str) -> bool {
+    authenticate(storage, token).await.is_some()
 }
 
 /// APP004-A3: the other sessions end (a replayed cookie goes to `/login`), this one
 /// keeps working with the same cookie, and only this browser's push subscription stays.
-#[sqlx::test]
-async fn logout_others_keeps_only_this_session_and_subscription(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn logout_others_keeps_only_this_session_and_subscription() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let others = [
-        new_session(&pool).await.token,
-        new_session(&pool).await.token,
+        new_session(&storage).await.token,
+        new_session(&storage).await.token,
     ];
-    subscribe_three(&pool).await;
+    subscribe_three(&storage).await;
     let body = format!("endpoint={}", enc(&push_endpoint(2)));
     let reply = send(
         &router,
@@ -896,21 +925,22 @@ async fn logout_others_keeps_only_this_session_and_subscription(pool: PgPool) {
             .any(|c| c.starts_with("session=")),
         "the cookie is not replaced or cleared"
     );
-    assert_eq!(sessions(&pool).await, 1);
+    assert_eq!(sessions(&storage).await, 1);
     for other in &others {
         let replay = send(&router, Call::get("/").session(other)).await;
         assert!(redirects_to(&replay, "/login"), "{}", replay.location());
     }
     let page = send(&router, Call::get("/settings").session(&token)).await;
     assert_eq!(page.status, StatusCode::OK);
-    assert_eq!(push_endpoints(&pool).await, [push_endpoint(2)]);
+    assert_eq!(push_endpoints(&storage).await, [push_endpoint(2)]);
 }
 
 /// APP004-A3: a missing, empty, unknown or hostile `endpoint` keeps no subscription,
 /// is never stored and is not echoed; the other sessions still end.
-#[sqlx::test]
-async fn logout_others_with_an_unknown_endpoint_keeps_no_subscription(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn logout_others_with_an_unknown_endpoint_keeps_no_subscription() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let hostile = [
         "https://fcm.googleapis.com/fcm/send/EVIL".to_owned(),
         "https://evil.test/EVIL".to_owned(),
@@ -924,8 +954,8 @@ async fn logout_others_with_an_unknown_endpoint_keeps_no_subscription(pool: PgPo
     let mut bodies = vec![String::new(), "endpoint=".to_owned()];
     bodies.extend(hostile.iter().map(|e| format!("endpoint={}", enc(e))));
     for body in bodies {
-        let other = new_session(&pool).await.token;
-        subscribe_three(&pool).await;
+        let other = new_session(&storage).await.token;
+        subscribe_three(&storage).await;
         let reply = send(
             &router,
             Call::post(LogoutOthers::PATH, body.clone()).session(&token),
@@ -938,19 +968,20 @@ async fn logout_others_with_an_unknown_endpoint_keeps_no_subscription(pool: PgPo
         );
         assert!(!reply.body.contains("EVIL"), "{body}: {}", reply.body);
         assert!(!format!("{:?}", reply.headers).contains("EVIL"), "{body}");
-        assert!(push_endpoints(&pool).await.is_empty(), "{body}");
-        assert!(!is_logged_in(&pool, &other).await, "{body}");
-        assert!(is_logged_in(&pool, &token).await, "{body}");
+        assert!(push_endpoints(&storage).await.is_empty(), "{body}");
+        assert!(!is_logged_in(&storage, &other).await, "{body}");
+        assert!(is_logged_in(&storage, &token).await, "{body}");
     }
 }
 
 /// APP004-A3: an `endpoint` with a NUL byte (which Postgres refuses as text) counts
 /// as none: the other devices are logged out all the same.
-#[sqlx::test]
-async fn logout_others_with_a_nul_in_the_endpoint_still_logs_out(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
-    let other = new_session(&pool).await.token;
-    subscribe_three(&pool).await;
+#[tokio::test]
+async fn logout_others_with_a_nul_in_the_endpoint_still_logs_out() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
+    let other = new_session(&storage).await.token;
+    subscribe_three(&storage).await;
     let reply = send(
         &router,
         Call::post(LogoutOthers::PATH, "endpoint=a%00b").session(&token),
@@ -961,16 +992,17 @@ async fn logout_others_with_a_nul_in_the_endpoint_still_logs_out(pool: PgPool) {
         "{}",
         reply.location()
     );
-    assert!(!is_logged_in(&pool, &other).await);
-    assert!(push_endpoints(&pool).await.is_empty());
+    assert!(!is_logged_in(&storage, &other).await);
+    assert!(push_endpoints(&storage).await.is_empty());
 }
 
 /// APP004-A2: with a foreign, `null` or missing `Origin` nothing changes.
-#[sqlx::test]
-async fn logout_others_with_a_bad_origin_changes_nothing(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
-    let other = new_session(&pool).await.token;
-    subscribe_three(&pool).await;
+#[tokio::test]
+async fn logout_others_with_a_bad_origin_changes_nothing() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
+    let other = new_session(&storage).await.token;
+    subscribe_three(&storage).await;
     for origin in BAD_ORIGINS {
         let call = Call::post(LogoutOthers::PATH, "endpoint=")
             .session(&token)
@@ -981,22 +1013,23 @@ async fn logout_others_with_a_bad_origin_changes_nothing(pool: PgPool) {
             "{origin:?}: {}",
             reply.location()
         );
-        assert!(is_logged_in(&pool, &token).await, "{origin:?}");
-        assert!(is_logged_in(&pool, &other).await, "{origin:?}");
-        assert_eq!(push_endpoints(&pool).await.len(), 3, "{origin:?}");
+        assert!(is_logged_in(&storage, &token).await, "{origin:?}");
+        assert!(is_logged_in(&storage, &other).await, "{origin:?}");
+        assert_eq!(push_endpoints(&storage).await.len(), 3, "{origin:?}");
     }
 }
 
 /// APP004-A3: without a session (no, malformed, unknown, logged-out or expired
 /// cookie) the reply goes to `/login` and nothing changes.
-#[sqlx::test]
-async fn logout_others_without_a_valid_session_changes_nothing(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
-    let ended = new_session(&pool).await.token;
-    end_session(&pool, &ended).await;
-    let expired = new_session(&pool).await.token;
-    expire_session(&pool, &expired).await;
-    subscribe_three(&pool).await;
+#[tokio::test]
+async fn logout_others_without_a_valid_session_changes_nothing() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
+    let ended = new_session(&storage).await.token;
+    end_session(&storage, &ended).await;
+    let expired = new_session(&storage).await.token;
+    expire_session(&storage, &expired).await;
+    subscribe_three(&storage).await;
     for cookie in [
         None,
         Some(String::new()),
@@ -1015,17 +1048,18 @@ async fn logout_others_without_a_valid_session_changes_nothing(pool: PgPool) {
             "{cookie:?}: {}",
             reply.location()
         );
-        assert!(is_logged_in(&pool, &token).await, "{cookie:?}");
-        assert_eq!(push_endpoints(&pool).await.len(), 3, "{cookie:?}");
+        assert!(is_logged_in(&storage, &token).await, "{cookie:?}");
+        assert_eq!(push_endpoints(&storage).await.len(), 3, "{cookie:?}");
     }
 }
 
 /// The settings page has both buttons in forms posting to their function with the
 /// hidden `endpoint` field, and shows the confirmation only for its notice code.
-#[sqlx::test]
-async fn settings_page_shows_logout_others_and_its_notice(pool: PgPool) {
+#[tokio::test]
+async fn settings_page_shows_logout_others_and_its_notice() {
+    let storage = Storage::in_memory();
     const NOTICE: &str = "Logged out on all other devices.";
-    let (router, token) = owner(&pool).await;
+    let (router, token) = owner(&storage).await;
     let html = send(&router, Call::get("/settings").session(&token))
         .await
         .body;
@@ -1053,18 +1087,19 @@ async fn settings_page_shows_logout_others_and_its_notice(pool: PgPool) {
 
 /// APP004-A4: logging out removes the subscription with exactly the sent address and
 /// no other, and ends only this session.
-#[sqlx::test]
-async fn logout_removes_only_the_sent_push_subscription(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
-    let other = new_session(&pool).await.token;
-    subscribe_three(&pool).await;
+#[tokio::test]
+async fn logout_removes_only_the_sent_push_subscription() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
+    let other = new_session(&storage).await.token;
+    subscribe_three(&storage).await;
     let body = format!("endpoint={}", enc(&push_endpoint(2)));
     let reply = send(&router, Call::post(Logout::PATH, body).session(&token)).await;
     assert!(redirects_to(&reply, "/login"), "{}", reply.location());
-    assert!(!is_logged_in(&pool, &token).await);
-    assert!(is_logged_in(&pool, &other).await);
+    assert!(!is_logged_in(&storage, &token).await);
+    assert!(is_logged_in(&storage, &other).await);
     assert_eq!(
-        push_endpoints(&pool).await,
+        push_endpoints(&storage).await,
         [push_endpoint(1), push_endpoint(3)]
     );
 }
@@ -1072,10 +1107,11 @@ async fn logout_removes_only_the_sent_push_subscription(pool: PgPool) {
 /// APP004-A4: a missing, empty, unknown or malformed address (patterns, a prefix,
 /// control characters, NUL, too long) removes no subscription, is not echoed, and
 /// logging out still works.
-#[sqlx::test]
-async fn logout_with_an_unknown_endpoint_removes_no_subscription(pool: PgPool) {
-    let (router, _) = owner(&pool).await;
-    subscribe_three(&pool).await;
+#[tokio::test]
+async fn logout_with_an_unknown_endpoint_removes_no_subscription() {
+    let storage = Storage::in_memory();
+    let (router, _) = owner(&storage).await;
+    subscribe_three(&storage).await;
     let mut bodies = vec![String::new(), "endpoint=".to_owned()];
     bodies.extend(
         [
@@ -1092,7 +1128,7 @@ async fn logout_with_an_unknown_endpoint_removes_no_subscription(pool: PgPool) {
     );
     for body in bodies {
         let label: String = body.chars().take(80).collect();
-        let token = new_session(&pool).await.token;
+        let token = new_session(&storage).await.token;
         let reply = send(&router, Call::post(Logout::PATH, body).session(&token)).await;
         assert!(
             redirects_to(&reply, "/login"),
@@ -1101,18 +1137,19 @@ async fn logout_with_an_unknown_endpoint_removes_no_subscription(pool: PgPool) {
         );
         assert!(!reply.body.contains("EVIL"), "{label}");
         assert!(!format!("{:?}", reply.headers).contains("EVIL"), "{label}");
-        assert!(!is_logged_in(&pool, &token).await, "{label}");
-        assert_eq!(push_endpoints(&pool).await.len(), 3, "{label}");
+        assert!(!is_logged_in(&storage, &token).await, "{label}");
+        assert_eq!(push_endpoints(&storage).await.len(), 3, "{label}");
     }
 }
 
 /// APP004-A4: without a valid session (no, unknown or expired cookie) a known address
 /// removes nothing; the reply still goes to `/login`.
-#[sqlx::test]
-async fn logout_without_a_valid_session_removes_no_subscription(pool: PgPool) {
-    let (router, expired) = owner(&pool).await;
-    time_travel(&pool, 400 * DAY).await;
-    subscribe_three(&pool).await;
+#[tokio::test]
+async fn logout_without_a_valid_session_removes_no_subscription() {
+    let storage = Storage::in_memory();
+    let (router, expired) = owner(&storage).await;
+    time_travel(&storage, 400 * DAY).await;
+    subscribe_three(&storage).await;
     for cookie in [None, Some(session::new_token().unwrap()), Some(expired)] {
         let mut call = Call::post(Logout::PATH, format!("endpoint={}", enc(&push_endpoint(2))));
         if let Some(value) = &cookie {
@@ -1120,16 +1157,17 @@ async fn logout_without_a_valid_session_removes_no_subscription(pool: PgPool) {
         }
         let reply = send(&router, call).await;
         assert!(redirects_to(&reply, "/login"), "{}", reply.location());
-        assert_eq!(push_endpoints(&pool).await.len(), 3);
+        assert_eq!(push_endpoints(&storage).await.len(), 3);
     }
 }
 
 /// APP004-A2, A4: a logout with a foreign, `null` or missing `Origin` and a known
 /// address removes neither the session nor the subscription.
-#[sqlx::test]
-async fn logout_with_a_bad_origin_removes_no_subscription(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
-    subscribe_three(&pool).await;
+#[tokio::test]
+async fn logout_with_a_bad_origin_removes_no_subscription() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
+    subscribe_three(&storage).await;
     for origin in BAD_ORIGINS {
         let body = format!("endpoint={}", enc(&push_endpoint(2)));
         let call = Call::post(Logout::PATH, body)
@@ -1137,7 +1175,7 @@ async fn logout_with_a_bad_origin_removes_no_subscription(pool: PgPool) {
             .origin(origin);
         let reply = send(&router, call).await;
         assert!(redirects_to(&reply, "/?error=origin"), "{origin:?}");
-        assert!(is_logged_in(&pool, &token).await, "{origin:?}");
-        assert_eq!(push_endpoints(&pool).await.len(), 3, "{origin:?}");
+        assert!(is_logged_in(&storage, &token).await, "{origin:?}");
+        assert_eq!(push_endpoints(&storage).await.len(), 3, "{origin:?}");
     }
 }

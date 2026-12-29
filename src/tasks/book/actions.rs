@@ -8,10 +8,10 @@ use super::{
         actions::{Action, ActionKind},
         error::TaskError,
         recurrence::add_days,
-        service::{NewTask, validate_new},
         tags::{TAGS_PER_TASK, name_key},
     },
     Book, Moment,
+    create::{NewTask, validate_new},
     records::{CreatedBy, Notification},
 };
 

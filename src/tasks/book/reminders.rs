@@ -122,16 +122,18 @@ impl Book {
     /// Takes the waiting notifications of actions out of the queue, the oldest first and at
     /// most [`outbox::MAX_PER_RUN`], each with whether it is too old to be sent.
     pub fn take_notifications(&mut self, now: i64) -> Vec<(Notification, bool)> {
-        let mut waiting: Vec<(i64, String)> = self
+        // Of a task and its subtask, checked together, the older task goes first.
+        let age = |task: &str| self.tasks.get(task).map(|task| task.created_at);
+        let mut waiting: Vec<(i64, Option<i64>, String)> = self
             .notifications
             .iter()
-            .map(|(task, notification)| (notification.created_at, task.to_owned()))
+            .map(|(task, waiting)| (waiting.created_at, age(task), task.to_owned()))
             .collect();
         waiting.sort();
         waiting.truncate(outbox::MAX_PER_RUN as usize);
         waiting
             .into_iter()
-            .filter_map(|(at, task)| {
+            .filter_map(|(at, _, task)| {
                 let is_stale = now - at > i64::from(STALE_HOURS) * HOUR;
                 Some((self.notifications.remove(&task)?, is_stale))
             })

@@ -3,19 +3,22 @@
 //! its redirects and headers, and the rendering of tag names and links. The
 //! session and Origin checks of the tag functions are in `edit.rs`.
 
+use crate::auth::tests::data::{
+    UNKNOWN, add, complete_days_ago, date_in, insert_tag, link, tag_handle, tag_names,
+};
+use crate::storage::file::Storage;
 use axum::http::{StatusCode, header};
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
 use super::{
     Call, api, enc, login,
     pages::{attr, markup, stable_markup, tag_with, tags},
     redirects_to, send, world,
 };
+use crate::auth::tests::data;
 use crate::tasks::{
     api::{CreateTask, ListTasks, SetTaskCompleted},
     tag_api::{AddTaskTag, RemoveTaskTag, SearchTags},
-    tests::{UNKNOWN, add, complete_at, insert_tag, link, tag_handle},
 };
 
 /// A read-only call (no `Origin` needed) asking for JSON.
@@ -26,33 +29,30 @@ fn read(path: &str, body: impl Into<String>, token: &str) -> Call<'static> {
 }
 
 /// A task with the tags `names`, inserted directly; returns its handle.
-async fn tagged(pool: &PgPool, title: &str, names: &[&str]) -> String {
-    let (id, h) = add(pool, title, None, None).await;
+async fn tagged(storage: &Storage, title: &str, names: &[&str]) -> String {
+    let task = add(storage, title, None, None).await;
     for name in names {
-        let tag_id: i64 = match sqlx::query_scalar("SELECT id FROM tags WHERE name = $1")
-            .bind(name)
-            .fetch_optional(pool)
-            .await
-            .unwrap()
-        {
-            Some(id) => id,
-            None => insert_tag(pool, name).await.0,
+        let known = data::tags(storage).await.remove(*name);
+        let tag = match known {
+            Some(tag) => tag,
+            None => insert_tag(storage, name).await,
         };
-        link(pool, id, tag_id).await;
+        link(storage, &task, tag).await;
     }
-    h
+    task
 }
 
 /// TA001-A8, A10: `search_tags` returns the matching tags as a JSON list of handle
 /// and name, ignores an extra `user_id`, treats wildcards as plain text, never
 /// echoes the prefix, and is `private, no-store`.
-#[sqlx::test]
-async fn search_tags_over_http(pool: PgPool) {
-    let token = login(&pool).await;
+#[tokio::test]
+async fn search_tags_over_http() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
     for name in ["Work", "work2", "home"] {
-        insert_tag(&pool, name).await;
+        insert_tag(&storage, name).await;
     }
-    let router = super::app(&pool);
+    let router = super::app(&storage);
     let r = send(&router, read(SearchTags::PATH, "prefix=wo", &token)).await;
     assert_eq!(r.status, StatusCode::OK);
     assert_eq!(r.headers[header::CACHE_CONTROL], "private, no-store");
@@ -100,22 +100,20 @@ async fn search_tags_over_http(pool: PgPool) {
     // An empty prefix returns the first tags, at most 8.
     let r = send(&router, read(SearchTags::PATH, "prefix=", &token)).await;
     assert_eq!(r.body.matches("\"name\"").count(), 3);
-    let tag_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM tags")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(tag_rows, 3);
+
+    assert_eq!(tag_names(&storage).await.len(), 3);
 }
 
 /// TA001: `add_task_tag` and `remove_task_tag` return the task's tags as JSON; adding
 /// twice and removing an absent tag are no-ops; the errors are 400 `tag_name`,
 /// `tag_long` and `tag_count`; unknown and malformed tag handles are 404 `tag_gone`
 /// with the same answer.
-#[sqlx::test]
-async fn add_and_remove_tag_over_http(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "task", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn add_and_remove_tag_over_http() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "task", None, None).await;
+    let router = super::app(&storage);
     let add_tag = |name: &str| {
         api(
             AddTaskTag::PATH,
@@ -133,16 +131,16 @@ async fn add_and_remove_tag_over_http(pool: PgPool) {
     let twice = send(&router, add_tag("WORK")).await;
     assert_eq!(twice.status, StatusCode::OK);
     assert_eq!(twice.body, r.body);
-    let work = tag_handle(&pool, "Work").await;
+    let work = tag_handle(&storage, "Work").await;
     // Removing a tag the task does not have, with a tag that exists for the user.
-    let (_, other) = add(&pool, "other task", None, None).await;
+    let other = add(&storage, "other task", None, None).await;
     let r = send(
         &router,
         api(AddTaskTag::PATH, format!("task={other}&name=Extra"), &token),
     )
     .await;
     assert_eq!(r.status, StatusCode::OK);
-    let extra = tag_handle(&pool, "Extra").await;
+    let extra = tag_handle(&storage, "Extra").await;
     let r = send(
         &router,
         api(RemoveTaskTag::PATH, format!("task={h}&tag={extra}"), &token),
@@ -177,7 +175,7 @@ async fn add_and_remove_tag_over_http(pool: PgPool) {
         (StatusCode::BAD_REQUEST, "ServerError|tag_count")
     );
     // An unknown or malformed tag handle is the same 404.
-    let before = world(&pool).await;
+    let before = world(&storage).await;
     for raw in [UNKNOWN, "1", "x", ""] {
         let r = send(
             &router,
@@ -194,16 +192,17 @@ async fn add_and_remove_tag_over_http(pool: PgPool) {
             "{raw:?}"
         );
     }
-    assert_eq!(world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TA001-A2, TA002-A2: tag names never reach a URL, a redirect or an error: a
 /// create with `#word` redirects to the plain view, a failing one carries only its
 /// code, and every tag link is `/?view=tag:<uuid>`.
-#[sqlx::test]
-async fn tag_names_are_never_in_urls_redirects_or_errors(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn tag_names_are_never_in_urls_redirects_or_errors() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     let create = |title: &str, due: &str, view: &str| {
         Call::post(
             CreateTask::PATH,
@@ -250,10 +249,7 @@ async fn tag_names_are_never_in_urls_redirects_or_errors(pool: PgPool) {
         "{}",
         r.location()
     );
-    let tags_made: Vec<String> = sqlx::query_scalar("SELECT name FROM tags ORDER BY name")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+    let tags_made = tag_names(&storage).await;
     assert_eq!(tags_made, ["Other", "evilname"]);
     // Every link and form action of the page is built from handles, not names.
     let page = send(&router, Call::get("/?view=all").session(&token)).await;
@@ -280,12 +276,13 @@ async fn tag_names_are_never_in_urls_redirects_or_errors(pool: PgPool) {
 
 /// TA001 unknown tag handle: an unknown or malformed tag handle in `create_task`'s
 /// `tags` field redirects with `tag_gone` and creates no task.
-#[sqlx::test]
-async fn unknown_tag_handles_in_create_are_tag_gone(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, own) = insert_tag(&pool, "ATag").await;
-    let router = super::app(&pool);
-    let before = world(&pool).await;
+#[tokio::test]
+async fn unknown_tag_handles_in_create_are_tag_gone() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let own = insert_tag(&storage, "ATag").await;
+    let router = super::app(&storage);
+    let before = world(&storage).await;
     for tags_field in [
         UNKNOWN.to_owned(),
         "1".to_owned(),
@@ -311,7 +308,7 @@ async fn unknown_tag_handles_in_create_are_tag_gone(pool: PgPool) {
             r.location()
         );
     }
-    assert_eq!(world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
     // The own tag works, and the view's prefilled tag attaches.
     let r = send(
         &router,
@@ -334,13 +331,14 @@ async fn unknown_tag_handles_in_create_are_tag_gone(pool: PgPool) {
 /// TA002-A6: redirects after a create or a check from a tag view go to
 /// `/?view=tag:<canonical uuid>`; hostile `view` values never reach the redirect:
 /// they give `/?view=today` or the re-formatted handle.
-#[sqlx::test]
-async fn redirects_from_a_tag_view_use_the_canonical_handle(pool: PgPool) {
-    let token = login(&pool).await;
-    let h = tagged(&pool, "tagged task", &["Work"]).await;
-    let tag = tag_handle(&pool, "Work").await;
-    let (_, other) = insert_tag(&pool, "Other").await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn redirects_from_a_tag_view_use_the_canonical_handle() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = tagged(&storage, "tagged task", &["Work"]).await;
+    let tag = tag_handle(&storage, "Work").await;
+    let other = insert_tag(&storage, "Other").await;
+    let router = super::app(&storage);
     let create = |view: &str, title: &str| {
         Call::post(
             CreateTask::PATH,
@@ -413,13 +411,14 @@ async fn redirects_from_a_tag_view_use_the_canonical_handle(pool: PgPool) {
 /// TA002 (page): `/?view=tag:<uuid>` shows the tag's tasks, marks the tag in the
 /// pane, and the response is `private, no-store` with `Referrer-Policy:
 /// same-origin`; logged out it redirects to `/login`.
-#[sqlx::test]
-async fn tag_view_page_headers_and_content(pool: PgPool) {
-    let token = login(&pool).await;
-    tagged(&pool, "TAGGED-ROW", &["Work"]).await;
-    add(&pool, "UNTAGGED-ROW", None, None).await;
-    let tag = tag_handle(&pool, "Work").await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn tag_view_page_headers_and_content() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    tagged(&storage, "TAGGED-ROW", &["Work"]).await;
+    add(&storage, "UNTAGGED-ROW", None, None).await;
+    let tag = tag_handle(&storage, "Work").await;
+    let router = super::app(&storage);
     let path = format!("/?view=tag:{tag}");
     let page = send(&router, Call::get(&path).session(&token)).await;
     assert_eq!(page.status, StatusCode::OK);
@@ -445,22 +444,20 @@ async fn tag_view_page_headers_and_content(pool: PgPool) {
 }
 
 /// TA002 unknown handle: `view=tag:<valid UUID that no tag has>` renders the same
-/// page as `view=zzz` (Today); numbers, database ids, other spellings, padding,
+/// page as `view=zzz` (Today); numbers, a cut handle, other spellings, padding,
 /// SQL text, NUL, a long value and an extra `user_id` argument all give 200 and
 /// Today, with no tag of the instance leaking into the rows; `list_tasks` gives
 /// byte-identical answers.
-#[sqlx::test]
-async fn unknown_tag_view_is_indistinguishable_from_zzz(pool: PgPool) {
-    let token = login(&pool).await;
-    tagged(&pool, "TAGGED-ROW", &["SecretTag"]).await;
-    let tag = tag_handle(&pool, "SecretTag").await;
-    let tag_id: i64 = sqlx::query_scalar("SELECT id FROM tags")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let today = super::db_date(&pool, "UTC", 0).await;
-    add(&pool, "TODAY-ROW", Some(&today), None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn unknown_tag_view_is_indistinguishable_from_zzz() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    tagged(&storage, "TAGGED-ROW", &["SecretTag"]).await;
+    let tag = tag_handle(&storage, "SecretTag").await;
+    let cut = &tag[1..];
+    let today = date_in("UTC", 0);
+    add(&storage, "TODAY-ROW", Some(&today), None).await;
+    let router = super::app(&storage);
     let get = |query: String| {
         let router = router.clone();
         let token = token.clone();
@@ -475,7 +472,7 @@ async fn unknown_tag_view_is_indistinguishable_from_zzz(pool: PgPool) {
         format!("view=tag:{UNKNOWN}"),
         format!("view=tag:{UNKNOWN}&user_id=1"),
         "view=tag:1".to_owned(),
-        format!("view=tag:{tag_id}"),
+        format!("view=tag:{cut}"),
         format!("view=TAG:{tag}"),
         format!("view=tag:{{{tag}}}"),
         format!("view=tag:{tag}%20"),
@@ -511,7 +508,7 @@ async fn unknown_tag_view_is_indistinguishable_from_zzz(pool: PgPool) {
         format!("tag:{UNKNOWN}"),
         format!("tag:{UNKNOWN}&user_id=1"),
         "tag:1".to_owned(),
-        format!("tag:{tag_id}"),
+        format!("tag:{cut}"),
     ] {
         let r = ask(view.clone()).await;
         assert_eq!((r.status, &r.body), (want.status, &want.body), "{view}");
@@ -523,19 +520,14 @@ async fn unknown_tag_view_is_indistinguishable_from_zzz(pool: PgPool) {
 /// active task), `href="/?view=tag:<uuid>"`, text the name without `#`, sorted ignoring case,
 /// `aria-current="page"` on the current one; tag links in rows have the same form
 /// and are not inside the title button.
-#[sqlx::test]
-async fn pane_and_row_tag_links(pool: PgPool) {
-    let token = login(&pool).await;
-    tagged(&pool, "ROW-ONE", &["banana", "Apple"]).await;
-    let done = tagged(&pool, "ROW-DONE", &["Cherry"]).await;
-    sqlx::query(
-        "UPDATE tasks SET completed_at = now() - interval '5 days' WHERE public_id = $1::uuid",
-    )
-    .bind(&done)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let router = super::app(&pool);
+#[tokio::test]
+async fn pane_and_row_tag_links() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    tagged(&storage, "ROW-ONE", &["banana", "Apple"]).await;
+    let done = tagged(&storage, "ROW-DONE", &["Cherry"]).await;
+    complete_days_ago(&storage, &done, 5).await;
+    let router = super::app(&storage);
     let page = send(&router, Call::get("/?view=all").session(&token)).await;
     let html = markup(&page.body);
     let nav = html
@@ -561,7 +553,7 @@ async fn pane_and_row_tag_links(pool: PgPool) {
     assert!(!tag_section.contains("task-tag"), "{tag_section}");
     assert_eq!(texts[..3], ["Apple", "banana", "Cherry"]);
     for (link, name) in links.iter().zip(["Apple", "banana", "Cherry"]) {
-        let want = format!("/?view=tag:{}", tag_handle(&pool, name).await);
+        let want = format!("/?view=tag:{}", tag_handle(&storage, name).await);
         assert_eq!(attr(link, "href"), Some(want.as_str()));
         assert!(!link.contains("aria-current"));
     }
@@ -589,7 +581,7 @@ async fn pane_and_row_tag_links(pool: PgPool) {
         assert!(attr(link, "href").unwrap().starts_with("/?view=tag:"));
     }
     // The current tag is marked, only it.
-    let apple = tag_handle(&pool, "Apple").await;
+    let apple = tag_handle(&storage, "Apple").await;
     let page = send(
         &router,
         Call::get(&format!("/?view=tag:{apple}")).session(&token),
@@ -604,7 +596,7 @@ async fn pane_and_row_tag_links(pool: PgPool) {
     let chip = chip.split("</span>").next().unwrap();
     assert!(chip.ends_with(">Apple"), "{chip}");
     // The tag with only an old completed task is in the pane and has a view.
-    let cherry = tag_handle(&pool, "Cherry").await;
+    let cherry = tag_handle(&storage, "Cherry").await;
     let page = send(
         &router,
         Call::get(&format!("/?view=tag:{cherry}")).session(&token),
@@ -622,15 +614,15 @@ async fn pane_and_row_tag_links(pool: PgPool) {
             "href=\"/?view=tag:{cherry}\" aria-current=\"page\""
         ))
     );
-    let _ = complete_at;
 }
 
 /// TA001-A1, TA002-A5: hostile tag names inserted directly in the table are escaped
 /// text in the pane, the rows, the create form's chip in the tag view and the
 /// completed area, and appear in no attribute, `href`, `id` or URL.
-#[sqlx::test]
-async fn hostile_tag_names_are_escaped_text_only(pool: PgPool) {
-    let token = login(&pool).await;
+#[tokio::test]
+async fn hostile_tag_names_are_escaped_text_only() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
     // TA003: a name with `/` needs a parent (tags_parent_check), so the script
     // tag is not closed here.
     let names = [
@@ -641,19 +633,15 @@ async fn hostile_tag_names_are_escaped_text_only(pool: PgPool) {
     ];
     let mut handles = Vec::new();
     for (i, name) in names.iter().enumerate() {
-        let h = tagged(&pool, &format!("row {i}"), &[name]).await;
+        let h = tagged(&storage, &format!("row {i}"), &[name]).await;
         handles.push(h);
     }
-    let done = tagged(&pool, "completed row", &[names[0], names[1]]).await;
-    sqlx::query("UPDATE tasks SET completed_at = now() WHERE public_id = $1::uuid")
-        .bind(&done)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let router = super::app(&pool);
+    let done = tagged(&storage, "completed row", &[names[0], names[1]]).await;
+    complete_days_ago(&storage, &done, 0).await;
+    let router = super::app(&storage);
     let mut paths = vec!["/?view=all".to_owned(), "/".to_owned()];
     for name in names {
-        paths.push(format!("/?view=tag:{}", tag_handle(&pool, name).await));
+        paths.push(format!("/?view=tag:{}", tag_handle(&storage, name).await));
     }
     for path in paths {
         let page = send(&router, Call::get(&path).session(&token)).await;
@@ -689,5 +677,4 @@ async fn hostile_tag_names_are_escaped_text_only(pool: PgPool) {
             }
         }
     }
-    let _ = (handles, complete_at);
 }

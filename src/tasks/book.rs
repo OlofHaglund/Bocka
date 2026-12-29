@@ -1,5 +1,6 @@
 //! Tasks, tags, views and events without SQL (APP010, `design/storage.md` "The book").
-//! **Not used by the app yet:** the modules with SQL next to this one still are.
+//! The modules with SQL next to this one are no longer used by the app; only tests compare
+//! with them.
 //!
 //! A [`Book`] holds all records in memory. The rules are plain code on it, the same for the
 //! server and the devices. [`read`] and [`change`] load it in a transaction of the storage;
@@ -16,8 +17,8 @@ use super::{
 use crate::storage::{Read, StorageError, Table, Write, file::Storage};
 use records::{
     CustomView, DELETED_TASKS, DeletedTask, EVENT_TEMPLATES, EVENTS, Event, EventTemplate,
-    NOTIFICATIONS, Notification, SETTINGS, Settings, TAGS, TASK_TEMPLATES, TASKS, Tag, Task,
-    TaskTemplate, VIEWS,
+    NOTIFICATIONS, Notification, SETTINGS, SETTINGS_ID, Settings, TAGS, TASK_TEMPLATES, TASKS, Tag,
+    Task, TaskTemplate, VIEWS,
 };
 
 pub mod actions;
@@ -149,9 +150,6 @@ pub struct Book {
     /// The settings: one record, [`SETTINGS_ID`].
     settings: Records<Settings>,
 }
-
-/// The handle of the only record of the settings.
-const SETTINGS_ID: &str = "settings";
 
 impl Book {
     /// A book without anything, to fill from a backup.

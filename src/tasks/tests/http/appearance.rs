@@ -3,8 +3,8 @@
 //! sections of `/settings`, where the version is shown and where not, and the
 //! stylesheet's colour tokens.
 
+use crate::storage::file::Storage;
 use axum::http::StatusCode;
-use sqlx::PgPool;
 
 use super::{
     Call, login,
@@ -52,9 +52,10 @@ fn theme_of(html: &str) -> Option<String> {
 /// APP007-A1: the cookie maps to one of the three fixed words on `/`, `/settings`,
 /// `/login` and `/setup`, hostile values included, and no cookie text reaches the
 /// markup.
-#[sqlx::test]
-async fn the_theme_cookie_maps_to_a_fixed_word_on_every_page(pool: PgPool) {
-    let router = super::app(&pool);
+#[tokio::test]
+async fn the_theme_cookie_maps_to_a_fixed_word_on_every_page() {
+    let storage = Storage::in_memory();
+    let router = super::app(&storage);
     // `/setup` first: the instance is not set up yet.
     let mut pages: Vec<(&str, Option<String>)> = vec![("/setup", None)];
     for (cookie, want) in theme_cases() {
@@ -67,7 +68,7 @@ async fn the_theme_cookie_maps_to_a_fixed_word_on_every_page(pool: PgPool) {
     check_theme("/setup", "(none)", "system", &r.body);
     pages.clear();
 
-    let token = login(&pool).await;
+    let token = login(&storage).await;
     for (path, session) in [
         ("/", Some(token.clone())),
         ("/settings", Some(token.clone())),
@@ -142,10 +143,11 @@ fn settings_part(html: &str) -> &str {
 
 /// APP005 to APP007, APP009, EV005, TK016: `/settings` has nine sections in order, the notifications switch
 /// and the three theme radios with the current choice selected.
-#[sqlx::test]
-async fn settings_has_nine_sections_the_switch_and_the_theme_radios(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn settings_has_nine_sections_the_switch_and_the_theme_radios() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     for (cookie, checked) in [
         (None, "system"),
         (Some("theme=light"), "light"),
@@ -235,10 +237,15 @@ fn names_version(text: &str) -> bool {
 
 /// APP009-A2: the last section of `/settings`, "About", shows the version of the
 /// package, and nothing else on the page does.
-#[sqlx::test]
-async fn the_about_section_shows_the_version_of_the_package(pool: PgPool) {
-    let token = login(&pool).await;
-    let r = send(&super::app(&pool), Call::get("/settings").session(&token)).await;
+#[tokio::test]
+async fn the_about_section_shows_the_version_of_the_package() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let r = send(
+        &super::app(&storage),
+        Call::get("/settings").session(&token),
+    )
+    .await;
     assert_eq!(r.status, StatusCode::OK);
     let html = markup(&r.body);
     let (before, about) = html.rsplit_once("<section").unwrap();
@@ -253,8 +260,9 @@ async fn the_about_section_shows_the_version_of_the_package(pool: PgPool) {
 /// APP009-A1: without a login nothing tells the version: not the login and setup
 /// pages, `/healthz`, an unknown address or the redirect from `/settings`. No response
 /// header has it either, also not for the owner.
-#[sqlx::test]
-async fn the_version_is_only_shown_behind_the_login(pool: PgPool) {
+#[tokio::test]
+async fn the_version_is_only_shown_behind_the_login() {
+    let storage = Storage::in_memory();
     // The check itself works.
     for hit in [
         VERSION.to_owned(),
@@ -267,12 +275,12 @@ async fn the_version_is_only_shown_behind_the_login(pool: PgPool) {
         assert!(!names_version(&miss), "{miss}");
     }
 
-    let router = super::app(&pool);
+    let router = super::app(&storage);
     let mut replies = Vec::new();
     for (path, status) in [("/setup", 200), ("/healthz", 200)] {
         replies.push((path, status, send(&router, Call::get(path)).await));
     }
-    let token = login(&pool).await;
+    let token = login(&storage).await;
     for (path, status) in [
         ("/login", 200),
         ("/login?error=x", 200),

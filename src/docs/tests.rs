@@ -10,8 +10,8 @@
 
 use std::collections::HashSet;
 
+use crate::storage::file::Storage;
 use axum::http::{StatusCode, header};
-use sqlx::PgPool;
 
 use crate::auth::tests::harness::{
     Call, GUIDE_MARK, Reply, SECRET_MARK, SiteRoot, app, app_at, redirects_to, send,
@@ -62,11 +62,12 @@ fn is_fixed_404(label: &str, reply: &Reply) {
 /// `/doc` leads to `/doc/`, the first page, and a folder to its slash, where its
 /// `index.html` is shown. Pages, the search data, the script and the stylesheet answer
 /// 200 with their type, `private, no-store` (DOC001-A4).
-#[sqlx::test]
-async fn doc_leads_to_the_first_page_and_files_are_served(pool: PgPool) {
+#[tokio::test]
+async fn doc_leads_to_the_first_page_and_files_are_served() {
+    let storage = Storage::in_memory();
     let site = SiteRoot::new(true);
-    let token = login(&pool).await;
-    let router = app_at(&pool, &site.path);
+    let token = login(&storage).await;
+    let router = app_at(&storage, &site.path);
     for (from, to) in [
         ("/doc", "/doc/"),
         ("/doc/installation", "/doc/installation/"),
@@ -122,11 +123,12 @@ async fn doc_leads_to_the_first_page_and_files_are_served(pool: PgPool) {
 }
 
 /// Logged in, `HEAD` answers as `GET` without the body.
-#[sqlx::test]
-async fn head_with_a_login_answers_like_get(pool: PgPool) {
+#[tokio::test]
+async fn head_with_a_login_answers_like_get() {
+    let storage = Storage::in_memory();
     let site = SiteRoot::new(true);
-    let token = login(&pool).await;
-    let router = app_at(&pool, &site.path);
+    let token = login(&storage).await;
+    let router = app_at(&storage, &site.path);
     let get = send(&router, Call::get("/doc/tasks.html").session(&token)).await;
     let head = send(
         &router,
@@ -146,10 +148,11 @@ async fn head_with_a_login_answers_like_get(pool: PgPool) {
 /// DOC001-A3: logged out, `/doc`, the pages, the search data and unknown names lead
 /// to `/login` for `GET` and `HEAD`, also with a bad cookie, and before setup to
 /// `/setup`; the answer has no documentation and no version, and is not stored.
-#[sqlx::test]
-async fn without_a_login_there_is_no_documentation(pool: PgPool) {
+#[tokio::test]
+async fn without_a_login_there_is_no_documentation() {
+    let storage = Storage::in_memory();
     let site = SiteRoot::new(true);
-    let router = app_at(&pool, &site.path);
+    let router = app_at(&storage, &site.path);
     let paths = [
         "/doc",
         "/doc/",
@@ -164,7 +167,7 @@ async fn without_a_login_there_is_no_documentation(pool: PgPool) {
     let mut asked = 0;
     for target in ["/setup", "/login"] {
         if target == "/login" {
-            login(&pool).await;
+            login(&storage).await;
         }
         for path in paths {
             for method in ["GET", "HEAD"] {
@@ -184,11 +187,12 @@ async fn without_a_login_there_is_no_documentation(pool: PgPool) {
 
 /// DOC001-A3: the answers to `HEAD` without a login are all the same, so they tell
 /// neither the length of a page (and so the version) nor which pages there are.
-#[sqlx::test]
-async fn head_requests_without_a_login_tell_nothing(pool: PgPool) {
+#[tokio::test]
+async fn head_requests_without_a_login_tell_nothing() {
+    let storage = Storage::in_memory();
     let site = SiteRoot::new(true);
-    login(&pool).await;
-    let router = app_at(&pool, &site.path);
+    login(&storage).await;
+    let router = app_at(&storage, &site.path);
     let mut answers = HashSet::new();
     for path in [
         "/doc",
@@ -210,11 +214,12 @@ async fn head_requests_without_a_login_tell_nothing(pool: PgPool) {
 
 /// DOC001-A3: other methods are not redirected by the session layer; without a login
 /// they must still get nothing of the guide.
-#[sqlx::test]
-async fn other_methods_without_a_login_get_no_documentation(pool: PgPool) {
+#[tokio::test]
+async fn other_methods_without_a_login_get_no_documentation() {
+    let storage = Storage::in_memory();
     let site = SiteRoot::new(true);
-    login(&pool).await;
-    let router = app_at(&pool, &site.path);
+    login(&storage).await;
+    let router = app_at(&storage, &site.path);
     for method in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"] {
         for path in ["/doc", "/doc/tasks.html", "/doc/assets/js/search-data.json"] {
             let reply = send(&router, call_with(method, path)).await;
@@ -228,11 +233,12 @@ async fn other_methods_without_a_login_get_no_documentation(pool: PgPool) {
 /// DOC001-A3, bug: `/doc/` (the first page) is not matched by the guide's route
 /// `/doc/{*path}` and falls to the app's static files, which answer every method; so
 /// a `POST` without a login gets the first page with the version.
-#[sqlx::test]
-async fn other_methods_on_the_first_page_without_a_login_get_nothing(pool: PgPool) {
+#[tokio::test]
+async fn other_methods_on_the_first_page_without_a_login_get_nothing() {
+    let storage = Storage::in_memory();
     let site = SiteRoot::new(true);
-    login(&pool).await;
-    let router = app_at(&pool, &site.path);
+    login(&storage).await;
+    let router = app_at(&storage, &site.path);
     for method in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"] {
         let reply = send(&router, call_with(method, "/doc/")).await;
         assert!(
@@ -250,11 +256,12 @@ async fn other_methods_on_the_first_page_without_a_login_get_nothing(pool: PgPoo
 /// folder, absolute paths, encoded slashes and dot segments that only the file service
 /// sees, markup, NUL and bytes that are not text are the fixed 404, which never
 /// repeats the name and never has the text of another file.
-#[sqlx::test]
-async fn hostile_names_are_the_fixed_404(pool: PgPool) {
+#[tokio::test]
+async fn hostile_names_are_the_fixed_404() {
+    let storage = Storage::in_memory();
     let site = SiteRoot::new(true);
-    let token = login(&pool).await;
-    let router = app_at(&pool, &site.path);
+    let token = login(&storage).await;
+    let router = app_at(&storage, &site.path);
     for path in [
         "/doc/nope",
         "/doc/nope.html",
@@ -318,11 +325,12 @@ fn too_long_names() -> Vec<String> {
 
 /// DOC001-A1, A2: a name too long for the file system is refused without anything
 /// of the guide or of the name.
-#[sqlx::test]
-async fn too_long_names_tell_nothing(pool: PgPool) {
+#[tokio::test]
+async fn too_long_names_tell_nothing() {
+    let storage = Storage::in_memory();
     let site = SiteRoot::new(true);
-    let token = login(&pool).await;
-    let router = app_at(&pool, &site.path);
+    let token = login(&storage).await;
+    let router = app_at(&storage, &site.path);
     for path in too_long_names() {
         let reply = send(&router, Call::get(&path).session(&token)).await;
         assert!(!reply.status.is_success(), "{path:.40}: {}", reply.status);
@@ -333,11 +341,12 @@ async fn too_long_names_tell_nothing(pool: PgPool) {
 
 /// DOC001-A1, A2, bug: a name too long for the file system is a 500 from the file
 /// service (an error of the operating system), not the fixed 404.
-#[sqlx::test]
-async fn too_long_names_are_the_fixed_404(pool: PgPool) {
+#[tokio::test]
+async fn too_long_names_are_the_fixed_404() {
+    let storage = Storage::in_memory();
     let site = SiteRoot::new(true);
-    let token = login(&pool).await;
-    let router = app_at(&pool, &site.path);
+    let token = login(&storage).await;
+    let router = app_at(&storage, &site.path);
     for path in too_long_names() {
         let reply = send(&router, Call::get(&path).session(&token)).await;
         is_fixed_404(&path, &reply);
@@ -349,11 +358,12 @@ async fn too_long_names_are_the_fixed_404(pool: PgPool) {
 /// Note: the story's "Validation checks" line lists them with the fixed text; the
 /// mitigation (and `src/auth/middleware.rs`) answers them with an empty 404 earlier,
 /// which is what is tested here.
-#[sqlx::test]
-async fn dot_segments_are_404_before_the_guide(pool: PgPool) {
+#[tokio::test]
+async fn dot_segments_are_404_before_the_guide() {
+    let storage = Storage::in_memory();
     let site = SiteRoot::new(true);
-    let token = login(&pool).await;
-    let router = app_at(&pool, &site.path);
+    let token = login(&storage).await;
+    let router = app_at(&storage, &site.path);
     for path in [
         "/doc/../Cargo.toml",
         "/doc/../secret.txt",
@@ -385,11 +395,12 @@ async fn dot_segments_are_404_before_the_guide(pool: PgPool) {
 /// DOC001-A4: without a built guide (no `doc/` in the site root) every name is the
 /// fixed 404, also `/doc` and `/doc/`, and the files of the site root are not served
 /// under `/doc`.
-#[sqlx::test]
-async fn without_a_built_guide_every_name_is_the_fixed_404(pool: PgPool) {
+#[tokio::test]
+async fn without_a_built_guide_every_name_is_the_fixed_404() {
+    let storage = Storage::in_memory();
     let site = SiteRoot::new(false);
-    let token = login(&pool).await;
-    let router = app_at(&pool, &site.path);
+    let token = login(&storage).await;
+    let router = app_at(&storage, &site.path);
     for path in [
         "/doc",
         "/doc/index.html",
@@ -406,11 +417,12 @@ async fn without_a_built_guide_every_name_is_the_fixed_404(pool: PgPool) {
 
 /// DOC001-A4, bug: without a built guide `/doc/` is the app's own "Page not found."
 /// page, not the guide's fixed 404 (the same cause as above).
-#[sqlx::test]
-async fn without_a_built_guide_the_first_page_is_the_fixed_404(pool: PgPool) {
+#[tokio::test]
+async fn without_a_built_guide_the_first_page_is_the_fixed_404() {
+    let storage = Storage::in_memory();
     let site = SiteRoot::new(false);
-    let token = login(&pool).await;
-    let router = app_at(&pool, &site.path);
+    let token = login(&storage).await;
+    let router = app_at(&storage, &site.path);
     let reply = send(&router, Call::get("/doc/").session(&token)).await;
     is_fixed_404("/doc/", &reply);
 }
@@ -420,10 +432,11 @@ async fn without_a_built_guide_the_first_page_is_the_fixed_404(pool: PgPool) {
 /// About in the settings links to `/doc` once, as an address outside the client-side
 /// router (`rel="external"`). The link in the left pane is tested in
 /// `tasks/tests/http/templates.rs`.
-#[sqlx::test]
-async fn the_settings_link_to_the_documentation(pool: PgPool) {
-    let token = login(&pool).await;
-    let reply = send(&app(&pool), Call::get("/settings").session(&token)).await;
+#[tokio::test]
+async fn the_settings_link_to_the_documentation() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let reply = send(&app(&storage), Call::get("/settings").session(&token)).await;
     assert_eq!(reply.status, StatusCode::OK);
     let about = reply
         .body

@@ -3,25 +3,26 @@
 //! page (pane, header, markers, prefill, unknown handles) and the escaping of the
 //! event name. Database-level rules are in `events.rs`.
 
+use crate::auth::tests::data::{
+    NOW, UNKNOWN, add, create, create_event, create_view, due_of, insert_tag, link, one_event,
+    seed_events, seed_views, view_form,
+};
+use crate::storage::file::Storage;
 use axum::http::{StatusCode, header};
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
 use super::{
     BAD_ORIGINS, Call, api, enc, invalid_cookies, login,
     pages::{attr, markup, tag_with, tags},
     send, world,
 };
+use crate::clock::{self, SECOND};
 use crate::tasks::{
     api::ListTasks,
+    book::create::NewTask,
     event_api::{CreateEvent, ListRecurringTasks},
     messages::task_error_message,
     recurrence::RecurFields,
-    service::{NewTask, create},
-    tests::{
-        NOW, UNKNOWN, add, insert_tag, link,
-        views::{seed_events, seed_views},
-    },
 };
 
 const WEEKLY: RecurFields<'static> = RecurFields {
@@ -54,43 +55,19 @@ fn read(path: &str, body: impl Into<String>, token: &str) -> Call<'static> {
 }
 
 /// A recurring weekly task due `due`; returns its handle.
-async fn weekly(pool: &PgPool, title: &str, due: &str) -> String {
-    let id = create(
-        pool,
-        &NewTask {
-            title,
-            due,
-            start: "",
-            tags: "",
-            recur: WEEKLY,
-            remind: "",
-        },
-        Some(NOW),
-    )
-    .await
-    .unwrap();
-    sqlx::query_scalar("SELECT public_id::text FROM tasks WHERE id = $1")
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-/// `world` plus the event tables.
-async fn ev_world(pool: &PgPool) -> String {
-    let c: (i64, i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM events), (SELECT count(*) FROM event_tags),
-                (SELECT count(*) FROM event_pauses)",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    format!("{} {c:?}", world(pool).await)
+async fn weekly(storage: &Storage, title: &str, due: &str) -> String {
+    let new = NewTask {
+        title,
+        due,
+        recur: WEEKLY,
+        ..NewTask::default()
+    };
+    create(storage, &new, NOW).await
 }
 
 /// Creates an event directly and returns its handle. It lies far ahead, so the pane never
 /// hides it as an old one (EV004).
-async fn direct_event(pool: &PgPool, name: &str, tag: &str, k: i64) -> String {
+async fn direct_event(storage: &Storage, name: &str, tag: &str, k: i64) -> String {
     let form = crate::tasks::events::EventForm {
         name,
         start: "2090-12-01",
@@ -98,20 +75,18 @@ async fn direct_event(pool: &PgPool, name: &str, tag: &str, k: i64) -> String {
         tags: tag,
         pauses: "",
     };
-    crate::tasks::event_store::create_event(pool, &form, Some(1_700_000_000 + k * 100))
-        .await
-        .unwrap()
-        .id
+    create_event(storage, &form, 1_700_000_000 + k * 100).await
 }
 
 /// EV001: `create_event` returns the event as JSON (id, name, dates, paused), it is
 /// stored with its tags and pauses, no database ids leak, and the page opens.
-#[sqlx::test]
-async fn create_event_returns_the_link_and_stores_it(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, tag) = insert_tag(&pool, "Trip").await;
-    let task = weekly(&pool, "trash", "2026-11-09").await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn create_event_returns_the_link_and_stores_it() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "Trip").await;
+    let task = weekly(&storage, "trash", "2026-11-09").await;
+    let router = super::app(&storage);
     let r = send(
         &router,
         api(
@@ -127,17 +102,9 @@ async fn create_event_returns_the_link_and_stores_it(pool: PgPool) {
     assert!(r.body.contains("\"name\":\"Holiday\""), "{}", r.body);
     assert!(r.body.contains("\"paused\":1"), "{}", r.body);
     assert!(!r.body.contains("user_id"));
-    let handle: String = sqlx::query_scalar("SELECT public_id::text FROM events")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let handle = one_event(&storage).await;
     assert!(r.body.contains(&handle));
-    let due: String =
-        sqlx::query_scalar("SELECT due_date::text FROM tasks WHERE public_id = $1::uuid")
-            .bind(&task)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let due = due_of(&storage, &task).await.unwrap();
     assert_eq!(due, "2026-11-16", "paused task moved after the end");
     let page = send(
         &router,
@@ -156,14 +123,15 @@ async fn create_event_returns_the_link_and_stores_it(pool: PgPool) {
 
 /// EV001-A1, A2: invalid values are 400 with their code (404 for a tag or task
 /// handle), nothing is written and the name is never echoed.
-#[sqlx::test]
-async fn invalid_events_are_rejected_with_codes_and_write_nothing(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, tag) = insert_tag(&pool, "T").await;
-    let plain = add(&pool, "plain", None, None).await.1;
-    let rec = weekly(&pool, "rec", "2026-11-09").await;
-    let before = ev_world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn invalid_events_are_rejected_with_codes_and_write_nothing() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "T").await;
+    let plain = add(&storage, "plain", None, None).await;
+    let rec = weekly(&storage, "rec", "2026-11-09").await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     let long = "n".repeat(51);
     let eleven: String = (1..=11)
         .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
@@ -215,16 +183,17 @@ async fn invalid_events_are_rejected_with_codes_and_write_nothing(pool: PgPool) 
     // Missing fields are a client error, nothing written.
     let r = send(&router, api(CreateEvent::PATH, "name=v", &token)).await;
     assert_ne!(r.status, StatusCode::OK, "{}", r.body);
-    assert_eq!(ev_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// EV001-A2: a name used by a custom view (any case) is 400 `view_name_taken`,
 /// and the other way round.
-#[sqlx::test]
-async fn name_collision_with_a_custom_view_over_http(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, tag) = insert_tag(&pool, "T").await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn name_collision_with_a_custom_view_over_http() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "T").await;
+    let router = super::app(&storage);
     let view_body = |name: &str| {
         format!(
             "name={}&match_mode=all&tags=&start_from=&start_to=&due_from=2026-11-01&due_to=&window_basis=&window_days=",
@@ -264,7 +233,7 @@ async fn name_collision_with_a_custom_view_over_http(pool: PgPool) {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let after = ev_world(&pool).await;
+    let after = world(&storage).await;
     let r = send(
         &router,
         api(
@@ -278,18 +247,19 @@ async fn name_collision_with_a_custom_view_over_http(pool: PgPool) {
         (r.status, r.body.as_str()),
         (StatusCode::BAD_REQUEST, "ServerError|view_name_taken")
     );
-    assert_eq!(ev_world(&pool).await, after);
+    assert_eq!(world(&storage).await, after);
 }
 
 /// EV001-A3: a foreign, `null` or missing `Origin` is 403 `origin` and nothing is
 /// written (not even the move of a paused task).
-#[sqlx::test]
-async fn foreign_or_missing_origin_writes_nothing(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, tag) = insert_tag(&pool, "T").await;
-    let task = weekly(&pool, "trash", "2026-11-09").await;
-    let before = ev_world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn foreign_or_missing_origin_writes_nothing() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "T").await;
+    let task = weekly(&storage, "trash", "2026-11-09").await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     for origin in BAD_ORIGINS {
         let r = send(
             &router,
@@ -304,18 +274,19 @@ async fn foreign_or_missing_origin_writes_nothing(pool: PgPool) {
         assert_eq!(r.status, StatusCode::FORBIDDEN, "{origin:?}");
         assert_eq!(r.body, "ServerError|origin", "{origin:?}");
     }
-    assert_eq!(ev_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// EV001-A3: without a valid session `create_event` is 401 and writes nothing,
 /// `list_recurring_tasks` is 401 with no data.
-#[sqlx::test]
-async fn no_session_writes_and_reads_nothing(pool: PgPool) {
-    let (_, tag) = insert_tag(&pool, "T").await;
-    let task = weekly(&pool, "TOPSECRET-RECURRING", "2026-11-09").await;
-    let cookies = invalid_cookies(&pool).await;
-    let before = ev_world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn no_session_writes_and_reads_nothing() {
+    let storage = Storage::in_memory();
+    let tag = insert_tag(&storage, "T").await;
+    let task = weekly(&storage, "TOPSECRET-RECURRING", "2026-11-09").await;
+    let cookies = invalid_cookies(&storage).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     for cookie in cookies {
         let mut call = Call::post(
             CreateEvent::PATH,
@@ -336,18 +307,19 @@ async fn no_session_writes_and_reads_nothing(pool: PgPool) {
         assert_eq!(r.body, "ServerError|unauthenticated", "{cookie:?}");
         assert!(!r.body.contains("TOPSECRET"));
     }
-    assert_eq!(ev_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// EV001: `list_recurring_tasks` returns the active recurring tasks with title and
 /// rule text, nothing else.
-#[sqlx::test]
-async fn list_recurring_tasks_returns_the_checklist(pool: PgPool) {
-    let token = login(&pool).await;
-    let h = weekly(&pool, "Water plants", "2026-11-09").await;
-    add(&pool, "plain-task", None, None).await;
+#[tokio::test]
+async fn list_recurring_tasks_returns_the_checklist() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = weekly(&storage, "Water plants", "2026-11-09").await;
+    add(&storage, "plain-task", None, None).await;
     let r = send(
-        &super::app(&pool),
+        &super::app(&storage),
         read(ListRecurringTasks::PATH, "", &token),
     )
     .await;
@@ -364,11 +336,12 @@ async fn list_recurring_tasks_returns_the_checklist(pool: PgPool) {
 
 /// EV001-A5: the 6th view-or-event within a minute is 400 `view_rate`; the 101st event
 /// is 400 `event_limit`, and its message names the number.
-#[sqlx::test]
-async fn limits_over_http(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, tag) = insert_tag(&pool, "T").await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn limits_over_http() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "T").await;
+    let router = super::app(&storage);
     for i in 0..5 {
         let r = send(
             &router,
@@ -394,8 +367,8 @@ async fn limits_over_http(pool: PgPool) {
         (r.status, r.body.as_str()),
         (StatusCode::BAD_REQUEST, "ServerError|view_rate")
     );
-    seed_events(&pool, 95).await;
-    let before = ev_world(&pool).await;
+    seed_events(&storage, 95).await;
+    let before = world(&storage).await;
     let r = send(
         &router,
         api(
@@ -409,7 +382,7 @@ async fn limits_over_http(pool: PgPool) {
         (r.status, r.body.as_str()),
         (StatusCode::BAD_REQUEST, "ServerError|event_limit")
     );
-    assert_eq!(ev_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
     let text = task_error_message("event_limit");
     assert!(text.contains("100 events"), "{text}");
     let page = send(&router, Call::get("/?error=event_limit").session(&token)).await;
@@ -418,16 +391,14 @@ async fn limits_over_http(pool: PgPool) {
 
 /// EV001-A5: the home page and an event page open with 100 events and 20 views, all of
 /// them in the pane.
-#[sqlx::test]
-async fn pages_render_with_100_events(pool: PgPool) {
-    let token = login(&pool).await;
-    seed_events(&pool, 100).await;
-    seed_views(&pool, 20).await;
-    let router = super::app(&pool);
-    let one: String = sqlx::query_scalar("SELECT public_id::text FROM events LIMIT 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+#[tokio::test]
+async fn pages_render_with_100_events() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    seed_events(&storage, 100).await;
+    seed_views(&storage, 20).await;
+    let router = super::app(&storage);
+    let one = one_event(&storage).await;
     for path in ["/".to_owned(), format!("/?view=event:{one}")] {
         let page = send(&router, Call::get(&path).session(&token)).await;
         assert_eq!(page.status, StatusCode::OK, "{path}");
@@ -445,20 +416,17 @@ async fn pages_render_with_100_events(pool: PgPool) {
 /// the Views list, each an `<a href="/?view=event:<uuid>">` with the name as text
 /// and the dates; `aria-current` marks the current one; the "Create new Event"
 /// button is next to "Create new View".
-#[sqlx::test]
-async fn pane_lists_events_after_custom_views(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, tag) = insert_tag(&pool, "T").await;
-    let first = direct_event(&pool, "First event", &tag, 1).await;
-    sqlx::query(
-        "INSERT INTO views (name, name_key, match_mode, due_from, created_at)
-         VALUES ('Custom one', 'custom one', 'all', DATE '2026-01-01', now())",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let second = direct_event(&pool, "Second event", &tag, 2).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn pane_lists_events_after_custom_views() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "T").await;
+    let first = direct_event(&storage, "First event", &tag, 1).await;
+    let mut view = view_form("Custom one");
+    view.due_from = "2026-01-01";
+    create_view(&storage, &view, clock::now() / SECOND).await;
+    let second = direct_event(&storage, "Second event", &tag, 2).await;
+    let router = super::app(&storage);
     for (path, current) in [
         ("/".to_owned(), "/?view=today".to_owned()),
         (
@@ -514,24 +482,25 @@ async fn pane_lists_events_after_custom_views(pool: PgPool) {
 /// the paused count; markers "No due date" / "Due date outside this phase" only for
 /// tasks with no due date or due on or after the start (none for earlier). All
 /// tasks are in the Before phase (EV001 phases), so they share its section's list.
-#[sqlx::test]
-async fn event_page_shows_tasks_header_and_markers(pool: PgPool) {
-    let token = login(&pool).await;
-    let (tag_id, tag) = insert_tag(&pool, "Trip").await;
-    let (other, _) = insert_tag(&pool, "Other").await;
+#[tokio::test]
+async fn event_page_shows_tasks_header_and_markers() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "Trip").await;
+    let other = insert_tag(&storage, "Other").await;
     for (title, due, tag) in [
-        ("TASK-EARLY", Some("2026-11-30"), tag_id),
-        ("TASK-ONSTART", Some("2026-12-01"), tag_id),
-        ("TASK-INSIDE", Some("2026-12-03"), tag_id),
-        ("TASK-NODUE", None, tag_id),
-        ("TASK-OTHERTAG", None, other),
+        ("TASK-EARLY", Some("2026-11-30"), &tag),
+        ("TASK-ONSTART", Some("2026-12-01"), &tag),
+        ("TASK-INSIDE", Some("2026-12-03"), &tag),
+        ("TASK-NODUE", None, &tag),
+        ("TASK-OTHERTAG", None, &other),
     ] {
-        let (id, _) = add(&pool, title, due, None).await;
-        link(&pool, id, tag).await;
+        let id = add(&storage, title, due, None).await;
+        link(&storage, id, tag).await;
     }
-    add(&pool, "TASK-UNTAGGED", None, None).await;
-    let r1 = weekly(&pool, "w1", "2027-03-01").await;
-    let r2 = weekly(&pool, "w2", "2027-03-01").await;
+    add(&storage, "TASK-UNTAGGED", None, None).await;
+    let r1 = weekly(&storage, "w1", "2027-03-01").await;
+    let r2 = weekly(&storage, "w2", "2027-03-01").await;
     let form = crate::tasks::events::EventForm {
         name: "Holiday",
         start: "2026-12-01",
@@ -539,11 +508,8 @@ async fn event_page_shows_tasks_header_and_markers(pool: PgPool) {
         tags: &tag,
         pauses: &format!("{r1} {r2}"),
     };
-    let h = crate::tasks::event_store::create_event(&pool, &form, None)
-        .await
-        .unwrap()
-        .id;
-    let router = super::app(&pool);
+    let h = create_event(&storage, &form, clock::now() / SECOND).await;
+    let router = super::app(&storage);
     let page = send(
         &router,
         Call::get(&format!("/?view=event:{h}")).session(&token),
@@ -592,12 +558,13 @@ async fn event_page_shows_tasks_header_and_markers(pool: PgPool) {
 
 /// EV001: `event:<unknown>`, `event:zzz` and malformed variants render the same
 /// page as Today, headers included, and `list_tasks` answers equally.
-#[sqlx::test]
-async fn unknown_event_handles_render_today(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, tag) = insert_tag(&pool, "T").await;
-    direct_event(&pool, "Real", &tag, 1).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn unknown_event_handles_render_today() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "T").await;
+    direct_event(&storage, "Real", &tag, 1).await;
+    let router = super::app(&storage);
     let today = send(&router, Call::get("/?view=today").session(&token)).await;
     let mut want = None;
     for v in [
@@ -632,10 +599,11 @@ async fn unknown_event_handles_render_today(pool: PgPool) {
 
 /// EV001-A2: hostile event names are escaped text nodes only: in no attribute,
 /// href, id, URL or the page title, in the pane and in the event header.
-#[sqlx::test]
-async fn hostile_event_names_are_escaped_text_only(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, tag) = insert_tag(&pool, "T").await;
+#[tokio::test]
+async fn hostile_event_names_are_escaped_text_only() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "T").await;
     let names = [
         "<script>alert(1)</script>",
         "\" onmouseover=x x=\"",
@@ -646,9 +614,9 @@ async fn hostile_event_names_are_escaped_text_only(pool: PgPool) {
     let mut handles = Vec::new();
     for (i, name) in names.iter().enumerate() {
         // Space the creations out so the rate limit does not apply.
-        handles.push(direct_event(&pool, name, &tag, i as i64).await);
+        handles.push(direct_event(&storage, name, &tag, i as i64).await);
     }
-    let router = super::app(&pool);
+    let router = super::app(&storage);
     let mut paths = vec!["/".to_owned(), "/?view=all".to_owned()];
     paths.extend(handles.iter().map(|h| format!("/?view=event:{h}")));
     for path in paths {
@@ -677,10 +645,11 @@ async fn hostile_event_names_are_escaped_text_only(pool: PgPool) {
 
 /// EV001: the create-event dialog is in the page with its fields (name, two dates,
 /// tag picker, a checklist host) and a Create button.
-#[sqlx::test]
-async fn create_event_dialog_has_its_controls(pool: PgPool) {
-    let token = login(&pool).await;
-    let page = send(&super::app(&pool), Call::get("/").session(&token)).await;
+#[tokio::test]
+async fn create_event_dialog_has_its_controls() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let page = send(&super::app(&storage), Call::get("/").session(&token)).await;
     let html = markup(&page.body);
     let start = html.find("<dialog aria-label=\"Event\"").expect("dialog");
     let dialog = html[start..].split("</dialog>").next().unwrap();
