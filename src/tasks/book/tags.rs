@@ -113,20 +113,8 @@ impl Book {
         names: &[String],
         now: i64,
     ) -> Result<Vec<String>, TaskError> {
-        // Main tags first, so a name that is also a parent of another keeps its spelling.
-        let mut spellings: Vec<&str> = names.iter().map(String::as_str).collect();
-        spellings.sort_by_key(|name| ancestor_names(name).len());
-        let mut missing: Vec<&str> = Vec::new();
-        for name in &spellings {
-            for part in ancestor_names(name).into_iter().chain([*name]) {
-                let key = name_key(part);
-                let is_new = self.tag_by_key(&key).is_none()
-                    && !missing.iter().any(|other| name_key(other) == key);
-                if is_new {
-                    missing.push(part);
-                }
-            }
-        }
+        let spellings: Vec<&str> = names.iter().map(String::as_str).collect();
+        let missing = self.missing_tags(&spellings);
         if !missing.is_empty() {
             self.check_new_tags(missing.len(), now)?;
         }
@@ -141,6 +129,26 @@ impl Book {
         }
         let ids = names.iter().map(|name| self.tag_by_key(&name_key(name)));
         Ok(ids.flatten().map(str::to_owned).collect())
+    }
+
+    /// The tags to create so that all of `names` exist, parents included and before their sub
+    /// tags.
+    pub(super) fn missing_tags<'a>(&self, names: &[&'a str]) -> Vec<&'a str> {
+        // Main tags first, so a name that is also a parent of another keeps its spelling.
+        let mut spellings = names.to_vec();
+        spellings.sort_by_key(|name| ancestor_names(name).len());
+        let mut missing: Vec<&'a str> = Vec::new();
+        for name in &spellings {
+            for part in ancestor_names(name).into_iter().chain([*name]) {
+                let key = name_key(part);
+                let is_new = self.tag_by_key(&key).is_none()
+                    && !missing.iter().any(|other| name_key(other) == key);
+                if is_new {
+                    missing.push(part);
+                }
+            }
+        }
+        missing
     }
 
     /// Checks that `count` more tags may be created now.

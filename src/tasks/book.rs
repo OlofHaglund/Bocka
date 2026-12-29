@@ -11,12 +11,20 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
     error::TaskError,
-    validation::{CalDate, parse_handle},
+    validation::{CalDate, RemindAt, parse_handle},
 };
 use crate::storage::{Read, StorageError, Table, Write, file::Storage};
-use records::{CustomView, EVENTS, Event, TAGS, TASKS, Tag, Task, VIEWS};
+use records::{
+    CustomView, DELETED_TASKS, DeletedTask, EVENTS, Event, NOTIFICATIONS, Notification, SETTINGS,
+    Settings, TAGS, TASKS, Tag, Task, VIEWS,
+};
 
+pub mod actions;
+pub mod check;
+pub mod completed;
 pub mod create;
+pub mod delete;
+pub mod edit;
 pub mod list;
 pub mod pins;
 pub mod records;
@@ -24,9 +32,12 @@ pub mod subtasks;
 pub mod tags;
 #[cfg(test)]
 mod tests;
+pub mod timers;
+pub mod titles;
 pub mod zone;
 
 /// The records of one table, by handle, with a note of which ones changed.
+#[derive(Clone)]
 pub struct Records<R: 'static> {
     /// Where they are stored.
     table: &'static Table<R>,
@@ -100,7 +111,9 @@ impl<R: Serialize + DeserializeOwned> Records<R> {
     }
 }
 
-/// All tasks, tags, views and events.
+/// All tasks, tags, views and events. After an error of a change it must be thrown away: the
+/// change may be half done.
+#[derive(Clone)]
 pub struct Book {
     /// The tasks.
     pub tasks: Records<Task>,
@@ -110,7 +123,16 @@ pub struct Book {
     pub views: Records<CustomView>,
     /// The events.
     pub events: Records<Event>,
+    /// Deleted tasks that can still be brought back, by undo token.
+    pub deleted_tasks: Records<DeletedTask>,
+    /// Notifications of actions that wait to be sent, by the handle of their task.
+    pub notifications: Records<Notification>,
+    /// The settings: one record, [`SETTINGS_ID`].
+    settings: Records<Settings>,
 }
+
+/// The handle of the only record of the settings.
+const SETTINGS_ID: &str = "settings";
 
 impl Book {
     /// Loads everything. A record that can't be read is an error: leaving it out would
@@ -121,6 +143,9 @@ impl Book {
             tags: Records::load(tx, &TAGS)?,
             views: Records::load(tx, &VIEWS)?,
             events: Records::load(tx, &EVENTS)?,
+            deleted_tasks: Records::load(tx, &DELETED_TASKS)?,
+            notifications: Records::load(tx, &NOTIFICATIONS)?,
+            settings: Records::load(tx, &SETTINGS)?,
         })
     }
 
@@ -129,7 +154,20 @@ impl Book {
         self.tasks.save(tx)?;
         self.tags.save(tx)?;
         self.views.save(tx)?;
-        self.events.save(tx)
+        self.events.save(tx)?;
+        self.deleted_tasks.save(tx)?;
+        self.notifications.save(tx)?;
+        self.settings.save(tx)
+    }
+
+    /// The settings, or their defaults.
+    pub fn settings(&self) -> Settings {
+        self.settings.get(SETTINGS_ID).cloned().unwrap_or_default()
+    }
+
+    /// Changes the settings.
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.settings.insert(SETTINGS_ID, settings);
     }
 
     /// The task named by a handle from a request; malformed and unknown handles are
@@ -179,6 +217,10 @@ pub async fn change<T: Send + 'static>(
 pub trait Calendar {
     /// The day of the moment `at` ([`crate::clock`]).
     fn day(&self, at: i64) -> CalDate;
+
+    /// The moment it is `time` on `day`. A time that the clocks skip is as long after the
+    /// skipped hour's start; one that comes twice is the second.
+    fn moment(&self, day: CalDate, time: RemindAt) -> i64;
 }
 
 /// The moment something happens, and the calendar that says which day it is.

@@ -1,476 +1,511 @@
-//! The same changes on the book and with SQL must have the same result: the same answer or
-//! error, and the same data and lists afterwards. New records get other handles, so those
-//! are compared by title or name.
+//! Random changes on the book and with SQL ([`super::pair`]), and the limits and rules for
+//! new records and connections.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use sqlx::PgPool;
 
 use super::{
     super::{
-        super::{
-            error::TaskError,
-            list, pin_store,
-            recurrence::RecurFields,
-            service::{InEvent, NewTask, create_in_event},
-            subtask_store, tag_store,
-            views::View,
-        },
+        super::{recurrence::add_days, validation::CalDate},
         Book,
         records::Task,
         zone::Zone,
     },
-    NOW, book_of, mirror, moment,
-    world::{Random, TAG_NAMES, When, fill},
-};
-use crate::{
-    clock::{self, SECOND},
-    storage::memory::Memory,
+    NOW, moment,
+    pair::{Change, Names, New, Pair},
+    world::{Random, TAG_NAMES, When, distinct_moments, fill},
 };
 
-/// A change. Tasks, tags, views and events are named by title or name; a name that doesn't
-/// exist is sent as it is, which is a malformed handle.
-#[derive(Debug, Clone)]
-enum Change {
-    /// Creates a task: title, due date, start date, tags, repeat rule, reminder, event, phase.
-    Create(Box<New>),
-    /// Adds a tag to a task: the task and the tag as typed.
-    AddTag(String, String),
-    /// Removes a tag from a task.
-    RemoveTag(String, String),
-    /// Creates a subtask: the parent and the title.
-    Subtask(String, String),
-    /// Connects a task to a parent; an empty parent makes it independent.
-    SetParent(String, String),
-    /// Pins or unpins `tag:<name>`, `custom:<name>`, `event:<name>` or a default view.
-    Pin(String, bool),
+/// A sorted copy of the names, so that a choice is the same for the same seed: the handles of
+/// new records are not.
+fn sorted<'a>(names: impl Iterator<Item = &'a String>) -> Vec<String> {
+    let mut names: Vec<String> = names.cloned().collect();
+    names.sort();
+    names
 }
 
-/// The values of a new task.
-#[derive(Debug, Clone, Default)]
-struct New {
-    title: String,
-    due: String,
-    start: String,
+/// Makes the random changes of one sequence.
+struct Changes<'a> {
+    random: &'a mut Random,
+    book: Book,
+    names: Names,
     tags: Vec<String>,
-    recur: &'static str,
-    weekday: &'static str,
-    until: String,
-    remind: &'static str,
-    event: String,
-    phase: &'static str,
+    events: Vec<String>,
+    today: CalDate,
+    /// The number of this change, for texts that no other has.
+    number: usize,
+    /// The number of deletes so far.
+    deletes: usize,
+    /// The latest change was a delete.
+    was_delete: bool,
 }
 
-impl New {
-    /// A task with only a title.
-    fn titled(title: impl Into<String>) -> Change {
-        Change::Create(Box::new(Self {
-            title: title.into(),
-            ..Self::default()
-        }))
+impl Changes<'_> {
+    /// The task called `name`.
+    fn task(&self, name: &str) -> Option<&Task> {
+        self.book.tasks.get(&self.names.id(name))
     }
-}
 
-/// The handles of a book by title or name, and the other way around.
-struct Names {
-    ids: BTreeMap<String, String>,
-    names: BTreeMap<String, String>,
-}
+    /// A random task, or sometimes a handle that no task has.
+    fn any_task(&mut self) -> String {
+        match self.random.chance(3) {
+            true => self.random.handle(),
+            false => self.random.pick(&self.names.tasks).clone(),
+        }
+    }
 
-impl Names {
-    /// The names in `book`.
-    fn of(book: &Book) -> Self {
-        let tasks = book.tasks.iter().map(|(id, task)| (id, &task.title));
-        let tags = book.tags.iter().map(|(id, tag)| (id, &tag.name));
-        let views = book.views.iter().map(|(id, view)| (id, &view.name));
-        let events = book.events.iter().map(|(id, event)| (id, &event.name));
-        let all = tasks.chain(tags).chain(views).chain(events);
-        let names: BTreeMap<String, String> = all
-            .map(|(id, name)| (id.to_owned(), name.clone()))
-            .collect();
-        let ids: BTreeMap<_, _> = names
+    /// A random task that `is_wanted`, mostly; any task if there is none.
+    fn task_that(&mut self, is_wanted: impl Fn(&Book, &str, &Task) -> bool) -> String {
+        let wanted: Vec<String> = self
+            .names
+            .tasks
             .iter()
-            .map(|(id, name)| (name.clone(), id.clone()))
+            .filter(|name| {
+                let task = self.task(name);
+                task.is_some_and(|task| is_wanted(&self.book, &self.names.id(name), task))
+            })
+            .cloned()
             .collect();
-        assert_eq!(ids.len(), names.len(), "the names must be different");
-        Self { ids, names }
-    }
-
-    /// The handle of what is called `name`, or `name` itself.
-    fn id(&self, name: &str) -> String {
-        self.ids.get(name).cloned().unwrap_or(name.to_owned())
-    }
-
-    /// The name of the handle `id`.
-    fn name(&self, id: &str) -> String {
-        self.names.get(id).cloned().expect("a known handle")
-    }
-
-    /// `text` with every handle replaced by its name.
-    fn readable(&self, text: &str) -> String {
-        let replace = |text: String, (id, name): (&String, &String)| text.replace(id, name);
-        self.names.iter().fold(text.to_owned(), replace)
-    }
-
-    /// The view named like `tag:<name>`.
-    fn view(&self, name: &str) -> View {
-        match name.split_once(':') {
-            Some((kind, name)) => View::parse(&format!("{kind}:{}", self.id(name))),
-            None => View::parse(name),
+        match wanted.is_empty() || self.random.chance(15) {
+            true => self.any_task(),
+            false => self.random.pick(&wanted).clone(),
         }
     }
-}
 
-/// Everything in a book, readable and without what differs on purpose: handles, and the
-/// microseconds between records created at the same moment.
-fn contents(book: &Book) -> BTreeSet<String> {
-    let names = Names::of(book);
-    let named = |ids: &[String]| ids.iter().map(|id| names.name(id)).collect::<BTreeSet<_>>();
-    let mut out = BTreeSet::new();
-    for (_, task) in book.tasks.iter() {
-        let phases = task
-            .phases
-            .iter()
-            .map(|(event, phase)| (names.name(event), *phase));
-        let task = Task {
-            created_at: task.created_at / SECOND,
-            parent: task.parent.as_ref().map(|parent| names.name(parent)),
-            tags: named(&task.tags).into_iter().collect(),
-            phases: phases.collect(),
-            ..task.clone()
-        };
-        out.insert(format!("{task:?}"));
-    }
-    for (_, tag) in book.tags.iter() {
-        let (at, pinned) = (tag.created_at / SECOND, tag.pinned_at.is_some());
-        out.insert(format!("tag {} {at} {pinned}", tag.name));
-    }
-    let pins = |name: &str, pinned: Option<i64>| format!("{name} {}", pinned.is_some());
-    out.extend(book.views.iter().map(|(_, v)| pins(&v.name, v.pinned_at)));
-    out.extend(book.events.iter().map(|(_, e)| pins(&e.name, e.pinned_at)));
-    out
-}
-
-/// The same data with and without SQL.
-struct Pair<'a> {
-    pool: &'a PgPool,
-    saved: Memory,
-}
-
-impl<'a> Pair<'a> {
-    /// The data that is in the test database now.
-    async fn new(pool: &'a PgPool) -> Self {
-        let saved = mirror(pool).await;
-        Self { pool, saved }
-    }
-
-    /// The book as saved.
-    fn book(&self) -> Book {
-        Book::load(&self.saved).unwrap()
-    }
-
-    /// Runs `change` at `now` (seconds) on both, checks that the answers are the same and
-    /// returns them: a readable text, or the error code.
-    async fn run(&mut self, change: &Change, now: i64) -> Result<String, &'static str> {
-        let sql_names = Names::of(&book_of(self.pool).await);
-        let sql = with_sql(self.pool, &sql_names, change, now).await;
-        let sql = match sql {
-            Ok(text) => Ok(Names::of(&book_of(self.pool).await).readable(&text)),
-            Err(error) => Err(error.code()),
-        };
-        let mut book = self.book();
-        let names = Names::of(&book);
-        let new = match with_book(&mut book, &names, change, now * SECOND) {
-            Ok(text) => {
-                book.save(&mut self.saved).unwrap();
-                Ok(Names::of(&book).readable(&text))
-            }
-            Err(error) => Err(error.code()),
-        };
-        assert_eq!(sql, new, "{change:?} at {now}");
-        sql
-    }
-
-    /// Checks that both have the same data and show the same for `view`.
-    async fn check(&self, view: &str, now: i64) {
-        let (old, new) = (book_of(self.pool).await, self.book());
-        let (old_names, new_names) = (Names::of(&old), Names::of(&new));
-        assert_eq!(contents(&old), contents(&new));
-        let sql = list::list(self.pool, old_names.view(view), "UTC", Some(now));
-        let sql = serde_json::to_string(&sql.await.unwrap()).unwrap();
-        let book = new.list(&new_names.view(view), moment(now, &Zone::or_utc(None)));
-        let book = serde_json::to_string(&book).unwrap();
-        assert_eq!(
-            old_names.readable(&sql),
-            new_names.readable(&book),
-            "{view}"
-        );
-    }
-}
-
-/// Calls `work` with the request values of a new task.
-macro_rules! with_new_task {
-    ($names:expr, $new:expr, |$task:ident, $in_event:ident| $work:expr) => {{
-        let tags: Vec<String> = $new.tags.iter().map(|tag| $names.id(tag)).collect();
-        let (tags, event) = (tags.join(" "), $names.id(&$new.event));
-        let $task = NewTask {
-            title: &$new.title,
-            due: &$new.due,
-            start: &$new.start,
-            tags: &tags,
-            recur: RecurFields {
-                recur: $new.recur,
-                weekday: $new.weekday,
-                until: &$new.until,
-                ..RecurFields::default()
-            },
-            remind: $new.remind,
-        };
-        let $in_event = InEvent {
-            event: &event,
-            phase: $new.phase,
-        };
-        $work
-    }};
-}
-
-/// The change with SQL; the answer has handles.
-async fn with_sql(
-    pool: &PgPool,
-    names: &Names,
-    change: &Change,
-    now: i64,
-) -> Result<String, TaskError> {
-    let id = |name: &str| names.id(name);
-    let at = Some(now);
-    Ok(match change {
-        Change::Create(new) => {
-            let task = with_new_task!(names, new, |task, in_event| {
-                create_in_event(pool, &task, &in_event, at).await?
-            });
-            sqlx::query_scalar("SELECT public_id::text FROM tasks WHERE id = $1")
-                .bind(task)
-                .fetch_one(pool)
-                .await?
-        }
-        Change::AddTag(task, tag) => {
-            format!(
-                "{:?}",
-                tag_store::add_task_tag(pool, &id(task), tag, at).await?
-            )
-        }
-        Change::RemoveTag(task, tag) => {
-            format!(
-                "{:?}",
-                tag_store::remove_task_tag(pool, &id(task), &id(tag)).await?
-            )
-        }
-        Change::Subtask(parent, title) => {
-            format!(
-                "{:?}",
-                subtask_store::create(pool, &id(parent), title, at).await?
-            )
-        }
-        Change::SetParent(task, parent) => {
-            format!(
-                "{:?}",
-                subtask_store::set_parent(pool, &id(task), &id(parent)).await?
-            )
-        }
-        Change::Pin(view, pinned) => {
-            pin_store::set_pinned(pool, &names.view(view), *pinned).await?;
-            String::new()
-        }
-    })
-}
-
-/// The change on the book; the answer has handles.
-fn with_book(
-    book: &mut Book,
-    names: &Names,
-    change: &Change,
-    now: i64,
-) -> Result<String, TaskError> {
-    let id = |name: &str| names.id(name);
-    Ok(match change {
-        Change::Create(new) => with_new_task!(names, new, |task, in_event| {
-            book.create_task_in_event(&task, &in_event, now)?
-        }),
-        Change::AddTag(task, tag) => format!("{:?}", book.add_task_tag(&id(task), tag, now)?),
-        Change::RemoveTag(task, tag) => format!("{:?}", book.remove_task_tag(&id(task), &id(tag))?),
-        Change::Subtask(parent, title) => {
-            format!("{:?}", book.create_subtask(&id(parent), title, now)?)
-        }
-        Change::SetParent(task, parent) => {
-            format!("{:?}", book.set_parent(&id(task), &id(parent))?)
-        }
-        Change::Pin(view, pinned) => {
-            // SQL always takes the real time here.
-            book.set_pinned(&names.view(view), *pinned, clock::now())?;
-            String::new()
-        }
-    })
-}
-
-/// A random change of what is in `book`, sometimes one that must be refused. The same for the
-/// same seed: the names are in order, because the handles of new records are not.
-fn random_change(random: &mut Random, book: &Book, number: i64) -> Change {
-    fn sorted<'a>(names: impl Iterator<Item = &'a String>) -> Vec<String> {
-        let mut names: Vec<String> = names.cloned().collect();
-        names.sort();
-        names
-    }
-    let names = sorted(book.tags.iter().map(|(_, tag)| &tag.name));
-    let events = sorted(book.events.iter().map(|(_, event)| &event.name));
-    let views = sorted(book.views.iter().map(|(_, view)| &view.name));
-    let tasks = sorted(book.tasks.iter().map(|(_, task)| &task.title));
-    let task = |random: &mut Random| match random.chance(4) {
-        true => random.handle(),
-        false => random.pick(&tasks).clone(),
-    };
-    // A tag as typed: a known name in some spelling, or a new one.
-    let typed = |random: &mut Random| {
-        let name = random.pick(&TAG_NAMES).to_string();
-        match random.between(0, 9) {
+    /// A tag as typed: a known name in some spelling, or a new one, or a wrong one.
+    fn typed_tag(&mut self) -> String {
+        let name = self.random.pick(&TAG_NAMES).to_string();
+        match self.random.between(0, 9) {
             0..=5 => name,
             6 => name.to_uppercase(),
-            7 => format!("new{}/Sub", random.between(0, 30)),
-            8 => format!("new{}", random.between(0, 30)),
-            _ => ["", "a//b", "a/b/c/d", "a b", &"x".repeat(31)][random.between(0, 4) as usize]
-                .to_owned(),
-        }
-    };
-    match random.between(0, 9) {
-        0..=2 => {
-            let mut title = format!("made {number}");
-            for _ in 0..random.between(0, 3) {
-                title += &format!(" #{}", typed(random));
+            7 => format!("new{}/Sub", self.random.between(0, 30)),
+            8 => format!("new{}", self.random.between(0, 30)),
+            _ => {
+                let wrong = ["", "a//b", "a/b/c/d", "a b", &"x".repeat(31)];
+                self.random.pick(&wrong).to_string()
             }
-            let days = [
-                "",
-                "",
-                "2026-06-14",
-                "2026-06-15",
-                "2026-06-16",
-                "2026-02-30",
-                "2101-01-01",
+        }
+    }
+
+    /// A title that no other task has, with some tags, or sometimes a wrong one.
+    fn title(&mut self, word: &str) -> String {
+        if self.random.chance(4) {
+            return self.random.pick(&["", "#a #b"]).to_string();
+        }
+        let mut title = format!("{word} {}", self.number);
+        for _ in 0..self.random.between(-1, 2) {
+            title += &format!(" #{}", self.typed_tag());
+        }
+        title
+    }
+
+    /// The day some days from today.
+    fn day(&mut self, from: i64, to: i64) -> String {
+        let days = self.random.between(from, to);
+        add_days(self.today, days).map_or(String::new(), |day| day.to_string())
+    }
+
+    /// Dates, a repeat rule and a reminder, sometimes ones that don't fit.
+    fn dates(&mut self) -> New {
+        let due = match self.random.between(0, 19) {
+            0..=5 => String::new(),
+            6 => self.random.pick(&["2026-02-30", "2101-01-01"]).to_string(),
+            7 => "2100-12-31".to_owned(),
+            _ => self.day(-2, 3),
+        };
+        let start = match self.random.chance(30) {
+            true => self.day(-3, 1),
+            false => String::new(),
+        };
+        let (recur, n, unit, weekday) = *self.random.pick(&[
+            ("", "", "", ""),
+            ("", "", "", ""),
+            ("weekly", "", "", "15"),
+            ("monthly_last", "", "", ""),
+            ("interval", "1", "day", ""),
+            ("interval", "2", "week", ""),
+            ("after_done", "3", "day", ""),
+        ]);
+        let until = match self.random.chance(25) {
+            true => self.day(0, 9),
+            false => String::new(),
+        };
+        New {
+            due,
+            start,
+            recur,
+            n,
+            unit,
+            weekday,
+            until,
+            remind: self
+                .random
+                .pick(&["", "", "00:05", "08:30", "23:55", "08:31"]),
+            ..New::default()
+        }
+    }
+
+    /// Actions as the browser sends them, sometimes refused ones.
+    fn actions(&mut self) -> String {
+        if self.random.chance(6) {
+            let too_many = ["notify\t\t"; 11].join("\n");
+            let wrong = [
+                "delete\t\tx",
+                "create_task\t366\tx",
+                "change_title\t\tx #a",
+                "notify\t\tx",
+                "create_task",
+                &too_many,
             ];
-            let most = *random.pick(&[1, 1, 3, 11]);
-            let tags = random.some(&names, most);
-            let (recur, until) = *random.pick(&[
-                ("", ""),
-                ("", ""),
-                ("weekly", ""),
-                ("monthly_last", "2026-12-24"),
-                ("", "2026-12-24"),
-            ]);
-            Change::Create(Box::new(New {
-                title: if random.chance(5) {
-                    "#a #b".to_owned()
-                } else {
-                    title
-                },
-                due: random.pick(&days).to_string(),
-                start: random.pick(&["", "", "", "2026-06-15"]).to_string(),
-                tags,
-                recur,
-                weekday: if recur == "weekly" { "15" } else { "" },
-                until: until.to_owned(),
-                remind: random.pick(&["", "", "08:30", "08:31"]),
-                event: random.pick(&events).clone(),
-                phase: random.pick(&["", "before", "start_day", "during", "after", "never"]),
-            }))
+            return self.random.pick(&wrong).to_string();
         }
-        3..=4 => Change::AddTag(task(random), typed(random)),
-        5..=6 => {
-            // Mostly a tag the task has, so that tags become unused.
-            let task = task(random);
-            let of_task = book.tasks.iter().find(|(_, t)| t.title == task);
-            let on_task = of_task
-                .map(|(id, _)| book.tags_of_task(id))
-                .unwrap_or_default();
-            let tag = match on_task.is_empty() || random.chance(10) {
-                true => random.pick(&names).clone(),
-                false => random.pick(&on_task).name.clone(),
-            };
-            Change::RemoveTag(task, tag)
+        let count = self.random.between(0, 3);
+        let action = |line| match self.random.between(0, 5) {
+            0..=2 => {
+                let days = *self.random.pick(&["", "0", "3", "365"]);
+                let text = format!("act {}.{line}", self.number);
+                let tag = match self.random.between(0, 3) {
+                    0 => format!(" #{}", self.random.pick(&TAG_NAMES)),
+                    1 => format!(" #act{}/x", self.random.between(0, 9)),
+                    _ => String::new(),
+                };
+                format!("create_task\t{days}\t{text}{tag}")
+            }
+            3..=4 => format!("change_title\t\tturned {}.{line}", self.number),
+            _ => "notify\t\t".to_owned(),
+        };
+        (0..count).map(action).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Checks a task: mostly an open one with the due date it has.
+    fn check(&mut self) -> Change {
+        let kind = self.random.between(0, 9);
+        let task = self.task_that(|book, id, task| match kind {
+            0..=4 => task.active_repeat().is_some() && task.completed_at.is_none(),
+            5..=7 => !task.actions.is_empty() || !book.subtasks_of(id).is_empty(),
+            _ => task.completed_at.is_none(),
+        });
+        let due = self.task(&task).and_then(|task| task.due);
+        let due = due.map_or(String::new(), |day| day.to_string());
+        let shown = match self.random.between(0, 19) {
+            0 => String::new(),
+            1 => self.day(-1, 1),
+            _ => due,
+        };
+        Change::Check(task, shown, self.random.chance(80))
+    }
+
+    /// A change of the tags, connections and pins, or a new task.
+    fn of_records(&mut self) -> Change {
+        match self.random.between(0, 9) {
+            0..=2 => {
+                let most = *self.random.pick(&[1, 1, 3, 11]);
+                let new = New {
+                    title: self.title("made"),
+                    tags: self.random.some(&self.tags, most),
+                    event: self.random.pick(&self.events).clone(),
+                    phase: self.random.pick(&[
+                        "",
+                        "before",
+                        "start_day",
+                        "during",
+                        "after",
+                        "never",
+                    ]),
+                    ..self.dates()
+                };
+                Change::Create(Box::new(new))
+            }
+            3..=4 => Change::AddTag(self.any_task(), self.typed_tag()),
+            5..=6 => {
+                // Mostly a tag the task has, so that tags become unused.
+                let task = self.any_task();
+                let on_task = self.book.tags_of_task(&self.names.id(&task));
+                let tag = match on_task.is_empty() || self.random.chance(10) {
+                    true => self.random.pick(&self.tags).clone(),
+                    false => self.random.pick(&on_task).name.clone(),
+                };
+                Change::RemoveTag(task, tag)
+            }
+            7 => Change::Subtask(self.any_task(), self.title("made")),
+            8 => {
+                let parent = match self.random.chance(70) {
+                    true => self.any_task(),
+                    false => String::new(),
+                };
+                Change::SetParent(self.any_task(), parent)
+            }
+            _ => {
+                let views = sorted(self.book.views.iter().map(|(_, view)| &view.name));
+                let view = match self.random.between(0, 9) {
+                    0 => "today".to_owned(),
+                    1 => format!("tag:{}", self.random.handle()),
+                    2 => format!("event:{}", self.random.handle()),
+                    3..=5 => format!("tag:{}", self.random.pick(&self.tags)),
+                    6..=7 => format!("custom:{}", self.random.pick(&views)),
+                    _ => format!("event:{}", self.random.pick(&self.events)),
+                };
+                Change::Pin(view, self.random.chance(60))
+            }
         }
-        7 => Change::Subtask(task(random), format!("made {number} #{}", typed(random))),
-        8 => {
-            let parent = match random.chance(70) {
-                true => task(random),
-                false => String::new(),
-            };
-            Change::SetParent(task(random), parent)
+    }
+
+    /// A change of what the detail view shows.
+    fn of_details(&mut self) -> Change {
+        match self.random.between(0, 11) {
+            0 => Change::Title(self.any_task(), self.title("typed")),
+            1 => {
+                // The title it has; an action's change of it still counts as one.
+                let task = self.task_that(|_, _, task| task.original_title.is_some());
+                let title = self.task(&task).map(|task| task.title.clone());
+                Change::Title(task, title.unwrap_or_default())
+            }
+            2 => {
+                let long = "x".repeat(2001);
+                let texts = ["", " a *text*\r\n", long.as_str()];
+                let text = self.random.pick(&texts).to_string();
+                Change::Description(self.any_task(), text)
+            }
+            3..=5 => Change::Dates(self.any_task(), Box::new(self.dates())),
+            6..=8 => {
+                let task = self.task_that(|book, id, task| {
+                    let is_family = task.parent.is_some() || !book.subtasks_of(id).is_empty();
+                    is_family || task.active_repeat().is_some()
+                });
+                let trigger = match self.random.between(0, 19) {
+                    0 => "never",
+                    1..=6 => "timer_ended",
+                    _ => "completed",
+                };
+                Change::Actions(task, trigger, self.actions())
+            }
+            _ => {
+                let event = match self.random.chance(5) {
+                    true => self.random.handle(),
+                    false => self.random.pick(&self.events).clone(),
+                };
+                let id = self.names.id(&event);
+                let task = self.task_that(|book, _, task| {
+                    let event = book.events.get(&id);
+                    event.is_some_and(|event| book.is_in_event(task, event))
+                });
+                let phases = ["before", "start_day", "during", "after", "never"];
+                Change::Phase(task, event, self.random.pick(&phases))
+            }
         }
-        _ => {
-            let view = match random.between(0, 9) {
-                0 => "today".to_owned(),
-                1 => format!("tag:{}", random.handle()),
-                2 => format!("event:{}", random.handle()),
-                3..=5 => format!("tag:{}", random.pick(&names)),
-                6..=7 => format!("custom:{}", random.pick(&views)),
-                _ => format!("event:{}", random.pick(&events)),
-            };
-            Change::Pin(view, random.chance(60))
+    }
+
+    /// Any change.
+    fn next(&mut self) -> Change {
+        // Later the token has mostly expired.
+        if self.was_delete && self.random.chance(60) {
+            return Change::Undo(self.deletes - 1);
+        }
+        match self.random.between(0, 99) {
+            0..=15 => self.of_records(),
+            16..=37 => self.of_details(),
+            38..=57 => self.check(),
+            58..=69 => {
+                let zone_free = self.random.chance(50);
+                Change::Uncheck(self.task_that(|book, id, task| {
+                    let made = |by: &str| {
+                        let mut tasks = book.tasks.iter();
+                        tasks.any(|(_, task)| {
+                            let by_it = task.created_by.as_ref().map(|c| c.undone_with.as_str());
+                            by_it == Some(by)
+                        })
+                    };
+                    match zone_free {
+                        true => made(id) || task.title_change.is_some(),
+                        false => task.completed_at.is_some() || task.last_completed_at.is_some(),
+                    }
+                }))
+            }
+            70..=73 => {
+                let to = match self.random.between(0, 9) {
+                    0..=4 => "tomorrow".to_owned(),
+                    5 => self
+                        .random
+                        .pick(&["", "2026-02-30", "2101-01-01"])
+                        .to_string(),
+                    _ => self.day(0, 9),
+                };
+                Change::Delay(self.any_task(), to)
+            }
+            74..=78 => {
+                let task = self.task_that(|_, _, task| !task.timer_actions.is_empty());
+                let minutes = ["1", "2", "5", "1440", "0", "1441", "x"];
+                Change::StartTimer(task, self.random.pick(&minutes))
+            }
+            79 => Change::StopTimer(self.task_that(|_, _, task| task.timer.is_some())),
+            80..=84 => Change::EndTimers,
+            85..=89 => {
+                let is_paused = self.random.chance(40);
+                Change::Delete(self.task_that(|book, id, task| match is_paused {
+                    true => !book.pauses_of(id).is_empty(),
+                    false => {
+                        let is_family = task.parent.is_some() || !book.subtasks_of(id).is_empty();
+                        is_family || task.created_by.is_some() || task.title_change.is_some()
+                    }
+                }))
+            }
+            90..=94 => Change::Undo(match self.random.chance(85) {
+                true => self.deletes.saturating_sub(1),
+                false => self.random.between(0, self.deletes as i64) as usize,
+            }),
+            95 => Change::Purge,
+            96 => Change::Keep(self.random.pick(&["month", "month", "never", "always"])),
+            _ => Change::RemoveOld,
         }
     }
 }
 
-/// Long random sequences of changes: the same answers, errors, data and lists.
-///
-/// The time never lies exactly a minute after an earlier change: records made at the same
-/// moment are a microsecond apart in the book, so there they leave the limit per minute that
-/// much later.
-async fn compare_sequences(pool: PgPool, seeds: std::ops::Range<u64>) {
-    let mut answers: BTreeMap<&str, usize> = BTreeMap::new();
+/// How long until the next change: mostly seconds, sometimes minutes, days or a month.
+fn pause(random: &mut Random) -> i64 {
+    match random.between(0, 99) {
+        0..=84 => random.between(1, 4),
+        85..=92 => random.between(20, 400),
+        93..=98 => random.between(6, 60) * 3600,
+        _ => random.between(20, 40) * 24 * 3600,
+    }
+}
+
+/// Long random sequences of changes in a time zone, one for each seed: the same answers, errors, data, lists,
+/// details, timers and completed tasks. `is_full` starts it close to the limits of open tasks
+/// and tags.
+async fn compare_sequences(
+    pool: PgPool,
+    seeds: std::ops::Range<u64>,
+    start: (&'static str, &str),
+    is_full: bool,
+) {
+    distinct_moments(&pool).await;
+    let mut answers = BTreeMap::new();
     for seed in seeds {
-        let mut random = Random::new(seed);
-        let when = When::at(&pool, "UTC", "2026-06-15 12:00:00").await;
-        fill(&pool, &mut random, &when, 30).await;
-        let mut pair = Pair::new(&pool).await;
-        let mut now = when.now;
-        let mut used = BTreeSet::new();
-        for number in 0..120 {
-            now += random.between(0, 2);
-            while used.contains(&(now - 60)) {
-                now += 1;
+        println!("seed {seed}");
+        compare_sequence(&pool, seed, start, is_full, &mut answers).await;
+    }
+    println!("{answers:#?}");
+    // Every kind of change must have succeeded at least once.
+    for kind in ["Check", "Uncheck", "Delete", "Undo", "Actions", "Title"] {
+        let done = format!("{kind} done");
+        assert!(answers.contains_key(&done), "never {done}: {answers:?}");
+    }
+}
+
+/// One of [`compare_sequences`]; counts the answers.
+async fn compare_sequence(
+    pool: &PgPool,
+    seed: u64,
+    start: (&'static str, &str),
+    is_full: bool,
+    answers: &mut BTreeMap<String, usize>,
+) {
+    let mut random = Random::new(seed);
+    let (zone, local) = start;
+    let when = When::at(pool, zone, local).await;
+    fill(pool, &mut random, &when, 30).await;
+    if is_full {
+        let open = "SELECT count(*) FROM tasks WHERE completed_at IS NULL";
+        let open: i64 = sqlx::query_scalar(open).fetch_one(pool).await.unwrap();
+        add_tasks(pool, 498 - open, "filler", false, 3000).await;
+        let tags = "SELECT count(*) FROM tags";
+        let tags: i64 = sqlx::query_scalar(tags).fetch_one(pool).await.unwrap();
+        add_tags(pool, 98 - tags, "filler", 9_000_000).await;
+    }
+    // In the app a rule only ends together with its task, and the removal of old tasks waits
+    // a day after the start.
+    sqlx::raw_sql(
+        "UPDATE task_recurrence r SET active = true FROM tasks t
+          WHERE t.id = r.task_id AND t.completed_at IS NULL;
+         UPDATE instance SET cleanup_after = NULL, keep_completed = 'month';
+         DELETE FROM deleted_tasks",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let mut pair = Pair::in_zone(pool, zone).await;
+    let calendar = Zone::named(zone).unwrap();
+    let mut now = when.now;
+    let mut was_delete = false;
+    let steps = if is_full { 110 } else { 220 };
+    for number in 0..steps {
+        now += pause(&mut random);
+        let book = pair.book();
+        let mut changes = Changes {
+            names: Names::of(&book),
+            tags: sorted(book.tags.iter().map(|(_, tag)| &tag.name)),
+            events: sorted(book.events.iter().map(|(_, event)| &event.name)),
+            book,
+            today: moment(now, &calendar).today(),
+            number,
+            deletes: pair.deletes(),
+            was_delete,
+            random: &mut random,
+        };
+        // First some actions and timers, so that the changes after them have something to do.
+        let change = match number {
+            0..25 => changes.of_details(),
+            _ => changes.next(),
+        };
+        let answer = pair.run(&change, now).await;
+        let kind = format!("{change:?}");
+        let kind = kind.split('(').next().unwrap();
+        was_delete = kind == "Delete" && answer.is_ok();
+        let answer = answer.err().unwrap_or("done");
+        *answers.entry(format!("{kind} {answer}")).or_default() += 1;
+        if number % 20 == 19 {
+            let book = pair.book();
+            let events = sorted(book.events.iter().map(|(_, event)| &event.name));
+            let event = random.pick(&events).clone();
+            for view in ["all", "today", "tomorrow", &format!("event:{event}")] {
+                pair.check(view, now).await;
             }
-            used.insert(now);
-            let change = random_change(&mut random, &pair.book(), number);
-            let answer = pair.run(&change, now).await;
-            *answers.entry(answer.err().unwrap_or("done")).or_default() += 1;
-            if number % 10 == 0 {
-                let book = pair.book();
-                let events: Vec<_> = book.events.iter().map(|(_, e)| e.name.clone()).collect();
-                pair.check("all", now).await;
-                pair.check(&format!("event:{}", random.pick(&events)), now)
-                    .await;
-            }
+            let mut tasks = random.shuffled(&Names::of(&book).tasks);
+            tasks.truncate(60);
+            pair.check_details(&tasks, now).await;
         }
-        pair.check("today", now).await;
-    }
-    // The changes that are refused must have been among them, too.
-    for code in ["done", "task_gone", "tag_gone", "tag_count", "tag_name"] {
-        assert!(answers.contains_key(code), "never {code}: {answers:?}");
     }
 }
 
-/// [`compare_sequences`], the first half.
+/// [`compare_sequences`] in UTC.
 #[sqlx::test]
-async fn random_changes_have_the_same_result_1(pool: PgPool) {
-    compare_sequences(pool, 100..104).await;
+async fn random_changes_have_the_same_result_in_utc(pool: PgPool) {
+    compare_sequences(pool, 1000..1002, ("UTC", "2026-06-15 12:00:00"), false).await;
 }
 
-/// [`compare_sequences`], the second half.
+/// [`compare_sequences`] 14 hours before UTC, just after midnight.
 #[sqlx::test]
-async fn random_changes_have_the_same_result_2(pool: PgPool) {
-    compare_sequences(pool, 200..204).await;
+async fn random_changes_have_the_same_result_far_east(pool: PgPool) {
+    let start = ("Pacific/Kiritimati", "2026-06-15 00:05:00");
+    compare_sequences(pool, 2000..2002, start, false).await;
+}
+
+/// [`compare_sequences`] 11 hours after UTC, just before midnight.
+#[sqlx::test]
+async fn random_changes_have_the_same_result_far_west(pool: PgPool) {
+    let start = ("Pacific/Pago_Pago", "2026-01-30 23:58:00");
+    compare_sequences(pool, 3000..3002, start, false).await;
+}
+
+/// [`compare_sequences`] over the end of summer time.
+#[sqlx::test]
+async fn random_changes_have_the_same_result_when_clocks_change(pool: PgPool) {
+    let start = ("America/St_Johns", "2026-10-30 22:00:00");
+    compare_sequences(pool, 4000..4002, start, false).await;
+}
+
+/// [`compare_sequences`] close to the limits.
+#[sqlx::test]
+async fn random_changes_have_the_same_result_at_the_limits(pool: PgPool) {
+    let start = ("Europe/Stockholm", "2026-11-08 13:00:00");
+    compare_sequences(pool, 5000..5002, start, true).await;
 }
 
 /// Adds `count` tasks called `{prefix} {i}`, one after the other from
 /// `hours` hours before [`NOW`].
-async fn add_tasks(pool: &PgPool, count: i64, prefix: &str, completed: bool, hours: i32) {
+pub async fn add_tasks(pool: &PgPool, count: i64, prefix: &str, completed: bool, hours: i32) {
     sqlx::query(
         "INSERT INTO tasks (title, created_at, completed_at)
          SELECT $1 || ' ' || g, to_timestamp($3) - $5 * interval '1 hour' + g * interval '1 second',
@@ -488,7 +523,7 @@ async fn add_tasks(pool: &PgPool, count: i64, prefix: &str, completed: bool, hou
 }
 
 /// Adds `count` main tags called `{prefix}{i}`, created `ago` seconds before [`NOW`].
-async fn add_tags(pool: &PgPool, count: i64, prefix: &str, ago: i64) {
+pub async fn add_tags(pool: &PgPool, count: i64, prefix: &str, ago: i64) {
     sqlx::query(
         "INSERT INTO tags (name, name_key, created_at)
          SELECT $1 || g, $1 || g, to_timestamp($3) FROM generate_series(1, $2::bigint) AS g",

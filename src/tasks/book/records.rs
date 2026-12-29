@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error};
 
 use super::super::{
+    actions::{Action, ActionKind},
     custom_views::{DateRange, MatchMode, WindowBasis},
     phases::Phase,
     recurrence::{RecurSpec, Rule},
@@ -26,6 +27,12 @@ pub const TAGS: Table<Tag> = Table::new("tags");
 pub const VIEWS: Table<CustomView> = Table::new("views");
 /// The events.
 pub const EVENTS: Table<Event> = Table::new("events");
+/// Deleted tasks that can still be brought back.
+pub const DELETED_TASKS: Table<DeletedTask> = Table::new("deleted_tasks");
+/// Notifications of actions that wait to be sent.
+pub const NOTIFICATIONS: Table<Notification> = Table::new("notifications");
+/// The settings.
+pub const SETTINGS: Table<Settings> = Table::new("settings");
 
 /// A task.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +64,18 @@ pub struct Task {
     pub repeat: Option<Repeat>,
     /// Its phase per event handle; no entry is [`Phase::Before`].
     pub phases: BTreeMap<String, Phase>,
+    /// What happens when it is checked, in order.
+    pub actions: Vec<Action>,
+    /// What happens when the time of its timer is up, in order.
+    pub timer_actions: Vec<Action>,
+    /// Its latest timer.
+    pub timer: Option<Timer>,
+    /// The title that comes back at the next occurrence, when an action changed it.
+    pub original_title: Option<String>,
+    /// The title change that an uncheck undoes.
+    pub title_change: Option<TitleChange>,
+    /// The check whose uncheck removes this task again.
+    pub created_by: Option<CreatedBy>,
 }
 
 impl Task {
@@ -64,6 +83,103 @@ impl Task {
     pub fn active_repeat(&self) -> Option<&Repeat> {
         self.repeat.as_ref().filter(|repeat| repeat.active)
     }
+
+    /// The task without what only matters while it is in use: a handled reminder, a running
+    /// timer (its length stays) and what the latest check did. This is what a deleted task
+    /// comes back with, and what is compared to see if the owner changed a task.
+    pub fn at_rest(&self) -> Self {
+        Self {
+            reminded_for: None,
+            timer: self
+                .timer
+                .as_ref()
+                .map(|timer| Timer::stopped(timer.minutes)),
+            title_change: None,
+            created_by: None,
+            ..self.clone()
+        }
+    }
+}
+
+/// The latest timer of a task: running, ended or stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timer {
+    /// The length in minutes.
+    pub minutes: i32,
+    /// When the time is up, while it runs.
+    pub ends_at: Option<i64>,
+    /// When the time was up, until the owner stops it or checks the task.
+    pub ended_at: Option<i64>,
+    /// The error code when its actions were refused.
+    pub failed: Option<String>,
+}
+
+impl Timer {
+    /// A timer that doesn't run.
+    pub fn stopped(minutes: i32) -> Self {
+        Self {
+            minutes,
+            ends_at: None,
+            ended_at: None,
+            failed: None,
+        }
+    }
+}
+
+/// How a check changed the title of a task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TitleChange {
+    /// The title before.
+    pub before: String,
+    /// [`Task::original_title`] before.
+    pub original_before: Option<String>,
+    /// The title after.
+    pub after: String,
+    /// The handle of the task whose uncheck undoes it.
+    pub undone_with: String,
+}
+
+/// The check that created a task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatedBy {
+    /// The handle of the task whose uncheck removes it.
+    pub undone_with: String,
+    /// The task as it was created ([`Task::at_rest`]): once changed, it stays.
+    pub as_created: Box<Task>,
+}
+
+/// A deleted task, for the undo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedTask {
+    /// When it was deleted.
+    pub deleted_at: i64,
+    /// The task and then its subtasks, with their handles.
+    pub tasks: Vec<(String, Task)>,
+    /// Their tags and the parents of those, with their handles.
+    pub tags: Vec<(String, Tag)>,
+    /// The handles of the events that paused it.
+    pub paused_by: Vec<String>,
+}
+
+/// A notification that waits to be sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notification {
+    /// The title of the task.
+    pub title: String,
+    /// The text below it.
+    pub body: String,
+    /// When the action ran.
+    pub created_at: i64,
+}
+
+/// The settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Completed tasks are never removed; otherwise after a month.
+    pub keep_completed: bool,
+    /// No completed task is removed before this time.
+    pub cleanup_after: Option<i64>,
 }
 
 /// The repeat rule of a task with its bookkeeping.
@@ -100,6 +216,14 @@ impl Repeat {
             unpaused_due: None,
             moved_due: None,
         }
+    }
+
+    /// Remembers that the task would be due on `unpaused` if no event paused it, while it is
+    /// due on `moved`. The same date twice forgets it: nothing was moved.
+    pub fn remember_move(&mut self, unpaused: CalDate, moved: CalDate) {
+        let is_moved = unpaused != moved;
+        self.unpaused_due = is_moved.then_some(unpaused);
+        self.moved_due = is_moved.then_some(moved);
     }
 }
 
@@ -162,13 +286,19 @@ pub struct Event {
     pub pinned_at: Option<i64>,
 }
 
-/// Stores a type as the word it already has, and refuses any other when reading.
+/// Stores a type as the word it already has, and refuses any other when reading. A value that
+/// could not be read again is refused when saving: one such record would make all unreadable.
 macro_rules! stored_as_word {
     ($type:ty, $word:expr, $parse:expr) => {
         impl Serialize for $type {
             fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
                 let word: fn(&$type) -> String = $word;
-                serializer.serialize_str(&word(self))
+                let parse: fn(&str) -> Option<$type> = $parse;
+                let word = word(self);
+                if parse(&word).as_ref() != Some(self) {
+                    return Err(serde::ser::Error::custom("unknown value"));
+                }
+                serializer.serialize_str(&word)
             }
         }
 
@@ -200,6 +330,12 @@ stored_as_word!(WindowBasis, |basis| basis.as_str().to_owned(), |word| {
         .into_iter()
         .find(|basis| basis.as_str() == word)
 });
+
+stored_as_word!(
+    ActionKind,
+    |kind| kind.as_str().to_owned(),
+    ActionKind::parse
+);
 
 /// Stored as its [`RecurSpec`], the form the browser gets too.
 impl Serialize for Rule {

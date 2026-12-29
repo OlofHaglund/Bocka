@@ -305,29 +305,28 @@ pub async fn fill(pool: &PgPool, random: &mut Random, when: &When, tasks: usize)
         }));
     }
     insert(pool, "tags", rows).await;
-    let repeating = fill_tasks(pool, random, when, tasks, &tag_ids).await;
+    let (tasks, repeating) = fill_tasks(pool, random, when, tasks, &tag_ids).await;
     fill_views(pool, random, when, &tag_ids).await;
-    fill_events(pool, random, when, &tag_ids, &numbers(tasks), &repeating).await;
+    fill_events(pool, random, when, &tag_ids, &tasks, &repeating).await;
 }
 
-/// Adds the tasks with their repeat rules and tags; returns the numbers of those that
-/// repeat.
+/// Adds the tasks with their repeat rules and tags; returns the numbers of all and of those
+/// that repeat. The number of a task is its time of creation, as in [`distinct_moments`].
 async fn fill_tasks(
     pool: &PgPool,
     random: &mut Random,
     when: &When,
     count: usize,
     tags: &[i64],
-) -> Vec<i64> {
-    let ids = numbers(count);
+) -> (Vec<i64>, Vec<i64>) {
+    let ids = created(random, when, count);
     let rules = rules();
     let (mut tasks, mut repeats, mut links) = (Vec::new(), Vec::new(), Vec::new());
     let mut repeating = Vec::new();
     // A random third can have subtasks, which can be older than their parent.
     let order = random.shuffled(&ids);
     let (parents, others) = order.split_at(count / 3);
-    let created = created(random, when, count);
-    for (id, at) in ids.iter().zip(created) {
+    for (number, id) in ids.iter().enumerate() {
         let today = when.today;
         let due = maybe_day(random, today, 75);
         let start = maybe_day(random, today, 40);
@@ -348,14 +347,18 @@ async fn fill_tasks(
             last_done = random.chance(75).then(|| completed(random, when));
             let spec = random.pick(&rules).to_spec();
             let moved = maybe_day(random, today, 10);
+            let until = maybe_day(random, today, 40);
+            let previous_due = maybe_day(random, today, 80);
+            let previous_start = maybe_day(random, today, 40);
+            let previous_start = previous_due.and_then(|due| Some(previous_start?.min(due)));
             repeating.push(*id);
             repeats.push(json!({
                 "task_id": id, "kind": spec.kind, "n": spec.n, "unit": spec.unit,
                 "weekday": spec.weekday, "month": spec.month, "day": spec.day,
                 "anchor": anchor.to_string(), "active": active,
-                "until": maybe_day(random, today, 40).map(|day| day.to_string()),
-                "prev_due_date": maybe_day(random, today, 80).map(|day| day.to_string()),
-                "prev_start_date": maybe_day(random, today, 40).map(|day| day.to_string()),
+                "until": until.map(|day| day.to_string()),
+                "prev_due_date": previous_due.map(|day| day.to_string()),
+                "prev_start_date": previous_start.map(|day| day.to_string()),
                 "unpaused_due_date": moved.map(|_| anchor.to_string()),
                 "moved_due_date": moved.map(|day| day.to_string()),
             }));
@@ -363,13 +366,13 @@ async fn fill_tasks(
         let remind = due.filter(|_| random.chance(40));
         let hour = random.between(0, 23);
         tasks.push(json!({
-            "id": id, "public_id": random.handle(), "title": format!("task {}", id + 1_000_000),
+            "id": id, "public_id": random.handle(), "title": format!("task {number}"),
             "description": random.chance(20).then_some("some *text*"),
             "due_date": due.map(|day| day.to_string()),
             "start_date": start.map(|day| day.to_string()),
             "remind_at": remind.map(|_| format!("{hour:02}:{:02}", 5 * (hour % 12))),
             "reminded_for": remind.filter(|_| random.chance(50)).map(|day| day.to_string()),
-            "created_at": time(at), "updated_at": time(at),
+            "created_at": time(*id), "updated_at": time(*id),
             "completed_at": done.map(time), "last_completed_at": last_done.map(time),
             "parent_id": parent,
         }));
@@ -384,7 +387,37 @@ async fn fill_tasks(
     insert(pool, "tasks", tasks).await;
     insert(pool, "task_recurrence", repeats).await;
     insert(pool, "task_tags", links).await;
-    repeating
+    (ids, repeating)
+}
+
+/// Gives new tasks and tags the times the book gives them: made at the same moment, they are
+/// a microsecond apart. A task gets that time as its number too, so that one that was deleted
+/// and brought back is again sorted where it was; with SQL alone it would come last among
+/// tasks of the same moment. Both are accepted differences (`design/storage.md`).
+pub async fn distinct_moments(pool: &PgPool) {
+    sqlx::raw_sql(
+        "CREATE FUNCTION distinct_moment() RETURNS trigger LANGUAGE plpgsql AS $$
+         DECLARE taken boolean;
+         BEGIN
+             LOOP
+                 EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I WHERE created_at = $1)',
+                                TG_TABLE_NAME) INTO taken USING NEW.created_at;
+                 EXIT WHEN NOT taken;
+                 NEW.created_at := NEW.created_at + interval '1 microsecond';
+             END LOOP;
+             IF TG_TABLE_NAME = 'tasks' THEN
+                 NEW.id := (extract(epoch FROM NEW.created_at) * 1000000)::bigint;
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER distinct_moment BEFORE INSERT ON tasks
+             FOR EACH ROW EXECUTE FUNCTION distinct_moment();
+         CREATE TRIGGER distinct_moment BEFORE INSERT ON tags
+             FOR EACH ROW EXECUTE FUNCTION distinct_moment();",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 /// Adds the custom views, also ones without any condition.

@@ -4,14 +4,17 @@
 //! The most important ones compare the [`Book`] with the modules with SQL it will replace:
 //! random data ([`world`]) is put in a test database, [`mirror`] copies it to a storage
 //! without SQL, and both must answer the same. By subject: [`lists`] (the home page's lists
-//! and the other reads), [`operations`] (random changes on both, and every limit),
-//! [`zones`] (time zones), [`stored`] (the text of the records) and [`saving`] (what is
+//! and the other reads), [`operations`] (random changes on both, and the limits of new
+//! records; [`pair`] runs a change on both), [`undoing`] (checking, timers, deleting and
+//! their undo at the limits), [`zones`] (time zones), [`stored`] (the text of the records) and [`saving`] (what is
 //! saved and when).
 
 mod lists;
 mod operations;
+mod pair;
 mod saving;
 mod stored;
+mod undoing;
 mod world;
 mod zones;
 
@@ -19,7 +22,7 @@ use sqlx::PgPool;
 
 use super::{
     Book, Moment,
-    records::{EVENTS, TAGS, TASKS, VIEWS},
+    records::{EVENTS, NOTIFICATIONS, SETTINGS, TAGS, TASKS, VIEWS},
     zone::Zone,
 };
 use crate::{clock::SECOND, storage::memory::Memory};
@@ -28,8 +31,9 @@ use crate::{clock::SECOND, storage::memory::Memory};
 const NOW: i64 = 1_794_139_200;
 
 /// Reads each table of the test database as the JSON of the records in the book: the
-/// handle and the record.
-const RECORDS: [(&str, &str); 4] = [
+/// handle and the record. How a task of an action looked at first has another form with SQL and
+/// is left empty: what counts is its effect. Deleted tasks are left out for the same reason.
+const RECORDS: [(&str, &str); 6] = [
     (
         TASKS.name(),
         "SELECT t.public_id::text, json_build_object(
@@ -53,7 +57,30 @@ const RECORDS: [(&str, &str); 4] = [
                       FROM task_recurrence r WHERE r.task_id = t.id),
                 'phases', COALESCE((SELECT json_object_agg(e.public_id, p.phase)
                                       FROM event_task_phases p JOIN events e ON e.id = p.event_id
-                                     WHERE p.task_id = t.id), '{}'))::text
+                                     WHERE p.task_id = t.id), '{}'),
+                'actions', COALESCE((SELECT json_agg(json_build_object('kind', a.kind,
+                            'text', a.text, 'days', a.days) ORDER BY a.position)
+                      FROM task_actions a
+                     WHERE a.task_id = t.id AND a.trigger = 'completed'), '[]'),
+                'timer_actions', COALESCE((SELECT json_agg(json_build_object('kind', a.kind,
+                            'text', a.text, 'days', a.days) ORDER BY a.position)
+                      FROM task_actions a
+                     WHERE a.task_id = t.id AND a.trigger = 'timer_ended'), '[]'),
+                'timer', (SELECT json_build_object('minutes', r.minutes,
+                        'ends_at', (extract(epoch FROM r.ends_at) * 1000000)::bigint,
+                        'ended_at', (extract(epoch FROM r.ended_at) * 1000000)::bigint,
+                        'failed', r.failed)
+                      FROM task_timers r WHERE r.task_id = t.id),
+                'original_title', (SELECT s.original FROM task_titles s WHERE s.task_id = t.id),
+                'title_change', (SELECT json_build_object('before', s.before_title,
+                        'original_before', s.before_original, 'after', s.after_title,
+                        'undone_with', c.public_id)
+                      FROM task_titles s JOIN tasks c ON c.id = s.checked_with
+                     WHERE s.task_id = t.id),
+                'created_by', (SELECT json_build_object('undone_with', c.public_id,
+                        'as_created', json_build_object())
+                      FROM action_created_tasks a JOIN tasks c ON c.id = a.checked_task_id
+                     WHERE a.task_id = t.id))::text
            FROM tasks t",
     ),
     (
@@ -90,6 +117,18 @@ const RECORDS: [(&str, &str); 4] = [
                 'created_at', (extract(epoch FROM e.created_at) * 1000000)::bigint,
                 'pinned_at', (extract(epoch FROM e.pinned_at) * 1000000)::bigint)::text
            FROM events e",
+    ),
+    (
+        NOTIFICATIONS.name(),
+        "SELECT t.public_id::text, json_build_object('title', n.title, 'body', n.body,
+                'created_at', (extract(epoch FROM n.created_at) * 1000000)::bigint)::text
+           FROM action_notifications n JOIN tasks t ON t.id = n.task_id",
+    ),
+    (
+        SETTINGS.name(),
+        "SELECT 'settings', json_build_object('keep_completed', keep_completed = 'never',
+                'cleanup_after', (extract(epoch FROM cleanup_after) * 1000000)::bigint)::text
+           FROM instance",
     ),
 ];
 

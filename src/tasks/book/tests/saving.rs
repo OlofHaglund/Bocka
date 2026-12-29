@@ -8,7 +8,7 @@ use super::{
             phases::Phase,
             recurrence::add_days,
             service::{MAX_ACTIVE_TASKS, NewTask},
-            validation::parse_date,
+            validation::{CalDate, RemindAt, parse_date},
             views::View,
         },
         Book, change, read,
@@ -93,6 +93,49 @@ async fn nothing_is_saved_after_an_error() {
     });
     assert_eq!(result.await.unwrap_err().code(), "tag_gone");
     assert_eq!(texts(&storage).await, before);
+}
+
+/// A record with a value that could not be read again is refused, and with it the whole
+/// change. The error has nothing of the record.
+#[tokio::test]
+async fn a_record_that_could_not_be_read_again_is_not_saved() {
+    let wrong_day = CalDate {
+        year: 1999,
+        month: 12,
+        day: 31,
+    };
+    let wrong_time = RemindAt { hour: 8, minute: 3 };
+    let wrong: [fn(&mut Task, CalDate, RemindAt); 3] = [
+        |task, day, _| task.start = Some(day),
+        |task, day, _| task.due = Some(day),
+        |task, _, time| task.remind_at = Some(time),
+    ];
+    let storage = Storage::in_memory();
+    change(&storage, |book| book.create_task(&titled("one #a"), AT))
+        .await
+        .unwrap();
+    let before = texts(&storage).await;
+    for make_wrong in wrong {
+        let spoil = move |book: &mut Book| {
+            let id = book.create_task(&titled("secret #b"), AT)?;
+            book.create_task(&titled("other #c"), AT)?;
+            make_wrong(book.tasks.get_mut(&id).unwrap(), wrong_day, wrong_time);
+            Ok::<_, TaskError>(())
+        };
+        let mut memory = Memory::default();
+        let mut book = Book::load(&memory).unwrap();
+        spoil(&mut book).unwrap();
+        let error = book.save(&mut memory).unwrap_err();
+        assert!(matches!(error, StorageError::Corrupt("tasks")), "{error}");
+        assert_eq!(error.to_string(), "a record in \"tasks\" can't be read");
+
+        let error = change(&storage, spoil).await.unwrap_err();
+        let shown = format!("{error} {error:?}");
+        for text in ["secret", "1999", "08:03"] {
+            assert!(!shown.contains(text), "{shown}");
+        }
+        assert_eq!(texts(&storage).await, before);
+    }
 }
 
 /// Reading saves nothing.

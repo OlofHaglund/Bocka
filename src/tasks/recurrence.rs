@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::validation::{CalDate, DATE_MAX, days_in_month, parse_date};
+use super::validation::{CalDate, DATE_MAX, DATE_MIN, days_in_month, parse_date};
 
 /// Longest `n` of an `interval` or `after_done` rule.
 pub const N_MAX: u32 = 365;
@@ -606,7 +606,7 @@ pub fn days_between(from: CalDate, to: CalDate) -> i64 {
 
 /// `date` moved by `months` months; a day past the end of the target month
 /// becomes its last day.
-fn add_months(date: CalDate, months: i64) -> Option<CalDate> {
+pub fn add_months(date: CalDate, months: i64) -> Option<CalDate> {
     let index = i64::from(date.year) * 12 + i64::from(date.month) - 1 + months;
     let year = i32::try_from(index.div_euclid(12)).ok()?;
     let month = index.rem_euclid(12) as u32 + 1;
@@ -806,13 +806,14 @@ pub fn settled_due(
 }
 
 /// The start date that goes with a new due date: the same number of days before
-/// it as before the old one. `None` when there is no start date or the result
-/// does not fit.
+/// it as before the old one, but not before 2000-01-01: a rule that counts from the
+/// day of the check can move a task to an earlier date. `None` when there is no start
+/// date or the result does not fit.
 pub fn shifted_start(
     old_due: CalDate,
     old_start: Option<CalDate>,
     new_due: CalDate,
 ) -> Option<CalDate> {
     let distance = to_days(old_due) - to_days(old_start?);
-    add_days(new_due, -distance)
+    add_days(new_due, -distance).map(|start| start.max(DATE_MIN))
 }

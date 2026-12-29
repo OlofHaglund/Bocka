@@ -8,20 +8,42 @@ use serde::{Serialize, de::DeserializeOwned};
 use super::{
     super::{
         super::{
+            actions::{Action, ActionKind},
             custom_views::{DateRange, MatchMode, WindowBasis},
             phases::Phase,
             recurrence::Rule,
             validation::{CalDate, RemindAt, parse_date},
         },
         Book,
-        records::{CustomView, EVENTS, Event, Repeat, TAGS, TASKS, Tag, Task, VIEWS},
+        records::{
+            CreatedBy, CustomView, DELETED_TASKS, DeletedTask, EVENTS, Event, NOTIFICATIONS,
+            Notification, Repeat, SETTINGS, Settings, TAGS, TASKS, Tag, Task, Timer, TitleChange,
+            VIEWS,
+        },
     },
     world::rules,
 };
 use crate::storage::{Read, StorageError, Table, Write, memory::Memory};
 
+/// A task as it was stored before actions, timers and changed titles.
+const OLD_TASK: &str = r#"{"title":"a title","description":"a *text*","due":"2026-11-08","start":"2026-11-07","remind_at":"08:05","reminded_for":"2026-11-08","created_at":1,"completed_at":2,"last_completed_at":3,"parent":"p","tags":["t1","t2"],"repeat":{"rule":{"kind":"weekly","n":null,"unit":null,"weekday":"135","month":null,"day":null},"until":"2027-01-01","anchor":"2026-11-01","active":false,"previous_due":"2026-11-02","previous_start":"2026-11-01","unpaused_due":"2026-11-03","moved_due":"2026-11-04"},"phases":{"e1":"start_day","e2":"during","e3":"after"}}"#;
+
+/// What a task has since then, after the fields of [`OLD_TASK`].
+const NEW_FIELDS: &str = r#","actions":[{"kind":"create_task","text":"next #t","days":3},{"kind":"change_title","text":"a title","days":null}],"timer_actions":[{"kind":"notify","text":"","days":null}],"timer":{"minutes":25,"ends_at":null,"ended_at":4,"failed":"task_limit"},"original_title":"first","title_change":{"before":"second","original_before":"first","after":"a title","undone_with":"p"},"created_by":{"undone_with":"p","as_created":{"title":"made","description":null,"due":null,"start":null,"remind_at":null,"reminded_for":null,"created_at":1,"completed_at":null,"last_completed_at":null,"parent":null,"tags":[],"repeat":null,"phases":{},"actions":[],"timer_actions":[],"timer":null,"original_title":null,"title_change":null,"created_by":null}}}"#;
+
 /// A task with every field.
-const TASK: &str = r#"{"title":"a title","description":"a *text*","due":"2026-11-08","start":"2026-11-07","remind_at":"08:05","reminded_for":"2026-11-08","created_at":1,"completed_at":2,"last_completed_at":3,"parent":"p","tags":["t1","t2"],"repeat":{"rule":{"kind":"weekly","n":null,"unit":null,"weekday":"135","month":null,"day":null},"until":"2027-01-01","anchor":"2026-11-01","active":false,"previous_due":"2026-11-02","previous_start":"2026-11-01","unpaused_due":"2026-11-03","moved_due":"2026-11-04"},"phases":{"e1":"start_day","e2":"during","e3":"after"}}"#;
+fn task_text() -> String {
+    format!("{}{NEW_FIELDS}", OLD_TASK.strip_suffix('}').unwrap())
+}
+
+/// A deleted task; the task in it is the one that [`NEW_FIELDS`] has as created.
+const DELETED: &str = r#"{"deleted_at":5,"tasks":[["k1",{"title":"made","description":null,"due":null,"start":null,"remind_at":null,"reminded_for":null,"created_at":1,"completed_at":null,"last_completed_at":null,"parent":null,"tags":[],"repeat":null,"phases":{},"actions":[],"timer_actions":[],"timer":null,"original_title":null,"title_change":null,"created_by":null}]],"tags":[["t1",{"name":"home/garden","created_at":1,"pinned_at":2}]],"paused_by":["e1"]}"#;
+
+/// A notification.
+const NOTIFICATION: &str = r#"{"title":"a title","body":"Checked","created_at":1}"#;
+
+/// The settings.
+const SETTINGS_TEXT: &str = r#"{"keep_completed":true,"cleanup_after":1}"#;
 
 /// A tag.
 const TAG: &str = r#"{"name":"home/garden","created_at":1,"pinned_at":2}"#;
@@ -37,8 +59,51 @@ fn day(text: &str) -> CalDate {
     parse_date(text).unwrap().unwrap()
 }
 
-/// The task of [`TASK`].
+/// A task as an action creates it.
+fn made() -> Task {
+    Task {
+        title: "made".into(),
+        created_at: 1,
+        ..Task::default()
+    }
+}
+
+/// The task of [`task_text`].
 fn task() -> Task {
+    let action = |kind, text: &str, days| Action {
+        kind,
+        text: text.into(),
+        days,
+    };
+    Task {
+        actions: vec![
+            action(ActionKind::CreateTask, "next #t", Some(3)),
+            action(ActionKind::ChangeTitle, "a title", None),
+        ],
+        timer_actions: vec![action(ActionKind::Notify, "", None)],
+        timer: Some(Timer {
+            minutes: 25,
+            ends_at: None,
+            ended_at: Some(4),
+            failed: Some("task_limit".into()),
+        }),
+        original_title: Some("first".into()),
+        title_change: Some(TitleChange {
+            before: "second".into(),
+            original_before: Some("first".into()),
+            after: "a title".into(),
+            undone_with: "p".into(),
+        }),
+        created_by: Some(CreatedBy {
+            undone_with: "p".into(),
+            as_created: Box::new(made()),
+        }),
+        ..old_task()
+    }
+}
+
+/// The task of [`OLD_TASK`].
+fn old_task() -> Task {
     let mut repeat = Repeat::new(rules()[0], Some(day("2027-01-01")), day("2026-11-01"));
     repeat.active = false;
     repeat.previous_due = Some(day("2026-11-02"));
@@ -64,6 +129,7 @@ fn task() -> Task {
         tags: vec!["t1".into(), "t2".into()],
         repeat: Some(repeat),
         phases: phases.map(|(id, phase)| (id.to_owned(), phase)).into(),
+        ..Task::default()
     }
 }
 
@@ -82,13 +148,31 @@ where
 /// The names of tables, fields and values are part of the data of every instance.
 #[test]
 fn the_stored_text_never_changes() {
-    assert_stored_as(&TASKS, task(), TASK);
+    assert_stored_as(&TASKS, task(), &task_text());
     let tag = Tag {
         name: "home/garden".into(),
         created_at: 1,
         pinned_at: Some(2),
     };
-    assert_stored_as(&TAGS, tag, TAG);
+    assert_stored_as(&TAGS, tag.clone(), TAG);
+    let deleted = DeletedTask {
+        deleted_at: 5,
+        tasks: vec![("k1".into(), made())],
+        tags: vec![("t1".into(), tag)],
+        paused_by: vec!["e1".into()],
+    };
+    assert_stored_as(&DELETED_TASKS, deleted, DELETED);
+    let notification = Notification {
+        title: "a title".into(),
+        body: "Checked".into(),
+        created_at: 1,
+    };
+    assert_stored_as(&NOTIFICATIONS, notification, NOTIFICATION);
+    let settings = Settings {
+        keep_completed: true,
+        cleanup_after: Some(1),
+    };
+    assert_stored_as(&SETTINGS, settings, SETTINGS_TEXT);
     let view = CustomView {
         name: "a view".into(),
         mode: MatchMode::Any,
@@ -118,6 +202,8 @@ fn the_stored_text_never_changes() {
     assert_stored_as(&EVENTS, event, EVENT);
     let tables = [TASKS.name(), TAGS.name(), VIEWS.name(), EVENTS.name()];
     assert_eq!(tables, ["tasks", "tags", "views", "events"]);
+    let tables = [DELETED_TASKS.name(), NOTIFICATIONS.name(), SETTINGS.name()];
+    assert_eq!(tables, ["deleted_tasks", "notifications", "settings"]);
 }
 
 /// Every other word and rule is stored as it always was.
@@ -132,6 +218,9 @@ fn stored_words_never_change() {
     assert_eq!(words.join(" "), r#""all" "any""#);
     let words = [text(WindowBasis::Due), text(WindowBasis::Start)];
     assert_eq!(words.join(" "), r#""due" "start""#);
+    let words = ActionKind::ALL.map(text);
+    let expected = r#""create_task" "change_title" "notify""#;
+    assert_eq!(words.join(" "), expected);
     let expected = [
         r#"{"kind":"weekly","n":null,"unit":null,"weekday":"135","month":null,"day":null}"#,
         r#"{"kind":"weekly","n":null,"unit":null,"weekday":"1234567","month":null,"day":null}"#,
@@ -168,6 +257,22 @@ fn missing_fields_of_a_task_are_empty() {
     );
 }
 
+/// A task that was stored before there were actions is read with none, and settings without
+/// fields are the defaults: old completed tasks are removed.
+#[test]
+fn records_of_older_versions_can_be_read() {
+    let mut memory = Memory::default();
+    memory.load(TASKS.name(), "id".into(), OLD_TASK.into());
+    memory.load(SETTINGS.name(), "settings".into(), "{}".into());
+    assert_eq!(memory.get(&TASKS, "id").unwrap(), Some(old_task()));
+    let settings = Book::load(&memory).unwrap().settings();
+    assert_eq!(
+        (settings.keep_completed, settings.cleanup_after),
+        (false, None)
+    );
+    assert_eq!(settings, Book::load(&Memory::default()).unwrap().settings());
+}
+
 /// A value that can't be right is an error for the whole book, and the error has none of the
 /// text.
 #[test]
@@ -197,11 +302,29 @@ fn wrong_values_are_errors_that_quote_nothing() {
         (r#""created_at":1"#, r#""created_at":"secret""#),
     ];
     for (right, wrong) in tasks {
-        assert_refused(&TASKS, TASK, right, wrong);
+        assert_refused(&TASKS, OLD_TASK, right, wrong);
     }
+    let text = task_text();
+    for (right, wrong) in [
+        (r#""create_task""#, r#""secret action""#),
+        (r#""change_title""#, r#""Change_title""#),
+        (r#""notify""#, r#""""#),
+        (r#""notify""#, "null"),
+        (r#""days":3"#, r#""days":"3""#),
+        (r#""minutes":25,"#, ""),
+        (r#""minutes":25"#, r#""minutes":99999999999"#),
+        (r#""before":"second","#, ""),
+        (r#""undone_with":"p","as_created""#, r#""as_created""#),
+    ] {
+        assert_refused(&TASKS, &text, right, wrong);
+    }
+    assert_refused(&DELETED_TASKS, DELETED, r#""deleted_at":5,"#, "");
+    assert_refused(&DELETED_TASKS, DELETED, r#""title":"made""#, r#""title":7"#);
+    assert_refused(&NOTIFICATIONS, NOTIFICATION, r#""Checked""#, "null");
+    assert_refused(&SETTINGS, SETTINGS_TEXT, "true", r#""secret""#);
     let days = r#"{"kind":"interval","n":366,"unit":"day","weekday":null,"month":null,"day":null}"#;
-    let rule = &TASK[TASK.find(r#"{"kind""#).unwrap()..TASK.find(r#","until""#).unwrap()];
-    assert_refused(&TASKS, TASK, rule, days);
+    let rule = OLD_TASK.find(r#"{"kind""#).unwrap()..OLD_TASK.find(r#","until""#).unwrap();
+    assert_refused(&TASKS, OLD_TASK, &OLD_TASK[rule], days);
     for (right, wrong) in [
         (r#""any""#, r#""none""#),
         (r#"["start",7]"#, r#"["end",7]"#),

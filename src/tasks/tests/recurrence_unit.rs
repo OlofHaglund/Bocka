@@ -547,6 +547,21 @@ fn shifted_start_keeps_the_distance() {
     );
 }
 
+/// The start date stops at the first accepted date, 2000-01-01, when the due date moves back.
+#[test]
+fn shifted_start_is_never_before_the_first_date() {
+    let shifted = |new_due| shifted_start(d(2026, 11, 20), Some(d(2000, 1, 11)), new_due);
+    for (new_due, start) in [
+        (d(2026, 11, 21), d(2000, 1, 12)),
+        (d(2026, 11, 11), d(2000, 1, 2)),
+        (d(2026, 11, 10), d(2000, 1, 1)),
+        (d(2026, 11, 9), d(2000, 1, 1)),
+        (d(2000, 1, 1), d(2000, 1, 1)),
+    ] {
+        assert_eq!(shifted(new_due), Some(start), "{new_due}");
+    }
+}
+
 #[test]
 fn describe_texts() {
     let cases = [

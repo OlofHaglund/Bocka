@@ -119,7 +119,7 @@ impl ActionError {
 
 /// A validated action, ready to store or run.
 #[cfg(feature = "ssr")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Action {
     /// What it does.
     pub kind: ActionKind,

@@ -4,12 +4,15 @@
 use std::sync::LazyLock;
 
 use jiff::{
-    Timestamp,
+    Timestamp, civil,
     tz::{TimeZone, TimeZoneDatabase},
 };
 
 use super::{
-    super::{timezone::FALLBACK_ZONE, validation::CalDate},
+    super::{
+        timezone::FALLBACK_ZONE,
+        validation::{CalDate, RemindAt},
+    },
     Calendar,
 };
 
@@ -55,5 +58,23 @@ impl Calendar for Zone {
             month: date.month().unsigned_abs().into(),
             day: date.day().unsigned_abs().into(),
         }
+    }
+
+    fn moment(&self, day: CalDate, time: RemindAt) -> i64 {
+        // Both types only hold real dates and times; the epoch is never used.
+        let small = |number: u32| i8::try_from(number).unwrap_or_default();
+        let date = civil::DateTime::new(
+            i16::try_from(day.year).unwrap_or_default(),
+            small(day.month),
+            small(day.day),
+            small(time.hour),
+            small(time.minute),
+            0,
+            0,
+        );
+        date.ok()
+            .and_then(|date| self.0.to_ambiguous_timestamp(date).later().ok())
+            .unwrap_or(Timestamp::UNIX_EPOCH)
+            .as_microsecond()
     }
 }

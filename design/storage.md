@@ -84,6 +84,17 @@ app yet:** it stands next to the modules with SQL until everything can be switch
   later.
 - **Speed:** loading everything and making a list takes about 4 ms with 2,000 tasks (release
   build).
-- **Still missing in it:** checking tasks, editing, deleting, delaying, actions, timers,
-  creating and editing views and events, templates (a tag used only by a template would be
-  deleted now), renaming tags, reminders and backup.
+- **Actions, timers and changed titles are fields of the task** too. A task made by an
+  action remembers which uncheck removes it and how it looked, so it is only removed while
+  nobody has changed it.
+- **A deleted task** is kept as it was, with its tags, for the 60 seconds of the undo. What
+  only matters while a task is in use is left out: a running timer and what the latest check
+  did.
+- **Timers that end together** are handled in one go. When a limit refuses the actions of
+  one, only that one is taken back.
+- **Old completed tasks** are removed in one go instead of in batches of 200.
+- **A value that couldn't be read again is refused when saving,** because one unreadable record
+  makes everything unreadable. The change then fails and nothing is saved.
+- **Still missing in it:** creating and editing views and events (and moving the tasks they
+  pause), templates (a tag used only by a template would be deleted now), renaming and
+  deleting tags, sending reminders and notifications, and backup.
