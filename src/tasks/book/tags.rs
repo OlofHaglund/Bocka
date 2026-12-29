@@ -133,7 +133,7 @@ impl Book {
 
     /// The tags to create so that all of `names` exist, parents included and before their sub
     /// tags.
-    pub(super) fn missing_tags<'a>(&self, names: &[&'a str]) -> Vec<&'a str> {
+    pub(crate) fn missing_tags<'a>(&self, names: &[&'a str]) -> Vec<&'a str> {
         // Main tags first, so a name that is also a parent of another keeps its spelling.
         let mut spellings = names.to_vec();
         spellings.sort_by_key(|name| ancestor_names(name).len());

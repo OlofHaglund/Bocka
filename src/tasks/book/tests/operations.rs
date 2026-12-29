@@ -598,7 +598,9 @@ impl Changes<'_> {
                 Change::StartTimer(task, self.random.pick(&minutes))
             }
             79 => Change::StopTimer(self.task_that(|_, _, task| task.timer.is_some())),
-            80..=84 => Change::EndTimers,
+            80..=81 => Change::EndTimers,
+            82..=83 => Change::Remind,
+            84 => Change::Notify,
             85..=89 => {
                 let is_paused = self.random.chance(40);
                 Change::Delete(self.task_that(|book, id, task| match is_paused {
@@ -649,7 +651,7 @@ async fn compare_sequences(
     // Every kind of change must have succeeded at least once.
     let mut kinds = vec!["Check", "Uncheck", "Delete", "Undo", "Actions", "Title"];
     kinds.extend(["CreateView", "UpdateView", "CreateEvent", "UpdateEvent"]);
-    kinds.extend(["DeleteEvent", "SaveEventTemplate", "RenameTag"]);
+    kinds.extend(["DeleteEvent", "SaveEventTemplate", "RenameTag", "Remind"]);
     for kind in kinds {
         let done = format!("{kind} done");
         assert!(answers.contains_key(&done), "never {done}: {answers:?}");
@@ -676,13 +678,17 @@ async fn compare_sequence(
         let tags: i64 = sqlx::query_scalar(tags).fetch_one(pool).await.unwrap();
         add_tags(pool, 98 - tags, "filler", 9_000_000).await;
     }
-    // In the app a rule only ends together with its task, and the removal of old tasks waits
-    // a day after the start.
+    // In the app a rule only ends together with its task, the removal of old tasks waits a day
+    // after the start, and no event is without tags or view without a condition.
     sqlx::raw_sql(
         "UPDATE task_recurrence r SET active = true FROM tasks t
           WHERE t.id = r.task_id AND t.completed_at IS NULL;
          UPDATE instance SET cleanup_after = NULL, keep_completed = 'month';
-         DELETE FROM deleted_tasks",
+         DELETE FROM deleted_tasks;
+         DELETE FROM events e WHERE NOT EXISTS (SELECT 1 FROM event_tags t WHERE t.event_id = e.id);
+         DELETE FROM views v WHERE window_basis IS NULL AND start_from IS NULL
+            AND start_to IS NULL AND due_from IS NULL AND due_to IS NULL
+            AND NOT EXISTS (SELECT 1 FROM view_tags t WHERE t.view_id = v.id)",
     )
     .execute(pool)
     .await
@@ -758,7 +764,14 @@ async fn compare_sequence(
             tasks.truncate(60);
             pair.check_details(&tasks, now).await;
         }
+        if number % 75 == 74 {
+            pair.check_export(now).await;
+        }
     }
+    pair.check_restore(now).await;
+    pair.check_details(&Names::of(&pair.book()).tasks, now)
+        .await;
+    pair.check_dialogs(now).await;
 }
 
 /// [`compare_sequences`] in UTC.

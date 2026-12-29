@@ -10,6 +10,7 @@
 //! - [`http`]: the routes `GET /settings/backup.json` and `POST /settings/restore`
 //!   (`design/settings.md`).
 
+pub mod book;
 pub mod check;
 pub mod export;
 pub mod format;

@@ -144,10 +144,7 @@ impl Book {
             task.tags = ids.into_iter().cloned().collect();
             task.phases
                 .retain(|event, _| self.events.get(event).is_some());
-            // A reminder that has passed is not sent now.
-            let remind_at = task.due.zip(task.remind_at);
-            let has_passed = |(day, time)| now.calendar.moment(day, time) <= now.at;
-            task.reminded_for = task.due.filter(|_| remind_at.is_some_and(has_passed));
+            task.skip_passed_reminder(now);
             if first.is_none() {
                 let parent = task.parent.take();
                 first = Some((id.clone(), parent, task.active_repeat().is_some()));

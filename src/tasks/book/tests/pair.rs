@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde_json::Value;
 use sqlx::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
 
 use super::{
@@ -26,14 +27,23 @@ use super::{
             views::View,
         },
         Book, Moment,
-        records::{CreatedBy, CustomView, Event, EventTemplate, Task, TaskTemplate, TitleChange},
+        records::{
+            CreatedBy, CustomView, Event, EventTemplate, Notification, Task, TaskTemplate,
+            TitleChange,
+        },
+        reminders::Fired,
         zone::Zone,
     },
     book_of,
     forms::{EventValues, PlanValues, TemplateValues, ViewValues},
     mirror, moment,
 };
-use crate::{clock::SECOND, storage::memory::Memory};
+use crate::{
+    backup::{self, check::Checked, export::Exported, import::Counts},
+    clock::SECOND,
+    reminders::{outbox, scheduler, sender::RecordingPush, store},
+    storage::{Write, file::Storage, memory::Memory},
+};
 
 /// Calls `work` with the request values of a new task.
 macro_rules! with_new_task {
@@ -137,6 +147,10 @@ pub enum Change {
     RenameTag(String, String),
     /// Deletes a tag; what the owner agreed to delete with it.
     DeleteTag(String, Vec<String>),
+    /// Sends the reminders that are due.
+    Remind,
+    /// Sends the waiting notifications.
+    Notify,
 }
 
 /// The values of a new task, or of the dates of one.
@@ -415,12 +429,14 @@ pub fn assert_nothing_is_gone(book: &Book) {
     }
 }
 
-/// Connects to the database of `pool` with a clock that stands at `now`: `clock_timestamp()`
-/// is found in another schema first. For changes that take no time with SQL.
-async fn with_clock(pool: &PgPool, now: i64) -> PgPool {
+/// Connects to the database of `pool` with a clock that stands at `now`: `clock_timestamp()` and
+/// `now()` are found in another schema first. For what takes no time with SQL.
+pub async fn with_clock(pool: &PgPool, now: i64) -> PgPool {
     let sql = format!(
         "CREATE SCHEMA IF NOT EXISTS test_clock;
          CREATE OR REPLACE FUNCTION test_clock.clock_timestamp() RETURNS timestamptz
+             LANGUAGE sql STABLE AS 'SELECT to_timestamp({now})';
+         CREATE OR REPLACE FUNCTION test_clock.now() RETURNS timestamptz
              LANGUAGE sql STABLE AS 'SELECT to_timestamp({now})'"
     );
     sqlx::raw_sql(AssertSqlSafe(sql))
@@ -431,6 +447,56 @@ async fn with_clock(pool: &PgPool, now: i64) -> PgPool {
     let options = options.options([("search_path", "test_clock,public,pg_catalog")]);
     let pool = PgPoolOptions::new().max_connections(1);
     pool.connect_with(options).await.unwrap()
+}
+
+/// A storage with one device that push messages are sent to.
+async fn with_device() -> Storage {
+    let storage = Storage::in_memory();
+    let device = store::Stored {
+        p256dh: String::new(),
+        auth: String::new(),
+        saved_at: 0,
+        last_success_at: None,
+    };
+    let save = move |tx: &mut crate::storage::file::Writing| {
+        tx.put(&store::SUBSCRIPTIONS, "https://push.example/1", &device)
+    };
+    storage.write(save).await.unwrap();
+    storage
+}
+
+/// What was sent, in order, and how much was too old to be sent.
+fn sent(push: &RecordingPush, stale: u32) -> String {
+    let payloads: Vec<String> = push.sent().into_iter().map(|sent| sent.payload).collect();
+    format!("{payloads:?}, too old: {stale}")
+}
+
+/// The handles in the backup file `json` replaced by names, and lists of names in the order of
+/// the alphabet.
+fn readable_file(json: &[u8], names: &Names) -> String {
+    fn sort(value: &mut Value) {
+        match value {
+            Value::Array(list) => {
+                list.iter_mut().for_each(sort);
+                if list.iter().all(Value::is_string) {
+                    list.sort_by_key(|text| text.as_str().map(str::to_owned));
+                }
+            }
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    // The order of these texts counts.
+                    if key != "subtasks" {
+                        sort(value);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let text = names.readable(std::str::from_utf8(json).unwrap());
+    let mut value: Value = serde_json::from_str(&text).unwrap();
+    sort(&mut value);
+    serde_json::to_string_pretty(&value).unwrap()
 }
 
 /// The same data with and without SQL.
@@ -625,6 +691,75 @@ impl<'a> Pair<'a> {
             &sql_names.readable(&format!("{:?}", sql.unwrap())),
             &names.readable(&format!("{new:?}")),
             "completed tasks",
+        );
+        let sql = store::due_reminders(self.pool, Some(now)).await.unwrap();
+        let new = book.due_reminders(self.moment(now));
+        assert_same_text(
+            &sql_names.readable(&format!("{sql:?}")),
+            &names.readable(&format!("{new:?}")),
+            "reminders of the popup",
+        );
+    }
+
+    /// The backup files of both, made at `now`: with SQL and of the book.
+    pub async fn export(&self, now: i64) -> (Exported, Exported) {
+        let clock = with_clock(self.pool, now).await;
+        let sql = backup::export::export(&clock, self.zone.name()).await;
+        clock.close().await;
+        let new = backup::book::export(&self.book(), self.moment(now));
+        let (sql, new) = (sql.unwrap(), new.unwrap());
+        assert_eq!(sql.file_date, new.file_date);
+        assert_eq!(sql.tasks, new.tasks);
+        (sql, new)
+    }
+
+    /// Checks that both make the same backup file, apart from the handles.
+    pub async fn check_export(&self, now: i64) {
+        let (sql, new) = self.export(now).await;
+        let sql = readable_file(&sql.json, &Names::of(&self.sql));
+        let new = readable_file(&new.json, &Names::of(&self.book()));
+        assert_same_text(&sql, &new, "backup file");
+    }
+
+    /// Restores a checked file at `now` in both, and checks that the counts and the data are
+    /// the same. Returns the counts before and after.
+    pub async fn restore(&mut self, checked: &Checked, now: i64) -> (Counts, Counts) {
+        let clock = with_clock(self.pool, now).await;
+        let sql = backup::import::restore(&clock, checked).await.unwrap();
+        clock.close().await;
+        self.sql = book_of(self.pool).await;
+        let moment = moment(now, &self.zone);
+        let new = backup::book::restore(&mut self.saved, checked, moment).unwrap();
+        assert_eq!(sql, new);
+        let counts = new;
+        let book = self.book();
+        let sql = contents(&self.sql, &Names::of(&self.sql));
+        let new = contents(&book, &Names::of(&book));
+        let only_sql: Vec<_> = sql.difference(&new).collect();
+        let only_new: Vec<_> = new.difference(&sql).collect();
+        assert!(
+            only_sql.is_empty() && only_new.is_empty(),
+            "after a restore\nonly with SQL: {only_sql:#?}\nonly in the book: {only_new:#?}"
+        );
+        assert_nothing_is_gone(&book);
+        counts
+    }
+
+    /// Checks that the backup file of the book, restored in both, gives the same data, and that
+    /// both then make exactly that file again.
+    pub async fn check_restore(&mut self, now: i64) {
+        let (_, file) = self.export(now).await;
+        let parsed = backup::format::parse(&file.json).unwrap();
+        let checked = backup::check::check(&parsed, now);
+        let checked = checked.unwrap_or_else(|e| panic!("{e:?}"));
+        self.restore(&checked, now).await;
+        let (sql, new) = self.export(now).await;
+        let text = |json: &[u8]| String::from_utf8(json.to_owned()).unwrap();
+        assert_same_text(&text(&sql.json), &text(&file.json), "SQL after the restore");
+        assert_same_text(
+            &text(&file.json),
+            &text(&new.json),
+            "book after the restore",
         );
     }
 
@@ -838,6 +973,18 @@ impl<'a> Pair<'a> {
                 clock.close().await;
                 names.all(gone?)
             }
+            Change::Remind => {
+                let push = RecordingPush::new();
+                let report = scheduler::run_once(pool, &with_device().await, &push, at).await?;
+                assert_eq!(report.skipped + report.failed, 0);
+                sent(&push, report.stale)
+            }
+            Change::Notify => {
+                let push = RecordingPush::new();
+                let report = outbox::send_waiting(pool, &with_device().await, &push, at).await?;
+                assert_eq!(report.failed, 0);
+                sent(&push, report.stale)
+            }
         })
     }
 }
@@ -937,6 +1084,26 @@ fn with_book(
         Change::DeleteTag(tag, confirmed) => {
             let confirmed: Vec<String> = confirmed.iter().map(|name| id(name)).collect();
             names.all(book.delete_tag(&id(tag), &confirmed.join(" "), now)?)
+        }
+        Change::Remind => {
+            let taken = book.take_due_reminders(now);
+            let (old, new): (Vec<_>, Vec<_>) = taken.iter().partition(|fired| fired.is_stale);
+            let payload = |fired: &&Fired| {
+                let title = book.title_if_still_due(fired).expect("still due");
+                let title = format!("Due: {title}");
+                serde_json::json!({"title": title, "time": fired.time.to_string()}).to_string()
+            };
+            let payloads: Vec<String> = new.iter().map(payload).collect();
+            format!("{payloads:?}, too old: {}", old.len())
+        }
+        Change::Notify => {
+            let taken = book.take_notifications(at);
+            let (old, new): (Vec<_>, Vec<_>) = taken.into_iter().partition(|(_, stale)| *stale);
+            let payload = |(sent, _): (Notification, bool)| {
+                serde_json::json!({"title": sent.title, "body": sent.body}).to_string()
+            };
+            let payloads: Vec<String> = new.into_iter().map(payload).collect();
+            format!("{payloads:?}, too old: {}", old.len())
         }
     })
 }

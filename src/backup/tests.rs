@@ -13,6 +13,7 @@ mod completed;
 mod edit_event;
 mod edit_tags;
 mod export;
+mod instant;
 mod more_actions;
 mod phases;
 mod pins;

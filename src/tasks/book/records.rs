@@ -219,6 +219,8 @@ pub struct Notification {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// The name of the time zone the owner was in last; `None` is UTC.
+    pub time_zone: Option<String>,
     /// Completed tasks are never removed; otherwise after a month.
     pub keep_completed: bool,
     /// No completed task is removed before this time.

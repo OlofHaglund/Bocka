@@ -47,7 +47,7 @@ impl Book {
     }
 
     /// Those of the tasks `ids` that are open repeating tasks, the newest first.
-    pub(super) fn repeating(&self, ids: &[String]) -> Vec<String> {
+    pub(crate) fn repeating(&self, ids: &[String]) -> Vec<String> {
         let mut tasks: Vec<(i64, &String)> = ids
             .iter()
             .filter_map(|id| Some((self.tasks.get(id)?, id)))

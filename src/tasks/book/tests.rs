@@ -7,14 +7,17 @@
 //! and the other reads), [`operations`] (random changes on both, and the limits of new
 //! records; [`pair`] runs a change on both), [`undoing`] (checking, timers, deleting and
 //! their undo at the limits), [`planning`] (views, events, templates, and renaming and deleting
-//! tags at the limits; [`forms`] has their request values), [`zones`] (time zones), [`stored`] (the text of the records) and [`saving`] (what is
+//! tags at the limits; [`forms`] has their request values), [`reminders`] (also notifications and
+//! the owner's time zone), [`backup`] (the backup file and its restore), [`zones`] (time zones), [`stored`] (the text of the records) and [`saving`] (what is
 //! saved and when).
 
+mod backup;
 mod forms;
 mod lists;
 mod operations;
 mod pair;
 mod planning;
+mod reminders;
 mod saving;
 mod stored;
 mod undoing;
@@ -160,7 +163,8 @@ const RECORDS: [(&str, &str); 8] = [
     ),
     (
         SETTINGS.name(),
-        "SELECT 'settings', json_build_object('keep_completed', keep_completed = 'never',
+        "SELECT 'settings', json_build_object('time_zone', time_zone,
+                'keep_completed', keep_completed = 'never',
                 'cleanup_after', (extract(epoch FROM cleanup_after) * 1000000)::bigint)::text
            FROM instance",
     ),

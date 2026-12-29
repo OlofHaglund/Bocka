@@ -170,12 +170,12 @@ pub fn rules() -> Vec<Rule> {
 }
 
 /// A time as Postgres reads it.
-fn time(at: i64) -> String {
+pub fn time(at: i64) -> String {
     jiff::Timestamp::from_microsecond(at).unwrap().to_string()
 }
 
 /// Inserts rows given as JSON objects, which all have the same columns.
-async fn insert(pool: &PgPool, table: &str, rows: Vec<Value>) {
+pub async fn insert(pool: &PgPool, table: &str, rows: Vec<Value>) {
     let Some(first) = rows.first().and_then(Value::as_object) else {
         return;
     };

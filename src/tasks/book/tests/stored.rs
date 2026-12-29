@@ -44,7 +44,11 @@ const DELETED: &str = r#"{"deleted_at":5,"tasks":[["k1",{"title":"made","descrip
 const NOTIFICATION: &str = r#"{"title":"a title","body":"Checked","created_at":1}"#;
 
 /// The settings.
-const SETTINGS_TEXT: &str = r#"{"keep_completed":true,"cleanup_after":1}"#;
+const SETTINGS_TEXT: &str =
+    r#"{"time_zone":"Europe/Stockholm","keep_completed":true,"cleanup_after":1}"#;
+
+/// The settings as they were stored before they had the time zone.
+const OLD_SETTINGS: &str = r#"{"keep_completed":true,"cleanup_after":1}"#;
 
 /// A tag.
 const TAG: &str = r#"{"name":"home/garden","created_at":1,"pinned_at":2}"#;
@@ -183,6 +187,7 @@ fn the_stored_text_never_changes() {
     };
     assert_stored_as(&NOTIFICATIONS, notification, NOTIFICATION);
     let settings = Settings {
+        time_zone: Some("Europe/Stockholm".into()),
         keep_completed: true,
         cleanup_after: Some(1),
     };
@@ -342,6 +347,14 @@ fn records_of_older_versions_can_be_read() {
         (false, None)
     );
     assert_eq!(settings, Book::load(&Memory::default()).unwrap().settings());
+    assert_eq!(settings.time_zone, None);
+    memory.load(SETTINGS.name(), "settings".into(), OLD_SETTINGS.into());
+    let expected = Settings {
+        time_zone: None,
+        keep_completed: true,
+        cleanup_after: Some(1),
+    };
+    assert_eq!(Book::load(&memory).unwrap().settings(), expected);
 }
 
 /// A value that can't be right is an error for the whole book, and the error has none of the

@@ -95,4 +95,19 @@ app yet:** it stands next to the modules with SQL until everything can be switch
 - **Old completed tasks** are removed in one go instead of in batches of 200.
 - **A value that couldn't be read again is refused when saving,** because one unreadable record
   makes everything unreadable. The change then fails and nothing is saved.
-- **Still missing in it:** sending reminders and notifications, and backup.
+- **Reminders** are marked as handled before they are sent, as before, so each is sent at most
+  once. The owner's time zone is one of the settings.
+- **The key pair for push** has a table of its own. One that can't be read is an error and is
+  never replaced, because every device would silently stop getting reminders. It is not in the
+  backup.
+- **Backup** (`src/backup/book.rs`): the file and its checks are unchanged, so files of the
+  released versions can be restored. The restore deletes the old records without reading them,
+  so it also helps when one of them is damaged.
+- **Records without a time, or with the same time, in a backup file** get times one microsecond
+  apart, so they keep the order they have in the file. The file may then differ by some
+  microseconds from the one restored.
+- **Instants finer than a microsecond** in a file are rounded to microseconds, an exact half
+  up (Postgres: to the even one). Offsets from UTC of 16 hours or more, which Postgres
+  refuses, are read.
+- **For the switch:** a write that changes nothing is still a write to the disk, so the loops
+  that run every few seconds must look with a read first.

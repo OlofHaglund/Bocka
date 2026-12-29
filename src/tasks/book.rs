@@ -30,6 +30,7 @@ pub mod events;
 pub mod list;
 pub mod pins;
 pub mod records;
+pub mod reminders;
 pub mod subtasks;
 pub mod tag_edit;
 pub mod tags;
@@ -53,6 +54,15 @@ pub struct Records<R: 'static> {
 }
 
 impl<R: Serialize + DeserializeOwned> Records<R> {
+    /// No records, whatever is stored.
+    fn empty(table: &'static Table<R>) -> Self {
+        Self {
+            table,
+            rows: BTreeMap::new(),
+            changed: BTreeSet::new(),
+        }
+    }
+
     /// Loads every record.
     fn load(tx: &impl Read, table: &'static Table<R>) -> Result<Self, StorageError> {
         Ok(Self {
@@ -144,6 +154,21 @@ pub struct Book {
 const SETTINGS_ID: &str = "settings";
 
 impl Book {
+    /// A book without anything, to fill from a backup.
+    pub(crate) fn empty() -> Self {
+        Self {
+            tasks: Records::empty(&TASKS),
+            tags: Records::empty(&TAGS),
+            views: Records::empty(&VIEWS),
+            events: Records::empty(&EVENTS),
+            task_templates: Records::empty(&TASK_TEMPLATES),
+            event_templates: Records::empty(&EVENT_TEMPLATES),
+            deleted_tasks: Records::empty(&DELETED_TASKS),
+            notifications: Records::empty(&NOTIFICATIONS),
+            settings: Records::empty(&SETTINGS),
+        }
+    }
+
     /// Loads everything. A record that can't be read is an error: leaving it out would
     /// look like lost data.
     pub fn load(tx: &impl Read) -> Result<Self, StorageError> {
@@ -258,7 +283,7 @@ impl Moment<'_> {
 }
 
 /// A new random handle: a UUID (version 4) with 122 random bits.
-fn new_handle() -> Result<String, TaskError> {
+pub(crate) fn new_handle() -> Result<String, TaskError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| TaskError::Internal(format!("randomness: {e}")))?;
     bytes[6] = bytes[6] & 0x0f | 0x40;
