@@ -104,7 +104,7 @@ impl WindowBasis {
 }
 
 /// An inclusive date range with an optional start and an optional end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct DateRange {
     /// First day (inclusive); `None`: no lower bound.
     pub from: Option<CalDate>,
@@ -116,6 +116,18 @@ impl DateRange {
     /// True when at least one end is set: the range is a condition.
     pub fn is_set(&self) -> bool {
         self.from.is_some() || self.to.is_some()
+    }
+
+    /// True when `day` lies in the range; no day lies in none.
+    pub fn contains(&self, day: Option<CalDate>) -> bool {
+        day.is_some_and(|day| {
+            self.from.is_none_or(|from| day >= from) && self.to.is_none_or(|to| day <= to)
+        })
+    }
+
+    /// The day, when the range is exactly one.
+    pub fn single_day(&self) -> Option<CalDate> {
+        self.from.filter(|_| self.from == self.to)
     }
 }
 

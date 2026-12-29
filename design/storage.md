@@ -57,3 +57,33 @@ All decisions here are chosen by the team unless marked otherwise.
 - **An unreadable record** makes the login fail, and nothing is changed. `bocka
   reset-password` still works: it deletes sessions and subscriptions without reading them.
 - **A year** is 365 days for the longest life of a session.
+
+## The book
+
+The new version of tasks, tags, views and events, in `src/tasks/book/`. **Not used by the
+app yet:** it stands next to the modules with SQL until everything can be switched at once.
+
+- **All records are loaded into memory** (a `Book`) for each operation, and the changed ones
+  are saved. There are at most 2,000 tasks, so this is simple and still fast, and the same
+  code works on a device. An unreadable record is an error, never left out quietly.
+- **What belongs to one record is a field of it:** a task has its tags, repeat rule and its
+  phase per event; an event has its tags and paused tasks. Whoever deletes a task, tag or
+  event must therefore also remove it from the records that name it.
+- **Not stored, because it follows from the rest:** the parent of a tag (from its name), the
+  lowercase name of a tag, and the time of the last change of a task, which nothing used.
+- **Handles** (random UUIDs) are the only ids; the internal numbers are gone.
+- **Order:** lists sort by the time of creation. Records created at the same moment get times
+  one microsecond apart, because there is no internal number to decide.
+- **Time zones** come from a copy of the time zone data in the program (`jiff`), so they no
+  longer depend on Postgres or the container. A name must match exactly. A device will ask
+  the browser instead, which keeps the data out of the download.
+- **Checked against the SQL version** with random data: same lists, answers and errors.
+  Known differences, all accepted: the zones `CET`, `EET`, `MET` and `WET` now have summer
+  time, which Postgres left out; the time zone data can be of another release than that of
+  Postgres; records made at the same moment leave the limits per minute some microseconds
+  later.
+- **Speed:** loading everything and making a list takes about 4 ms with 2,000 tasks (release
+  build).
+- **Still missing in it:** checking tasks, editing, deleting, delaying, actions, timers,
+  creating and editing views and events, templates (a tag used only by a template would be
+  deleted now), renaming tags, reminders and backup.

@@ -23,6 +23,9 @@ sqlx = { version = "0.9", default-features = false, features = [
 ], optional = true }
 # The server's storage without SQL (APP010, design/storage.md).
 redb = { version = "5", optional = true }
+# Time zones and their history, from a copy inside the program (APP010): without Postgres
+# nothing else knows them, and the container has no reason to.
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"], optional = true }
 dotenvy = { version = "0.15", optional = true }
 serde = { version = "1", features = ["derive"] }
 # Markdown descriptions (TK005): the parser only; the HTML is built as Leptos elements.
@@ -50,6 +53,7 @@ ssr = [
     "dep:leptos_axum",
     "dep:sqlx",
     "dep:redb",
+    "dep:jiff",
     "dep:dotenvy",
     "dep:argon2",
     "dep:sha2",
@@ -96,3 +100,8 @@ opt-level = 3
 [dev-dependencies]
 # In-process HTTP tests of the router (`Router` as a one-shot service).
 tower = { version = "0.5", features = ["util"] }
+
+# Line numbers for error traces, without the rest of the debug information: with all of it
+# the test program passes 4 GiB and can't be linked.
+[profile.dev]
+debug = "line-tables-only"
