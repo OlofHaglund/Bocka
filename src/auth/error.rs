@@ -3,6 +3,7 @@
 use std::fmt;
 
 use super::validation::ValidationError;
+use crate::storage::StorageError;
 
 /// Everything that can make setup, login, logout or a password change fail.
 #[derive(Debug)]
@@ -23,7 +24,7 @@ pub enum AuthError {
     NotSetUp,
     /// The call needs a valid session and has none.
     Unauthenticated,
-    /// Database, hashing or randomness failure; details stay in the log.
+    /// Storage, database, hashing or randomness failure; details stay in the log.
     Internal(String),
 }
 
@@ -66,5 +67,11 @@ impl From<ValidationError> for AuthError {
 impl From<sqlx::Error> for AuthError {
     fn from(err: sqlx::Error) -> Self {
         Self::Internal(format!("database: {err}"))
+    }
+}
+
+impl From<StorageError> for AuthError {
+    fn from(err: StorageError) -> Self {
+        Self::Internal(err.to_string())
     }
 }

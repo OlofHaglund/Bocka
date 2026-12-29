@@ -285,7 +285,7 @@ async fn logged_in_visitors_get_home_and_the_settings_page(pool: PgPool) {
 #[sqlx::test]
 async fn bad_cookies_are_logged_out(pool: PgPool) {
     let (router, old) = owner(&pool).await;
-    session::delete(&pool, &old).await.unwrap();
+    end_session(&pool, &old).await;
     let unknown = session::new_token().unwrap();
     for cookie in [
         "session=garbage".to_owned(),
@@ -638,10 +638,7 @@ async fn stale_session_gets_a_refreshed_cookie(pool: PgPool) {
     let (router, token) = owner(&pool).await;
     let fresh = send(&router, Call::get("/").session(&token)).await;
     assert!(fresh.set_cookies().is_empty(), "{:?}", fresh.set_cookies());
-    sqlx::query("UPDATE sessions SET last_seen_at = now() - interval '2 days'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    last_seen(&pool, 2 * DAY).await;
     let stale = send(&router, Call::get("/").session(&token)).await;
     assert_eq!(assert_session_cookie(&stale), token);
 }
@@ -758,12 +755,7 @@ async fn change_with_a_bad_origin_changes_nothing(pool: PgPool) {
             reply.location()
         );
         assert_eq!(stored_hash(&pool).await, hash);
-        assert!(
-            session::authenticate(&pool, &token)
-                .await
-                .unwrap()
-                .is_some()
-        );
+        assert!(authenticate(&pool, &token).await.is_some());
     }
     assert_eq!(all_failures(&pool).await, 0);
 }
@@ -829,13 +821,7 @@ async fn logout_with_a_bad_origin_is_refused(pool: PgPool) {
             "{origin:?}: {}",
             reply.location()
         );
-        assert!(
-            session::authenticate(&pool, &token)
-                .await
-                .unwrap()
-                .is_some(),
-            "{origin:?}"
-        );
+        assert!(authenticate(&pool, &token).await.is_some(), "{origin:?}");
     }
 }
 
@@ -846,12 +832,7 @@ async fn logout_without_a_session_goes_to_login(pool: PgPool) {
     let reply = send(&router, Call::post(Logout::PATH, "")).await;
     assert!(redirects_to(&reply, "/login"));
     assert_eq!(sessions(&pool).await, 1);
-    assert!(
-        session::authenticate(&pool, &token)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    assert!(authenticate(&pool, &token).await.is_some());
 }
 
 // ---- log out on all other devices (APP004) ---------------------------------------
@@ -865,22 +846,26 @@ fn push_endpoint(n: usize) -> String {
 async fn subscribe_three(pool: &PgPool) {
     let key = keys::load_or_create(pool).await.unwrap().public;
     for n in 1..=3 {
-        store::save(pool, &push_endpoint(n), &key, "AAAAAAAAAAAAAAAAAAAAAA")
-            .await
-            .unwrap();
+        store::save(
+            &storage_of(pool),
+            &push_endpoint(n),
+            &key,
+            "AAAAAAAAAAAAAAAAAAAAAA",
+        )
+        .await
+        .unwrap();
     }
 }
 
 /// The endpoints of all stored push subscriptions, oldest first.
 async fn push_endpoints(pool: &PgPool) -> Vec<String> {
-    let mut conn = pool.acquire().await.unwrap();
-    let all = store::all(&mut conn).await.unwrap();
+    let all = storage_of(pool).read(store::all).await.unwrap();
     all.into_iter().map(|s| s.endpoint).collect()
 }
 
 /// True when `token` is a valid session.
 async fn is_logged_in(pool: &PgPool, token: &str) -> bool {
-    session::authenticate(pool, token).await.unwrap().is_some()
+    authenticate(pool, token).await.is_some()
 }
 
 /// APP004-A3: the other sessions end (a replayed cookie goes to `/login`), this one
@@ -889,8 +874,8 @@ async fn is_logged_in(pool: &PgPool, token: &str) -> bool {
 async fn logout_others_keeps_only_this_session_and_subscription(pool: PgPool) {
     let (router, token) = owner(&pool).await;
     let others = [
-        session::create(&pool).await.unwrap().token,
-        session::create(&pool).await.unwrap().token,
+        new_session(&pool).await.token,
+        new_session(&pool).await.token,
     ];
     subscribe_three(&pool).await;
     let body = format!("endpoint={}", enc(&push_endpoint(2)));
@@ -939,7 +924,7 @@ async fn logout_others_with_an_unknown_endpoint_keeps_no_subscription(pool: PgPo
     let mut bodies = vec![String::new(), "endpoint=".to_owned()];
     bodies.extend(hostile.iter().map(|e| format!("endpoint={}", enc(e))));
     for body in bodies {
-        let other = session::create(&pool).await.unwrap().token;
+        let other = new_session(&pool).await.token;
         subscribe_three(&pool).await;
         let reply = send(
             &router,
@@ -964,7 +949,7 @@ async fn logout_others_with_an_unknown_endpoint_keeps_no_subscription(pool: PgPo
 #[sqlx::test]
 async fn logout_others_with_a_nul_in_the_endpoint_still_logs_out(pool: PgPool) {
     let (router, token) = owner(&pool).await;
-    let other = session::create(&pool).await.unwrap().token;
+    let other = new_session(&pool).await.token;
     subscribe_three(&pool).await;
     let reply = send(
         &router,
@@ -984,7 +969,7 @@ async fn logout_others_with_a_nul_in_the_endpoint_still_logs_out(pool: PgPool) {
 #[sqlx::test]
 async fn logout_others_with_a_bad_origin_changes_nothing(pool: PgPool) {
     let (router, token) = owner(&pool).await;
-    let other = session::create(&pool).await.unwrap().token;
+    let other = new_session(&pool).await.token;
     subscribe_three(&pool).await;
     for origin in BAD_ORIGINS {
         let call = Call::post(LogoutOthers::PATH, "endpoint=")
@@ -1007,16 +992,10 @@ async fn logout_others_with_a_bad_origin_changes_nothing(pool: PgPool) {
 #[sqlx::test]
 async fn logout_others_without_a_valid_session_changes_nothing(pool: PgPool) {
     let (router, token) = owner(&pool).await;
-    let ended = session::create(&pool).await.unwrap().token;
-    session::delete(&pool, &ended).await.unwrap();
-    let expired = session::create(&pool).await.unwrap().token;
-    sqlx::query(
-        "UPDATE sessions SET expires_at = now() - interval '1 second' WHERE token_hash = $1",
-    )
-    .bind(session::hash_token(&expired))
-    .execute(&pool)
-    .await
-    .unwrap();
+    let ended = new_session(&pool).await.token;
+    end_session(&pool, &ended).await;
+    let expired = new_session(&pool).await.token;
+    expire_session(&pool, &expired).await;
     subscribe_three(&pool).await;
     for cookie in [
         None,
@@ -1077,7 +1056,7 @@ async fn settings_page_shows_logout_others_and_its_notice(pool: PgPool) {
 #[sqlx::test]
 async fn logout_removes_only_the_sent_push_subscription(pool: PgPool) {
     let (router, token) = owner(&pool).await;
-    let other = session::create(&pool).await.unwrap().token;
+    let other = new_session(&pool).await.token;
     subscribe_three(&pool).await;
     let body = format!("endpoint={}", enc(&push_endpoint(2)));
     let reply = send(&router, Call::post(Logout::PATH, body).session(&token)).await;
@@ -1113,7 +1092,7 @@ async fn logout_with_an_unknown_endpoint_removes_no_subscription(pool: PgPool) {
     );
     for body in bodies {
         let label: String = body.chars().take(80).collect();
-        let token = session::create(&pool).await.unwrap().token;
+        let token = new_session(&pool).await.token;
         let reply = send(&router, Call::post(Logout::PATH, body).session(&token)).await;
         assert!(
             redirects_to(&reply, "/login"),
@@ -1132,7 +1111,7 @@ async fn logout_with_an_unknown_endpoint_removes_no_subscription(pool: PgPool) {
 #[sqlx::test]
 async fn logout_without_a_valid_session_removes_no_subscription(pool: PgPool) {
     let (router, expired) = owner(&pool).await;
-    time_travel(&pool, "400 days").await;
+    time_travel(&pool, 400 * DAY).await;
     subscribe_three(&pool).await;
     for cookie in [None, Some(session::new_token().unwrap()), Some(expired)] {
         let mut call = Call::post(Logout::PATH, format!("endpoint={}", enc(&push_endpoint(2))));

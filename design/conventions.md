@@ -5,7 +5,7 @@ Rules that apply across user stories and areas.
 ## Single owner
 
 - The app is self-hosted: one instance has one owner, protected by one password (AU006, AU002). There are no user accounts, no email and no user id. All tasks, tags and views belong to the owner, so queries have no owner filter.
-- The password hash lives in the singleton row `instance` (`id = 1`); `password_hash IS NULL` means "not set up" (AU006). Data-limit transactions (create task, uncheck, tags, views) serialise on `SELECT 1 FROM instance WHERE id = 1 FOR UPDATE`.
+- The password hash lives in the storage ([storage.md](storage.md)), table `owner`; no record means "not set up" (AU006). Data-limit transactions (create task, uncheck, tags, views) serialise on `SELECT 1 FROM instance WHERE id = 1 FOR UPDATE`.
 - Limits on tasks, tags, views and rates are per instance.
 
 ## Who is calling

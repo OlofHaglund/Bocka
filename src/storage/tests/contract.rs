@@ -66,6 +66,26 @@ async fn remove_tells_whether_the_record_existed() {
     .await;
 }
 
+/// Clearing needs no readable records, so a reset always works.
+#[tokio::test]
+async fn clear_removes_and_counts_every_record_of_one_table() {
+    on_both(|store| {
+        assert_eq!(store.clear(&NOTES).unwrap(), 0, "empty table");
+        store.put(&NOTES, "", &note("Milk")).unwrap();
+        store.put(&NOTES, "b", &note("Bread")).unwrap();
+        store.put_text(NOTES.name(), "c", "not a note").unwrap();
+        store.put(&COUNTERS, "b", &7).unwrap();
+        assert!(store.all(&NOTES).is_err(), "one can't be read");
+        assert_eq!(store.clear(&NOTES).unwrap(), 3);
+        assert_eq!(store.all(&NOTES).unwrap(), []);
+        assert_eq!(store.get(&COUNTERS, "b").unwrap(), Some(7), "other table");
+        assert_eq!(store.clear(&NOTES).unwrap(), 0, "cleared before");
+        store.put(&NOTES, "b", &note("Eggs")).unwrap();
+        assert_eq!(store.get(&NOTES, "b").unwrap(), Some(note("Eggs")));
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_removed_record_can_be_saved_again() {
     on_both(|store| {

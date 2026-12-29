@@ -26,7 +26,7 @@ fn main() {
 #[cfg(feature = "ssr")]
 async fn serve() {
     use bocka::auth::service::AuthState;
-    use bocka::{config::Config, db, reminders};
+    use bocka::{auth::instance, config::Config, db, reminders, storage::file::Storage};
     use leptos::logging::log;
     use leptos::prelude::*;
     use std::net::SocketAddr;
@@ -35,18 +35,31 @@ async fn serve() {
     let _ = dotenvy::dotenv();
     let config = Config::from_env().unwrap_or_else(|err| panic!("configuration error: {err}"));
 
+    // Subcommands (AU008) work on the existing data and never start the server.
+    if let Some(command) = std::env::args().nth(1) {
+        run_command(&command, &config.data_file).await;
+        return;
+    }
+
+    let storage = Storage::open(&config.data_file)
+        .unwrap_or_else(|err| panic!("cannot open the data file: {err}"));
     let pool = db::connect(&config.database_url)
         .await
         .unwrap_or_else(|err| panic!("cannot connect to the database: {err}"));
-
-    // Subcommands (AU008) run against the existing schema and never start the server.
-    if let Some(command) = std::env::args().nth(1) {
-        run_command(&command, &pool).await;
-        return;
-    }
     db::migrate(&pool)
         .await
         .unwrap_or_else(|err| panic!("database migration failed: {err}"));
+
+    if instance::is_from_older_version(&pool, &storage)
+        .await
+        .unwrap_or_else(|err| panic!("cannot read the password: {err}"))
+    {
+        panic!(
+            "this database is from an older version of Bocka, which kept the password in it; \
+             download a backup with that version, start this one with a new database, and \
+             restore the backup"
+        );
+    }
 
     bocka::tasks::timezone::load(&pool)
         .await
@@ -63,9 +76,9 @@ async fn serve() {
     )
     .unwrap_or_else(|err| panic!("cannot prepare web push: {err}"));
     let push_sender = std::sync::Arc::new(push_sender);
-    reminders::scheduler::spawn(pool.clone(), push_sender.clone());
+    reminders::scheduler::spawn(pool.clone(), storage.clone(), push_sender.clone());
     // Notifications of the action "Notify my devices" (TK014).
-    reminders::outbox::spawn(pool.clone(), push_sender);
+    reminders::outbox::spawn(pool.clone(), storage.clone(), push_sender);
     // Task timers (TK013): their actions run when the time is up.
     bocka::tasks::timer_store::spawn(pool.clone());
 
@@ -73,7 +86,7 @@ async fn serve() {
     let leptos_options = conf.leptos_options;
     let addr = leptos_options.site_addr;
 
-    let auth_state = AuthState::new(pool, config.trust_proxy)
+    let auth_state = AuthState::new(pool, storage, config.trust_proxy)
         .unwrap_or_else(|err| panic!("cannot prepare authentication: {err}"));
     let app = bocka::router::build(auth_state, leptos_options);
 
@@ -121,10 +134,11 @@ async fn shutdown_signal() {
 /// status 2 for an unknown command and 1 for a failed one. Only fixed texts are
 /// printed, never the configuration (AU008-A4).
 #[cfg(feature = "ssr")]
-async fn run_command(command: &str, pool: &sqlx::PgPool) {
-    use bocka::auth::cli;
+async fn run_command(command: &str, data_file: &std::path::Path) {
+    use bocka::{auth::cli, storage::file::Storage};
+    let reset = async || cli::reset_password(&Storage::open_existing(data_file)?).await;
     match command {
-        "reset-password" => match cli::reset_password(pool).await {
+        "reset-password" => match reset().await {
             Ok(outcome) => println!("{}", cli::report(&outcome)),
             Err(err) => {
                 eprintln!("reset failed: {err}");

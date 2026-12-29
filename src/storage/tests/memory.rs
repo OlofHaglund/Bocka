@@ -53,6 +53,17 @@ fn a_removal_is_listed() {
     assert_eq!(changes(memory), [("a".to_owned(), None)]);
 }
 
+/// Also of a record that can't be read, or it would stay on the device.
+#[test]
+fn clearing_a_table_lists_every_removal() {
+    let mut memory = loaded();
+    memory.load(NOTES.name(), "c".to_owned(), "not a note".to_owned());
+    memory.load(COUNTERS.name(), "a".to_owned(), "7".to_owned());
+    assert_eq!(memory.clear(&NOTES).unwrap(), 3);
+    let removed = ["a", "b", "c"].map(|key| (key.to_owned(), None));
+    assert_eq!(changes(memory), removed);
+}
+
 #[test]
 fn removing_an_unknown_record_is_not_a_change() {
     let mut memory = loaded();

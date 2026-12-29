@@ -216,6 +216,12 @@ impl From<sqlx::Error> for TaskError {
     }
 }
 
+impl From<crate::storage::StorageError> for TaskError {
+    fn from(err: crate::storage::StorageError) -> Self {
+        Self::Internal(err.to_string())
+    }
+}
+
 impl From<crate::auth::error::AuthError> for TaskError {
     /// Origin rejections keep their meaning; anything else is internal.
     fn from(err: crate::auth::error::AuthError) -> Self {

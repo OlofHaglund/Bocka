@@ -4,7 +4,7 @@
 use sqlx::PgPool;
 
 use super::{harness::*, *};
-use crate::auth::{api, cli, instance, middleware, session};
+use crate::auth::{api, cli, middleware};
 use axum::http::Method;
 use leptos::server_fn::ServerFn;
 
@@ -46,7 +46,7 @@ async fn data(pool: &PgPool) -> String {
     .unwrap()
 }
 
-/// After a reset the hash is NULL, no session is left, the count is reported, the
+/// After a reset the hash is gone, no session is left, the count is reported, the
 /// instance is "not set up" again and the data is unchanged.
 #[sqlx::test]
 async fn reset_clears_hash_and_sessions_but_keeps_the_data(pool: PgPool) {
@@ -55,21 +55,16 @@ async fn reset_clears_hash_and_sessions_but_keeps_the_data(pool: PgPool) {
     login(&s, PASSWORD).await.unwrap();
     seed_data(&pool).await;
     let before = data(&pool).await;
-    let outcome = cli::reset_password(&pool).await.unwrap();
+    let outcome = cli::reset_password(&storage_of(&pool)).await.unwrap();
     assert_eq!(outcome.sessions_ended, 2);
     assert_eq!(stored_hash(&pool).await, None);
-    assert!(!instance::is_set_up(&pool).await.unwrap());
+    assert!(!instance::is_set_up(&storage_of(&pool)).await.unwrap());
     assert_eq!(sessions(&pool).await, 0);
     assert_eq!(data(&pool).await, before);
     // An old session cookie is unauthenticated.
-    assert!(
-        session::authenticate(&pool, &old.token)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(authenticate(&pool, &old.token).await.is_none());
     // The redirect table sends every page to /setup now.
-    let set_up_now = instance::is_set_up(&pool).await.unwrap();
+    let set_up_now = instance::is_set_up(&storage_of(&pool)).await.unwrap();
     assert_eq!(
         middleware::page_redirect(&Method::GET, "/", set_up_now, false),
         Some("/setup")
@@ -88,7 +83,7 @@ async fn after_a_reset_the_old_cookie_leads_to_setup(pool: PgPool) {
             .status,
         200
     );
-    cli::reset_password(&pool).await.unwrap();
+    cli::reset_password(&storage_of(&pool)).await.unwrap();
     let reply = send(&router, Call::get("/").session(&old.token)).await;
     assert!(redirects_to(&reply, "/setup"), "{}", reply.location());
 }
@@ -97,11 +92,17 @@ async fn after_a_reset_the_old_cookie_leads_to_setup(pool: PgPool) {
 /// sessions ended, still not set up.
 #[sqlx::test]
 async fn reset_on_a_fresh_instance_is_harmless(pool: PgPool) {
-    let outcome = cli::reset_password(&pool).await.unwrap();
+    let outcome = cli::reset_password(&storage_of(&pool)).await.unwrap();
     assert_eq!(outcome.sessions_ended, 0);
     assert_eq!(stored_hash(&pool).await, None);
     // Twice in a row is just as harmless.
-    assert_eq!(cli::reset_password(&pool).await.unwrap().sessions_ended, 0);
+    assert_eq!(
+        cli::reset_password(&storage_of(&pool))
+            .await
+            .unwrap()
+            .sessions_ended,
+        0
+    );
 }
 
 /// After a reset the owner can set up again; the new password works, the old one
@@ -110,7 +111,7 @@ async fn reset_on_a_fresh_instance_is_harmless(pool: PgPool) {
 async fn setup_works_again_after_a_reset(pool: PgPool) {
     let s = state(pool.clone());
     set_up(&s).await;
-    cli::reset_password(&pool).await.unwrap();
+    cli::reset_password(&storage_of(&pool)).await.unwrap();
     service::setup(&s, OTHER_PASSWORD, OTHER_PASSWORD, IP, None)
         .await
         .unwrap();

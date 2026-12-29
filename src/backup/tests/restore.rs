@@ -7,7 +7,7 @@ use sqlx::PgPool;
 
 use super::*;
 use crate::{
-    auth::tests::harness::{BAD_ORIGINS, BODY_LIMIT, Call, send},
+    auth::tests::harness::{BAD_ORIGINS, BODY_LIMIT, Call, new_session, send},
     backup::{check::check, format, import},
     reminders::{keys, scheduler::run_once, sender::RecordingPush, store},
     tasks::{custom_views::ViewError, error::TaskError, tags::TagError},
@@ -153,7 +153,7 @@ async fn wrong_or_missing_password_is_a_counted_failure(pool: PgPool) {
         r.password = password;
         let reply = restore(&router, r).await;
         assert_eq!(error_code(&reply), "current_wrong", "{password:?}");
-        assert_eq!(failures(&pool).await, i as i64 + 1, "{password:?}");
+        assert_eq!(failures(&pool).await, i + 1, "{password:?}");
         assert_eq!(exported(&router, &token).await, before);
     }
     // The password after the file works as well.
@@ -1059,11 +1059,8 @@ async fn upload_limit_is_8_mib_on_this_route_only(pool: PgPool) {
         login.session_token().is_none(),
         "an oversized body was accepted"
     );
-    let sessions: i64 = sqlx::query_scalar("SELECT count(*) FROM sessions")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(sessions, 1, "an oversized body created a session");
+    let sessions = stored_texts(&pool, &SESSIONS).await;
+    assert_eq!(sessions.len(), 1, "an oversized body created a session");
     let page = send(
         &router,
         Call::post("/settings", "x".repeat(BODY_LIMIT + 1)).session(&token),
@@ -1130,10 +1127,10 @@ async fn a_failure_on_the_last_record_changes_nothing(pool: PgPool) {
 #[sqlx::test]
 async fn restore_keeps_sessions_password_subscriptions_keys_and_zone(pool: PgPool) {
     let (router, token) = owner(&pool).await;
-    let other = crate::auth::session::create(&pool).await.unwrap().token;
+    let other = new_session(&pool).await.token;
     let vapid = keys::load_or_create(&pool).await.unwrap();
     store::save(
-        &pool,
+        &storage_of(&pool),
         "https://fcm.googleapis.com/fcm/send/keepme",
         &vapid.public,
         "AAAAAAAAAAAAAAAAAAAAAA",
@@ -1145,6 +1142,7 @@ async fn restore_keeps_sessions_password_subscriptions_keys_and_zone(pool: PgPoo
         .await
         .unwrap();
     let before = kept(&pool).await;
+    assert!(before.contains("keepme"), "the subscription is stored");
     for file in [rich(), small(), file(vec![], vec![], vec![], vec![])] {
         let reply = restore(&router, Restore::new(&token, bytes(&file))).await;
         assert!(reply.location().starts_with("/settings?notice=restored"));
@@ -1175,7 +1173,7 @@ async fn restore_keeps_sessions_password_subscriptions_keys_and_zone(pool: PgPoo
 async fn with_subscription(pool: &PgPool) {
     let vapid = keys::load_or_create(pool).await.unwrap();
     store::save(
-        pool,
+        &storage_of(pool),
         "https://fcm.googleapis.com/fcm/send/sub1",
         &vapid.public,
         "AAAAAAAAAAAAAAAAAAAAAA",
@@ -1240,7 +1238,9 @@ async fn passed_reminders_are_marked_and_future_ones_still_fire(pool: PgPool) {
     }
     let fake = RecordingPush::new();
     // Real time: nothing is due, no matter how old the passed ones are.
-    let report = run_once(&pool, &fake, None).await.unwrap();
+    let report = run_once(&pool, &storage_of(&pool), &fake, None)
+        .await
+        .unwrap();
     assert_eq!(
         (report.notified, report.stale, report.delivered),
         (0, 0, 0),
@@ -1248,14 +1248,20 @@ async fn passed_reminders_are_marked_and_future_ones_still_fire(pool: PgPool) {
     );
     // Just before the 2020 ones' stale limit and later: still nothing for them.
     let soon = epoch(&pool, "2020-01-01 09:00:30+00").await;
-    run_once(&pool, &fake, Some(soon)).await.unwrap();
+    run_once(&pool, &storage_of(&pool), &fake, Some(soon))
+        .await
+        .unwrap();
     assert!(fake.sent().is_empty(), "{:?}", fake.sent().len());
     // The future one fires once on its day.
     let day = epoch(&pool, "2099-06-01 10:00:30+00").await;
-    let report = run_once(&pool, &fake, Some(day)).await.unwrap();
+    let report = run_once(&pool, &storage_of(&pool), &fake, Some(day))
+        .await
+        .unwrap();
     assert_eq!((report.notified, report.delivered), (1, 1), "{report:?}");
     assert_eq!(fake.sent().len(), 1);
-    let again = run_once(&pool, &fake, Some(day)).await.unwrap();
+    let again = run_once(&pool, &storage_of(&pool), &fake, Some(day))
+        .await
+        .unwrap();
     assert_eq!(again.notified, 0);
 }
 

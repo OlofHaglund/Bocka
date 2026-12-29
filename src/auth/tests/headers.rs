@@ -9,23 +9,10 @@ use sqlx::PgPool;
 
 use super::harness::*;
 use crate::{
-    auth::{
-        api::{Login, Logout},
-        service::AuthState,
-        session,
-    },
+    auth::api::{Login, Logout},
     security_headers::{content_security_policy, layer},
     tasks::api::{CreateTask, ListTasks},
 };
-
-/// Marks the instance as set up (dummy hash) and starts a session.
-async fn owner_session(pool: &PgPool) -> String {
-    sqlx::query("UPDATE instance SET password_hash = 'not-a-real-hash' WHERE id = 1")
-        .execute(pool)
-        .await
-        .unwrap();
-    session::create(pool).await.unwrap().token
-}
 
 /// The single value of a header (panics if absent or repeated).
 fn one<'a>(reply: &'a Reply, name: &str) -> &'a str {
@@ -169,7 +156,7 @@ async fn setup_page_has_headers_and_nonce(pool: PgPool) {
 #[sqlx::test]
 async fn pages_have_headers_nonce_and_no_inline_style(pool: PgPool) {
     let router = app(&pool);
-    let token = owner_session(&pool).await;
+    let token = set_up_and_log_in(&pool).await;
     let login = send(&router, Call::get("/login")).await;
     assert_eq!(login.status, StatusCode::OK);
     check_page("/login", &login);
@@ -211,7 +198,7 @@ const GUIDE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'se
 async fn the_user_guide_has_its_policy_and_the_headers(pool: PgPool) {
     let site = SiteRoot::new(true);
     let bare = SiteRoot::new(false);
-    let token = owner_session(&pool).await;
+    let token = set_up_and_log_in(&pool).await;
     for (root, path, status) in [
         (&site, "/doc", StatusCode::TEMPORARY_REDIRECT),
         (&site, "/doc/tasks.html", StatusCode::OK),
@@ -257,7 +244,7 @@ async fn the_user_guide_has_its_policy_and_the_headers(pool: PgPool) {
 async fn the_first_page_of_the_guide_has_the_guide_policy(pool: PgPool) {
     let site = SiteRoot::new(true);
     let bare = SiteRoot::new(false);
-    let token = owner_session(&pool).await;
+    let token = set_up_and_log_in(&pool).await;
     for root in [&site, &bare] {
         let router = app_at(&pool, &root.path);
         let reply = send(&router, Call::get("/doc/").session(&token)).await;
@@ -273,7 +260,7 @@ async fn the_first_page_of_the_guide_has_the_guide_policy(pool: PgPool) {
 async fn the_policy_of_the_pages_is_unchanged_next_to_the_guide(pool: PgPool) {
     let site = SiteRoot::new(true);
     let router = app_at(&pool, &site.path);
-    let token = owner_session(&pool).await;
+    let token = set_up_and_log_in(&pool).await;
     for path in ["/", "/?view=all", "/settings", "/templates"] {
         let reply = send(&router, Call::get(path).session(&token)).await;
         assert_eq!(reply.status, StatusCode::OK, "{path}");
@@ -305,7 +292,7 @@ async fn the_policy_of_the_pages_is_unchanged_next_to_the_guide(pool: PgPool) {
 #[sqlx::test]
 async fn nonce_differs_per_request(pool: PgPool) {
     let router = app(&pool);
-    let token = owner_session(&pool).await;
+    let token = set_up_and_log_in(&pool).await;
     let mut seen = std::collections::HashSet::new();
     for _ in 0..5 {
         let reply = send(&router, Call::get("/settings").session(&token)).await;
@@ -323,7 +310,7 @@ async fn redirects_have_headers(pool: PgPool) {
     let fresh = send(&router, Call::get("/")).await;
     assert!(fresh.status.is_redirection());
     check_plain("/ on fresh instance", &fresh);
-    owner_session(&pool).await;
+    set_up_and_log_in(&pool).await;
     let out = send(&router, Call::get("/")).await;
     assert!(redirects_to(&out, "/login"), "{:?}", out.location());
     check_plain("/ logged out", &out);
@@ -333,7 +320,7 @@ async fn redirects_have_headers(pool: PgPool) {
 #[sqlx::test]
 async fn server_functions_have_headers(pool: PgPool) {
     let router = app(&pool);
-    let token = owner_session(&pool).await;
+    let token = set_up_and_log_in(&pool).await;
     let list = send(
         &router,
         Call::post(ListTasks::PATH, "view=all")
@@ -389,7 +376,7 @@ async fn server_functions_have_headers(pool: PgPool) {
 #[sqlx::test]
 async fn backup_and_restore_have_headers(pool: PgPool) {
     let router = app(&pool);
-    let token = owner_session(&pool).await;
+    let token = set_up_and_log_in(&pool).await;
     let ok = send(&router, Call::get("/settings/backup.json").session(&token)).await;
     assert_eq!(ok.status, StatusCode::OK);
     check_plain("backup.json", &ok);
@@ -428,7 +415,7 @@ async fn health_404_and_static_files_have_headers(pool: PgPool) {
     let health = send(&router, Call::get("/healthz")).await;
     assert_eq!(health.status, StatusCode::OK);
     check_plain("/healthz", &health);
-    let token = owner_session(&pool).await;
+    let token = set_up_and_log_in(&pool).await;
     for (label, call) in [
         ("404 logged out", Call::get("/no/such/page")),
         ("404 logged in", Call::get("/no/such/page").session(&token)),
@@ -574,7 +561,7 @@ async fn site_package_answers_304_to_a_current_copy(pool: PgPool) {
         .output_name("bocka")
         .site_root(root.to_str().unwrap())
         .build();
-    let state = AuthState::new(pool, false).unwrap();
+    let state = state_of(&pool);
     let router = crate::router::build(state, options);
     let since = |date: &str| {
         let mut call = Call::get("/pkg/bocka.js");

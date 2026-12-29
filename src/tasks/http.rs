@@ -11,7 +11,7 @@ use crate::auth::{http as auth_http, middleware::Authenticated, service::AuthSta
 /// The signed-in caller of a server function. Being logged in is the only
 /// permission, so the caller carries only the shared dependencies.
 pub struct Caller {
-    /// Shared dependencies (database pool).
+    /// Shared dependencies (storage, database pool).
     pub state: AuthState,
 }
 
@@ -22,7 +22,7 @@ pub struct Caller {
 pub async fn caller() -> Result<Caller, TaskError> {
     let g = auth_http::guard().await?;
     let session = match g.token.as_deref() {
-        Some(token) => match session::authenticate(&g.state.pool, token).await {
+        Some(token) => match session::authenticate(&g.state.storage, token).await {
             Ok(found) => found,
             Err(e) => {
                 warn!("session lookup failed: {e}");

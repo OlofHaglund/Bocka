@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
-use super::*;
-use crate::auth::{instance, session};
+use super::{harness::new_session, *};
 
 /// Setup attempt with the same password twice.
 async fn setup_with(s: &AuthState, password: &str) -> Result<NewSession, AuthError> {
@@ -16,8 +15,8 @@ async fn setup_with(s: &AuthState, password: &str) -> Result<NewSession, AuthErr
 /// A fresh database is not set up: no hash, no session.
 #[sqlx::test]
 async fn fresh_instance_is_not_set_up(pool: PgPool) {
-    assert!(!instance::is_set_up(&pool).await.unwrap());
-    assert_eq!(instance::password_hash(&pool).await.unwrap(), None);
+    assert!(!instance::is_set_up(&storage_of(&pool)).await.unwrap());
+    assert_eq!(stored_hash(&pool).await, None);
     assert_eq!(sessions(&pool).await, 0);
 }
 
@@ -97,12 +96,7 @@ async fn valid_setup_stores_an_argon2id_hash_and_one_session(pool: PgPool) {
     assert!(hash.starts_with("$argon2id$"), "{hash}");
     assert!(!hash.contains(PASSWORD));
     assert_eq!(sessions(&pool).await, 1);
-    assert!(
-        session::authenticate(&pool, &new.token)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    assert!(authenticate(&pool, &new.token).await.is_some());
     let ninety_days = 90 * 24 * 3600;
     assert!(
         (ninety_days - 60..=ninety_days).contains(&new.max_age),
@@ -117,23 +111,13 @@ async fn valid_setup_stores_an_argon2id_hash_and_one_session(pool: PgPool) {
 #[sqlx::test]
 async fn setup_replaces_a_presented_session_token(pool: PgPool) {
     let s = state(pool.clone());
-    let planted = session::create(&pool).await.unwrap().token;
+    let planted = new_session(&pool).await.token;
     let new = service::setup(&s, PASSWORD, PASSWORD, IP, Some(&planted))
         .await
         .unwrap();
     assert_ne!(new.token, planted);
-    assert!(
-        session::authenticate(&pool, &planted)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        session::authenticate(&pool, &new.token)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    assert!(authenticate(&pool, &planted).await.is_none());
+    assert!(authenticate(&pool, &new.token).await.is_some());
     assert_eq!(sessions(&pool).await, 1);
 }
 

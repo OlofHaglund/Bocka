@@ -1,30 +1,50 @@
-//! Database access for reminders: push subscriptions (TK006-A1, A2, A5), the stored
-//! time zone of the owner and the list of reminders that fired recently (for the
-//! popup).
+//! The data of reminders: push subscriptions (TK006-A1, A2, A5) in the storage, and in
+//! Postgres the time zone of the owner and the list of reminders that fired recently (for
+//! the popup).
 
-use sqlx::{PgConnection, PgPool};
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
 
 use super::{
     api::DueReminder,
     endpoint::{validate_endpoint, validate_keys},
 };
-use crate::tasks::error::TaskError;
+use crate::{
+    clock,
+    storage::{Read, StorageError, Table, Write, file::Storage},
+    tasks::error::TaskError,
+};
 
 /// Most push subscriptions kept; a new one removes the oldest.
-pub const MAX_SUBSCRIPTIONS: i64 = 10;
-/// Longest endpoint the table accepts (its `CHECK`), in characters.
+pub const MAX_SUBSCRIPTIONS: usize = 10;
+/// Longest endpoint that can be stored, in characters.
 const MAX_ENDPOINT_CHARS: usize = 1024;
 /// How long a fired reminder stays in the popup, in hours.
 pub const POPUP_HOURS: i32 = 12;
 /// Most reminders the popup asks for.
 pub const POPUP_MAX: i64 = 50;
 
-/// One stored push subscription.
+/// The push subscriptions, by endpoint.
+pub(crate) const SUBSCRIPTIONS: Table<Stored> = Table::new("push_subscriptions");
+
+/// A subscription as stored. The times are those of [`crate::clock`]. No `Debug`: the keys
+/// are secrets.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Stored {
+    /// The browser's public key, base64url.
+    pub(crate) p256dh: String,
+    /// The browser's authentication secret, base64url.
+    pub(crate) auth: String,
+    /// When the browser last sent it.
+    pub(crate) saved_at: i64,
+    /// When a push was last delivered.
+    pub(crate) last_success_at: Option<i64>,
+}
+
+/// One push subscription, to send to.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Subscription {
-    /// Internal id (never sent to the browser).
-    pub id: i64,
-    /// The push-service address.
+    /// The push-service address; no two subscriptions have the same.
     pub endpoint: String,
     /// The browser's public key, base64url.
     pub p256dh: String,
@@ -33,12 +53,9 @@ pub struct Subscription {
 }
 
 impl std::fmt::Debug for Subscription {
-    /// Shows the host only: the endpoint path and the keys are secrets.
+    /// Shows nothing: the endpoint path and the keys are secrets.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Subscription")
-            .field("id", &self.id)
-            .field("endpoint", &"<redacted>")
-            .finish()
+        f.write_str("Subscription(<redacted>)")
     }
 }
 
@@ -50,21 +67,12 @@ fn can_be_stored(endpoint: &str) -> bool {
         && !endpoint.chars().any(char::is_control)
 }
 
-/// Deletes the subscription whose endpoint equals `endpoint` exactly (APP005): a
-/// bound parameter, no pattern, so `%` and `*` match nothing. An empty, too long or
-/// control-character value (a NUL cannot even reach Postgres) deletes nothing
-/// without a query; no stored endpoint has such characters (endpoint rules). An unknown endpoint is not an error.
-/// Returns how many rows were deleted (0 or 1); only that count is logged.
-pub async fn remove<'e>(db: impl sqlx::PgExecutor<'e>, endpoint: &str) -> Result<u64, sqlx::Error> {
-    if !can_be_stored(endpoint) {
-        return Ok(0);
-    }
-    let removed = sqlx::query("DELETE FROM push_subscriptions WHERE endpoint = $1")
-        .bind(endpoint)
-        .execute(db)
-        .await?
-        .rows_affected();
-    leptos::logging::log!("push subscription removed: count={removed}");
+/// Deletes the subscription whose endpoint equals `endpoint` exactly (APP005), also when
+/// the push service said it is gone. An unknown or malformed endpoint is not an error.
+/// Returns whether there was one; only that is logged.
+pub fn remove(tx: &mut impl Write, endpoint: &str) -> Result<bool, StorageError> {
+    let removed = can_be_stored(endpoint) && tx.remove(&SUBSCRIPTIONS, endpoint)?;
+    leptos::logging::log!("push subscription removed: {removed}");
     Ok(removed)
 }
 
@@ -74,7 +82,7 @@ pub async fn remove<'e>(db: impl sqlx::PgExecutor<'e>, endpoint: &str) -> Result
 /// and writes nothing on failure ([`TaskError::PushEndpoint`], [`TaskError::PushKeys`]).
 /// Only the host and the counts are logged.
 pub async fn save(
-    pool: &PgPool,
+    storage: &Storage,
     endpoint: &str,
     p256dh: &str,
     auth: &str,
@@ -83,31 +91,42 @@ pub async fn save(
         leptos::logging::warn!("push endpoint refused: host={:?}", host_for_log(endpoint));
     })?;
     validate_keys(p256dh, auth).inspect_err(|_| leptos::logging::warn!("push keys refused"))?;
-    let mut tx = pool.begin().await?;
-    sqlx::query_scalar::<_, i32>("SELECT 1 FROM instance WHERE id = 1 FOR UPDATE")
-        .fetch_one(&mut *tx)
+    let endpoint = endpoint.to_owned();
+    let (p256dh, auth) = (p256dh.to_owned(), auth.to_owned());
+    let removed = storage
+        .write(move |tx| Ok::<_, TaskError>(put(tx, &endpoint, p256dh, auth, clock::now())?))
         .await?;
-    sqlx::query(
-        "INSERT INTO push_subscriptions (endpoint, p256dh, auth) VALUES ($1, $2, $3)
-         ON CONFLICT (endpoint)
-         DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth, created_at = now()",
-    )
-    .bind(endpoint)
-    .bind(p256dh)
-    .bind(auth)
-    .execute(&mut *tx)
-    .await?;
-    let removed = sqlx::query(
-        "DELETE FROM push_subscriptions WHERE id IN
-           (SELECT id FROM push_subscriptions ORDER BY created_at DESC, id DESC OFFSET $1)",
-    )
-    .bind(MAX_SUBSCRIPTIONS)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    tx.commit().await?;
     leptos::logging::log!("push subscription saved: removed_oldest={removed}");
     Ok(())
+}
+
+/// Stores a valid subscription and deletes the oldest beyond [`MAX_SUBSCRIPTIONS`]; returns
+/// how many were deleted.
+fn put(
+    tx: &mut impl Write,
+    endpoint: &str,
+    p256dh: String,
+    auth: String,
+    now: i64,
+) -> Result<usize, StorageError> {
+    let mut others = tx.all(&SUBSCRIPTIONS)?;
+    others.retain(|(key, _)| key != endpoint);
+    others.sort_by_key(|(_, stored)| std::cmp::Reverse(stored.saved_at));
+    let oldest = others.get(MAX_SUBSCRIPTIONS - 1..).unwrap_or_default();
+    for (key, _) in oldest {
+        tx.remove(&SUBSCRIPTIONS, key)?;
+    }
+    let last_success_at = tx
+        .get(&SUBSCRIPTIONS, endpoint)?
+        .and_then(|stored| stored.last_success_at);
+    let stored = Stored {
+        p256dh,
+        auth,
+        saved_at: now,
+        last_success_at,
+    };
+    tx.put(&SUBSCRIPTIONS, endpoint, &stored)?;
+    Ok(oldest.len())
 }
 
 /// The host part of an endpoint for a log line (at most 100 printable characters),
@@ -125,77 +144,47 @@ fn host_for_log(endpoint: &str) -> String {
 }
 
 /// All subscriptions, oldest first.
-pub async fn all(conn: &mut PgConnection) -> Result<Vec<Subscription>, sqlx::Error> {
-    let rows: Vec<(i64, String, String, String)> = sqlx::query_as(
-        "SELECT id, endpoint, p256dh, auth FROM push_subscriptions ORDER BY created_at, id",
-    )
-    .fetch_all(conn)
-    .await?;
+pub fn all(tx: &impl Read) -> Result<Vec<Subscription>, StorageError> {
+    let mut rows = tx.all(&SUBSCRIPTIONS)?;
+    rows.sort_by_key(|(_, stored)| stored.saved_at);
     Ok(rows
         .into_iter()
-        .map(|(id, endpoint, p256dh, auth)| Subscription {
-            id,
+        .map(|(endpoint, stored)| Subscription {
             endpoint,
-            p256dh,
-            auth,
+            p256dh: stored.p256dh,
+            auth: stored.auth,
         })
         .collect())
 }
 
-/// Deletes one subscription (the push service said it is gone).
-pub async fn delete(conn: &mut PgConnection, id: i64) -> Result<(), sqlx::Error> {
-    sqlx::query("DELETE FROM push_subscriptions WHERE id = $1")
-        .bind(id)
-        .execute(conn)
-        .await?;
-    Ok(())
-}
-
-/// Records a delivered push.
-pub async fn mark_success(conn: &mut PgConnection, id: i64) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE push_subscriptions SET last_success_at = now() WHERE id = $1")
-        .bind(id)
-        .execute(conn)
-        .await?;
-    Ok(())
+/// Records a delivered push. Does nothing when the subscription was removed meanwhile.
+pub fn mark_success(tx: &mut impl Write, endpoint: &str, now: i64) -> Result<(), StorageError> {
+    let Some(mut stored) = tx.get(&SUBSCRIPTIONS, endpoint)? else {
+        return Ok(());
+    };
+    stored.last_success_at = Some(now);
+    tx.put(&SUBSCRIPTIONS, endpoint, &stored)
 }
 
 /// Deletes every subscription (password change, CLI reset: a device that was
 /// logged in with the old password must stop receiving titles, TK006-A2); returns
-/// how many were removed.
-pub async fn delete_all(conn: &mut PgConnection) -> Result<u64, sqlx::Error> {
-    let removed = sqlx::query("DELETE FROM push_subscriptions")
-        .execute(conn)
-        .await?
-        .rows_affected();
-    leptos::logging::log!("push subscriptions deleted: {removed}");
-    Ok(removed)
+/// how many were removed. Also deletes unreadable ones, so that the reset always works.
+pub fn delete_all(tx: &mut impl Write) -> Result<usize, StorageError> {
+    tx.clear(&SUBSCRIPTIONS)
 }
 
 /// Deletes every subscription except the one with exactly `endpoint` (an unknown or
 /// empty one keeps none); returns how many. Used when the owner logs out all other
 /// devices (APP004).
-pub async fn delete_others(
-    conn: &mut sqlx::PgConnection,
-    endpoint: &str,
-) -> Result<u64, sqlx::Error> {
-    let keep = if can_be_stored(endpoint) {
-        endpoint
-    } else {
-        ""
-    };
-    let removed = sqlx::query("DELETE FROM push_subscriptions WHERE endpoint <> $1")
-        .bind(keep)
-        .execute(conn)
-        .await?;
-    Ok(removed.rows_affected())
-}
-
-/// Number of stored subscriptions.
-pub async fn count(pool: &PgPool) -> Result<i64, sqlx::Error> {
-    sqlx::query_scalar("SELECT count(*) FROM push_subscriptions")
-        .fetch_one(pool)
-        .await
+pub fn delete_others(tx: &mut impl Write, endpoint: &str) -> Result<usize, StorageError> {
+    let mut removed = 0;
+    for (key, _) in tx.all(&SUBSCRIPTIONS)? {
+        if key != endpoint {
+            tx.remove(&SUBSCRIPTIONS, &key)?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 /// Stores the owner's zone for the scheduler when it differs from the stored one.

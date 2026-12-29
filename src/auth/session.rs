@@ -1,24 +1,65 @@
-//! Long-lived sessions: tokens, cookies and the `sessions` table.
+//! Long-lived sessions: tokens, cookies and the stored sessions.
 //!
-//! The cookie holds a random 256-bit token; the database stores only its
-//! SHA-256, so a leaked table cannot be replayed. There is one owner, so a session
-//! has no user. A session is idle-limited to 90 days (sliding, extended at most once a day) and absolute-limited to one
-//! year after creation. All time arithmetic happens in SQL.
+//! The cookie holds a random 256-bit token; the storage has only its SHA-256, so a leaked
+//! file cannot be replayed. There is one owner, so a session has no user. A session is
+//! idle-limited to 90 days (sliding, extended at most once a day) and absolute-limited to
+//! 365 days after creation.
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{PgConnection, PgPool};
 
 use super::error::AuthError;
+use crate::{
+    clock::{self, DAY, SECOND},
+    storage::{Read, StorageError, Table, Write, file::Storage},
+};
 
 /// Name of the session cookie.
 pub const COOKIE_NAME: &str = "session";
 /// Token size in bytes (256 bits).
 pub const TOKEN_BYTES: usize = 32;
 /// Most sessions kept in total (there is one owner); the oldest are evicted beyond this.
-pub const MAX_SESSIONS: i64 = 20;
+pub const MAX_SESSIONS: usize = 20;
 /// Length of a base64url token without padding.
 const TOKEN_CHARS: usize = 43;
+/// How long a session lives without being used.
+const IDLE_LIMIT: i64 = 90 * DAY;
+/// How long a session lives at most, however much it is used.
+const ABSOLUTE_LIMIT: i64 = 365 * DAY;
+/// How old the last extension is before a session is extended again.
+const EXTEND_AFTER: i64 = DAY;
+
+/// The sessions, by [`key`].
+pub(crate) const SESSIONS: Table<Session> = Table::new("sessions");
+
+/// A stored session. The times are those of [`crate::clock`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Session {
+    /// When it was created.
+    pub(crate) created_at: i64,
+    /// When its expiry was last extended.
+    pub(crate) last_seen_at: i64,
+    /// It is valid before this time.
+    pub(crate) expires_at: i64,
+}
+
+impl Session {
+    /// Whether it has not expired.
+    fn is_live(&self, now: i64) -> bool {
+        self.expires_at > now
+    }
+
+    /// Whether its expiry should be extended.
+    fn is_stale(&self, now: i64) -> bool {
+        self.last_seen_at < now - EXTEND_AFTER
+    }
+
+    /// Remaining lifetime in seconds.
+    fn max_age(&self, now: i64) -> i64 {
+        (self.expires_at - now) / SECOND
+    }
+}
 
 /// A freshly created session, to be sent to the browser.
 #[derive(Debug, Clone)]
@@ -43,7 +84,7 @@ pub fn new_token() -> Result<String, AuthError> {
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
-/// SHA-256 of the token text; this is what the database stores and looks up.
+/// SHA-256 of the token text; this is what is stored and looked up.
 pub fn hash_token(token: &str) -> Vec<u8> {
     Sha256::digest(token.as_bytes()).to_vec()
 }
@@ -81,126 +122,122 @@ pub fn well_formed(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// Creates a session with a new token, then trims the sessions to [`MAX_SESSIONS`].
-pub async fn create(pool: &PgPool) -> Result<NewSession, AuthError> {
-    let mut conn = pool.acquire().await?;
-    create_on(&mut conn).await
+/// The key of the session for `token` in [`SESSIONS`].
+pub(crate) fn key(token: &str) -> String {
+    URL_SAFE_NO_PAD.encode(hash_token(token))
 }
 
-/// Like [`create`], on a given connection, so a caller can make the new session
-/// part of its transaction (change password).
-pub async fn create_on(conn: &mut PgConnection) -> Result<NewSession, AuthError> {
+/// Creates a session with a new token, then deletes the oldest beyond [`MAX_SESSIONS`].
+pub fn create(tx: &mut impl Write, now: i64) -> Result<NewSession, AuthError> {
     let token = new_token()?;
-    let max_age: i64 = sqlx::query_scalar(
-        "INSERT INTO sessions (token_hash, expires_at)
-         VALUES ($1, now() + interval '90 days')
-         RETURNING EXTRACT(EPOCH FROM expires_at - now())::bigint",
-    )
-    .bind(hash_token(&token))
-    .fetch_one(&mut *conn)
-    .await?;
-    evict_over_cap(conn).await?;
-    Ok(NewSession { token, max_age })
-}
-
-/// Deletes the oldest sessions beyond the cap.
-async fn evict_over_cap(conn: &mut PgConnection) -> Result<(), AuthError> {
-    let result = sqlx::query(
-        "DELETE FROM sessions WHERE id NOT IN (
-             SELECT id FROM sessions ORDER BY created_at DESC, id DESC LIMIT $1)",
-    )
-    .bind(MAX_SESSIONS)
-    .execute(conn)
-    .await?;
-    if result.rows_affected() > 0 {
-        leptos::logging::log!("evicted {} old sessions", result.rows_affected());
+    let new = Session {
+        created_at: now,
+        last_seen_at: now,
+        expires_at: now + IDLE_LIMIT,
+    };
+    // The older ones first, so the new one stays even if the clock was moved back.
+    let mut others = tx.all(&SESSIONS)?;
+    others.sort_by_key(|(_, session)| std::cmp::Reverse(session.created_at));
+    let evicted = others.get(MAX_SESSIONS - 1..).unwrap_or_default();
+    for (key, _) in evicted {
+        tx.remove(&SESSIONS, key)?;
     }
-    Ok(())
+    if !evicted.is_empty() {
+        leptos::logging::log!("evicted {} old sessions", evicted.len());
+    }
+    tx.put(&SESSIONS, &key(&token), &new)?;
+    Ok(NewSession {
+        token,
+        max_age: new.max_age(now),
+    })
 }
 
 /// Finds the live session for `token`, sliding its expiry when it was last
 /// extended more than a day ago. An expired match is deleted and reported as
-/// absent.
-pub async fn authenticate(pool: &PgPool, token: &str) -> Result<Option<Authenticated>, AuthError> {
-    let hash = hash_token(token);
-    let found: Option<(i64, bool)> = sqlx::query_as(
-        "SELECT id, last_seen_at < now() - interval '1 day'
-           FROM sessions
-          WHERE token_hash = $1 AND expires_at > now()",
-    )
-    .bind(&hash)
-    .fetch_optional(pool)
-    .await?;
-    let Some((id, stale)) = found else {
-        sqlx::query("DELETE FROM sessions WHERE token_hash = $1 AND expires_at <= now()")
-            .bind(&hash)
-            .execute(pool)
-            .await?;
+/// absent. Writes only in those two cases.
+pub async fn authenticate(
+    storage: &Storage,
+    token: &str,
+) -> Result<Option<Authenticated>, AuthError> {
+    let (key, now) = (key(token), clock::now());
+    let lookup = key.clone();
+    let found = storage
+        .read(move |tx| tx.get(&SESSIONS, &lookup).map_err(AuthError::from))
+        .await?;
+    match found {
+        None => Ok(None),
+        Some(session) if session.is_live(now) && !session.is_stale(now) => {
+            Ok(Some(Authenticated {
+                refreshed_max_age: None,
+            }))
+        }
+        Some(_) => storage.write(move |tx| refresh(tx, &key, now)).await,
+    }
+}
+
+/// Slides or deletes a session, as it is now: it may have changed since it was read.
+fn refresh(tx: &mut impl Write, key: &str, now: i64) -> Result<Option<Authenticated>, AuthError> {
+    let Some(mut session) = tx.get(&SESSIONS, key)? else {
         return Ok(None);
     };
-    let refreshed_max_age = if stale {
-        Some(slide(pool, id).await?)
-    } else {
-        None
-    };
-    Ok(Some(Authenticated { refreshed_max_age }))
+    if !session.is_live(now) {
+        tx.remove(&SESSIONS, key)?;
+        return Ok(None);
+    }
+    if !session.is_stale(now) {
+        return Ok(Some(Authenticated {
+            refreshed_max_age: None,
+        }));
+    }
+    session.last_seen_at = now;
+    session.expires_at = (now + IDLE_LIMIT).min(session.created_at + ABSOLUTE_LIMIT);
+    tx.put(&SESSIONS, key, &session)?;
+    Ok(Some(Authenticated {
+        refreshed_max_age: Some(session.max_age(now)),
+    }))
 }
 
-/// Moves the idle expiry forward (never beyond one year after creation) and
-/// returns the new remaining lifetime in seconds.
-async fn slide(pool: &PgPool, session_id: i64) -> Result<i64, AuthError> {
-    let secs = sqlx::query_scalar(
-        "UPDATE sessions
-            SET last_seen_at = now(),
-                expires_at = LEAST(now() + interval '90 days', created_at + interval '1 year')
-          WHERE id = $1
-      RETURNING EXTRACT(EPOCH FROM expires_at - now())::bigint",
-    )
-    .bind(session_id)
-    .fetch_one(pool)
-    .await?;
-    Ok(secs)
+/// True when `token` has a session that has not expired. Changes nothing.
+pub fn is_live(tx: &impl Read, token: &str, now: i64) -> Result<bool, StorageError> {
+    let session = tx.get(&SESSIONS, &key(token))?;
+    Ok(session.is_some_and(|session| session.is_live(now)))
 }
 
-/// Deletes the session for `token`; returns whether a row existed.
-pub async fn delete(pool: &PgPool, token: &str) -> Result<bool, AuthError> {
-    let result = sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
-        .bind(hash_token(token))
-        .execute(pool)
-        .await?;
-    Ok(result.rows_affected() > 0)
+/// Deletes the session for `token`; returns whether there was one.
+pub fn delete(tx: &mut impl Write, token: &str) -> Result<bool, StorageError> {
+    tx.remove(&SESSIONS, &key(token))
 }
 
-/// Deletes the session for `token` on a connection (for a transaction).
-pub async fn delete_on(conn: &mut PgConnection, token: &str) -> Result<bool, AuthError> {
-    let result = sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
-        .bind(hash_token(token))
-        .execute(conn)
-        .await?;
-    Ok(result.rows_affected() > 0)
+/// Deletes every session, also unreadable ones, so that the reset always works; returns how
+/// many.
+pub fn delete_all(tx: &mut impl Write) -> Result<usize, StorageError> {
+    tx.clear(&SESSIONS)
 }
 
-/// Deletes every session (on a connection, for a transaction); returns how many were removed.
-pub async fn delete_all(conn: &mut PgConnection) -> Result<u64, AuthError> {
-    let result = sqlx::query("DELETE FROM sessions").execute(conn).await?;
-    Ok(result.rows_affected())
+/// Deletes every session except the one for `token`; returns how many.
+pub fn delete_others(tx: &mut impl Write, token: &str) -> Result<usize, StorageError> {
+    let keep = key(token);
+    delete_where(tx, |key, _| key != keep)
 }
 
-/// Deletes every session except the one for `token`; returns how many were removed.
-pub async fn delete_others(conn: &mut PgConnection, token: &str) -> Result<u64, AuthError> {
-    let result = sqlx::query("DELETE FROM sessions WHERE token_hash <> $1")
-        .bind(hash_token(token))
-        .execute(conn)
-        .await?;
-    Ok(result.rows_affected())
+/// Deletes every expired session; returns how many.
+pub fn purge_expired(tx: &mut impl Write, now: i64) -> Result<usize, StorageError> {
+    delete_where(tx, |_, session| !session.is_live(now))
 }
 
-/// Deletes every expired session and returns how many were removed.
-pub async fn purge_expired(pool: &PgPool) -> Result<u64, AuthError> {
-    let result = sqlx::query("DELETE FROM sessions WHERE expires_at <= now()")
-        .execute(pool)
-        .await?;
-    Ok(result.rows_affected())
+/// Deletes the sessions that `chosen` picks by key and record; returns how many.
+fn delete_where(
+    tx: &mut impl Write,
+    chosen: impl Fn(&str, &Session) -> bool,
+) -> Result<usize, StorageError> {
+    let mut deleted = 0;
+    for (key, session) in tx.all(&SESSIONS)? {
+        if chosen(&key, &session) {
+            tx.remove(&SESSIONS, &key)?;
+            deleted += 1;
+        }
+    }
+    Ok(deleted)
 }
 
 #[cfg(test)]

@@ -1,7 +1,8 @@
 # Storage without SQL
 
-The storage that replaces Postgres (APP010, [local-first.md](local-first.md)). The
-foundation is built in `src/storage/`; **no part of the app uses it yet**.
+The storage that replaces Postgres (APP010, [local-first.md](local-first.md)), built in
+`src/storage/`. The password, sessions, failed logins and notification subscriptions are in
+it; **everything else is still in Postgres**, so for now the server needs both.
 All decisions here are chosen by the team unless marked otherwise.
 
 - **No SQL** (owner decision). A record is JSON text under a text key in a named table.
@@ -28,6 +29,31 @@ All decisions here are chosen by the team unless marked otherwise.
   change, once it has started.
 - **Order:** records come sorted by the UTF-8 bytes of their keys. IndexedDB sorts
   differently, so a device sorts them again (`Memory` does).
-- **An empty file** counts as a new storage. Before the app uses this, the start must tell a
-  new instance from lost data (APP010-A5).
+- **The place of the file** is the setting `DATA_FILE`. It is required: a default could be a
+  place that disappears with the container.
+- **Lost data (APP010-A5):** the server creates a file only when there is none, and says so
+  in the log. An existing empty file is refused, because a new instance has no file yet.
+  `bocka reset-password` never creates one. Until Postgres is gone, the server also refuses
+  a database that has a password in it: it is from an older version, and starting would
+  leave `/setup` open with the tasks behind it.
+- **Accepted:** if the whole volume is lost, the server can't tell that from a new instance,
+  as with Postgres. `/setup` is then open, but no data is behind it.
 - **An existing file keeps its permissions;** only a new one gets 0600.
+
+## The login
+
+- **Moved together:** the password, sessions, failed logins and notification subscriptions.
+  Changing the password, logging out and the reset change several of them in one
+  transaction, so a logged-out device never keeps getting task titles.
+- **Times** are microseconds since 1970 (`src/clock.rs`). Logic gets the time as an argument.
+- **Keys:** a session under the SHA-256 of its token (base64url), failed logins as a list of
+  times under the IP address, a subscription under its push address.
+- **A session is only written** when it is made, ends, or is extended (at most once a day),
+  so opening a page only reads.
+- **Checked again after hashing:** a login fails if the password was changed or reset while
+  it was being checked, and a password change fails if its session was ended meanwhile.
+  Otherwise the new session would survive "all sessions end". New: with Postgres this was not
+  checked.
+- **An unreadable record** makes the login fail, and nothing is changed. `bocka
+  reset-password` still works: it deletes sessions and subscriptions without reading them.
+- **A year** is 365 days for the longest life of a session.

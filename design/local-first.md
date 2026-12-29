@@ -1,6 +1,6 @@
 # Local-first (draft)
 
-**A draft from December 2026. Only the test in step 1 has been made; nothing is built in the app.** It describes what it would take to run Bocka on the device, with the server as an addition. The user story is [APP010](../user-stories/APP010-Local-First.md). What the owner has decided is listed first. Everything else is a suggestion by the team.
+**A draft from December 2026. The test in step 1 has been made, and step 2 is under way on a branch.** It describes what it would take to run Bocka on the device, with the server as an addition. The user story is [APP010](../user-stories/APP010-Local-First.md). What the owner has decided is listed first. Everything else is a suggestion by the team.
 
 ## Decided by the owner
 
@@ -136,22 +136,21 @@ Step 1, December 2026: a throwaway program outside the repository. The logic (sa
 - **`redb` killed while writing,** 20 times, never left half a change or lost a saved one. A power failure was not tested.
 - **Firefox agreed to keep the storage** when the page asked, on the owner's computer.
 - **Timers are slow in a hidden tab,** so nothing about saving or syncing may depend on them being on time.
-- **Not tested:** Chrome, Safari and a slow phone. The owner has no Apple device, so Safari must be tried by someone else before the public website (step 4) says that it works there. It is also the browser most likely to delete the data (part 3).
+- **Not tested:** Chrome, Safari and a slow phone. The owner has no Apple device, so Safari must be tried by someone else before the public website (step 3) says that it works there. It is also the browser most likely to delete the data (part 3).
 
 ## A possible order
 
 1. **Test (made in Firefox; Chrome and Safari remain):** a small page that uses IndexedDB from Rust, stores 1000 tasks and lists them, in Firefox, Chrome and Safari, with two tabs. The same with `redb` on the server.
-2. **Storage behind one interface,** still with Postgres. No visible change.
-3. **The server without Postgres:** the new storage behind that interface, and the move for existing installations.
-4. **Local only:** the same interface on IndexedDB, pages rendered on the device, the configuration setting, backup and restore.
-5. **Sync:** connecting a server, conflicts, more than one device, changes that wait while the server is offline.
-6. **One way:** instances with sync use the device's data as well, and pages rendered on the server are removed.
+2. **The server without Postgres,** one area at a time on the branch `local-first`: ~~login and notification subscriptions~~ (done), tasks and tags, views and events, templates, timers and reminders, backup. Then the packaging (one container and a volume for `DATA_FILE`) and the move for existing installations. Until all of it is done the server needs both Postgres and the data file, the container files don't work, and the branch is not merged. (An earlier idea was an interface with Postgres behind it first. The team dropped it: that code would be thrown away.)
+3. **Local only:** the same interface on IndexedDB, pages rendered on the device, the configuration setting, backup and restore.
+4. **Sync:** connecting a server, conflicts, more than one device, changes that wait while the server is offline.
+5. **One way:** instances with sync use the device's data as well, and pages rendered on the server are removed.
 
-The work can stop after any step from 2 on with a working app. Step 4 covers using Bocka without hosting it. Working while the server is offline needs steps 5 and 6.
+The work can stop after any of these steps with a working app. Step 3 covers using Bocka without hosting it. Working while the server is offline needs steps 4 and 5.
 
 ## Still to settle
 
-Before step 5, each with a suggestion by the team:
+Before step 4, each with a suggestion by the team:
 
 - Two devices create a tag with the same name: they become one tag, on all the tasks.
 - A limit is passed by the merge (such as 50 subtasks): the records are kept, and no more can be added.

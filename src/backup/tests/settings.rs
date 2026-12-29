@@ -8,7 +8,7 @@ use super::*;
 use crate::auth::{
     api::{ChangePassword, Login, Logout},
     session,
-    tests::harness::{BAD_ORIGINS, Call, enc, redirects_to, send},
+    tests::harness::{BAD_ORIGINS, Call, enc, new_session, redirects_to, send},
 };
 
 /// Another password for changes.
@@ -269,10 +269,7 @@ async fn change_password_from_settings(pool: PgPool) {
 #[sqlx::test]
 async fn failed_change_leaks_no_password(pool: PgPool) {
     let (router, token) = owner(&pool).await;
-    let hash: String = sqlx::query_scalar("SELECT password_hash FROM instance")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let hash = password_hash(&pool).await;
     let cases = [
         (WRONG, OTHER, OTHER, "current_wrong"),
         (PASSWORD, "tinypw1", "tinypw1", "pw_short"),
@@ -307,11 +304,7 @@ async fn failed_change_leaks_no_password(pool: PgPool) {
             rest = &rest[end..];
         }
     }
-    let after: String = sqlx::query_scalar("SELECT password_hash FROM instance")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(hash, after);
+    assert_eq!(hash, password_hash(&pool).await);
 }
 
 /// APP003 (AU007 still holds): without a session nothing changes; bad Origins are
@@ -366,7 +359,7 @@ async fn change_password_checks_still_hold(pool: PgPool) {
         reply.location()
     );
     assert!(
-        session::authenticate(&pool, &token)
+        session::authenticate(&storage_of(&pool), &token)
             .await
             .unwrap()
             .is_some()
@@ -379,7 +372,7 @@ async fn change_password_checks_still_hold(pool: PgPool) {
 #[sqlx::test]
 async fn logout_ends_only_this_session(pool: PgPool) {
     let (router, token) = owner(&pool).await;
-    let other = session::create(&pool).await.unwrap().token;
+    let other = new_session(&pool).await.token;
     let html = page(&router, &token, "").await.body;
     let form = html.find(Logout::PATH).expect("logout form action");
     let button = html[form..]
@@ -417,7 +410,7 @@ async fn logout_with_a_bad_origin_ends_nothing(pool: PgPool) {
         )
         .await;
         assert!(
-            session::authenticate(&pool, &token)
+            session::authenticate(&storage_of(&pool), &token)
                 .await
                 .unwrap()
                 .is_some(),

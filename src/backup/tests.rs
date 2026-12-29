@@ -34,9 +34,18 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-use crate::auth::{
-    service::{self, AuthState},
-    tests::harness::{Call, HOST, REQUEST_TIMEOUT, Reply, send},
+use crate::{
+    auth::{
+        instance::OWNER,
+        service,
+        session::SESSIONS,
+        tests::harness::{
+            Call, HOST, REQUEST_TIMEOUT, Reply, send, state_of, storage_of, stored_texts,
+        },
+        throttle::FAILURES,
+    },
+    reminders::store::SUBSCRIPTIONS,
+    storage::Read as _,
 };
 
 /// The owner's password.
@@ -48,7 +57,7 @@ pub(super) const PEER_IP: &str = "203.0.113.7";
 
 /// A set-up instance and its router; returns the router and the first session's token.
 pub(super) async fn owner(pool: &PgPool) -> (Router, String) {
-    let state = AuthState::new(pool.clone(), false).unwrap();
+    let state = state_of(pool);
     let token = service::setup(&state, PASSWORD, PASSWORD, "203.0.113.5", None)
         .await
         .unwrap()
@@ -190,34 +199,33 @@ pub(super) fn error_code(reply: &Reply) -> String {
 }
 
 /// Number of recorded login failures from any IP.
-pub(super) async fn failures(pool: &PgPool) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM auth_attempts")
-        .fetch_one(pool)
-        .await
-        .unwrap()
+pub(super) async fn failures(pool: &PgPool) -> usize {
+    let all = storage_of(pool).read(|tx| tx.all(&FAILURES)).await.unwrap();
+    all.iter().map(|(_, times)| times.len()).sum()
 }
 
 /// Everything restore must leave alone: password hash, sessions, push subscriptions,
 /// VAPID keys and time zone.
 pub(super) async fn kept(pool: &PgPool) -> String {
-    let instance: (Option<String>, String, Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT password_hash, time_zone, vapid_private, vapid_public FROM instance WHERE id = 1",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    let sessions: Vec<(String, String)> = sqlx::query_as(
-        "SELECT encode(token_hash, 'hex'), expires_at::text FROM sessions ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    let subs: Vec<(String, String, String)> =
-        sqlx::query_as("SELECT endpoint, p256dh, auth FROM push_subscriptions ORDER BY id")
-            .fetch_all(pool)
+    let instance: (String, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT time_zone, vapid_private, vapid_public FROM instance WHERE id = 1")
+            .fetch_one(pool)
             .await
             .unwrap();
-    format!("{instance:?} {sessions:?} {subs:?}")
+    let password = stored_texts(pool, &OWNER).await;
+    let sessions = stored_texts(pool, &SESSIONS).await;
+    let subs = stored_texts(pool, &SUBSCRIPTIONS).await;
+    assert_eq!(password.len(), 1, "the password is stored");
+    assert!(!sessions.is_empty(), "a session is stored");
+    format!("{instance:?} {password:?} {sessions:?} {subs:?}")
+}
+
+/// The stored password hash of a set-up instance.
+pub(super) async fn password_hash(pool: &PgPool) -> String {
+    let hash = storage_of(pool)
+        .read(crate::auth::instance::password_hash)
+        .await;
+    hash.unwrap().expect("a password is stored")
 }
 
 /// Sets one field of a JSON object.

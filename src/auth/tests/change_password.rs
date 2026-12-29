@@ -4,7 +4,6 @@
 use sqlx::PgPool;
 
 use super::*;
-use crate::auth::{instance, session};
 
 /// Runs a change from [`IP`] with the session `token`.
 async fn change(
@@ -53,12 +52,7 @@ async fn wrong_current_password_is_a_recorded_failure(pool: PgPool) {
     assert_eq!(code(result), "current_wrong");
     assert_eq!(stored_hash(&pool).await, hash);
     assert_eq!(failures(&pool, IP).await, 1);
-    assert!(
-        session::authenticate(&pool, &token)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    assert!(authenticate(&pool, &token).await.is_some());
 }
 
 /// New passwords that are too short, too long or whose repeat differs are refused
@@ -116,19 +110,14 @@ async fn valid_change_replaces_the_password_and_all_sessions(pool: PgPool) {
     assert_ne!(new_hash, old_hash);
     assert!(new_hash.starts_with("$argon2id$"));
     for old in [&this_device, &phone, &laptop] {
-        assert!(session::authenticate(&pool, old).await.unwrap().is_none());
+        assert!(authenticate(&pool, old).await.is_none());
     }
     assert_eq!(sessions(&pool).await, 1);
     assert_ne!(new.token, this_device);
-    assert!(
-        session::authenticate(&pool, &new.token)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    assert!(authenticate(&pool, &new.token).await.is_some());
     assert_eq!(code(login(&s, PASSWORD).await), "invalid");
     assert!(login(&s, OTHER_PASSWORD).await.is_ok());
-    assert!(instance::is_set_up(&pool).await.unwrap());
+    assert!(instance::is_set_up(&storage_of(&pool)).await.unwrap());
 }
 
 /// Wrong current passwords count toward the login throttle: after ten, even the
@@ -172,7 +161,7 @@ async fn change_works_again_after_the_window(pool: PgPool) {
     seed_failures(&pool, IP, 10).await;
     let result = change(&s, Some(&token), PASSWORD, OTHER_PASSWORD, OTHER_PASSWORD).await;
     assert_eq!(code(result), "throttled");
-    time_travel(&pool, "16 minutes").await;
+    time_travel(&pool, 16 * MINUTE).await;
     // The session moved back in time too; it is still valid (90 days).
     assert!(
         change(&s, Some(&token), PASSWORD, OTHER_PASSWORD, OTHER_PASSWORD)

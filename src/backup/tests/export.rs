@@ -1,16 +1,17 @@
 //! APP001 backup: session, headers, secrets, content, and the export, restore,
 //! export round trip with ids and links.
 
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use leptos::server_fn::ServerFn;
 use serde_json::Value;
 use sqlx::PgPool;
 
 use super::*;
 use crate::{
-    auth::{
-        session,
-        tests::harness::{BAD_ORIGINS, Call, send},
-    },
+    auth::tests::harness::{BAD_ORIGINS, Call, expire_session, new_session, send},
     reminders::{keys, store},
 };
 
@@ -42,17 +43,14 @@ async fn load_rich(router: &axum::Router, token: &str) -> Value {
 async fn download_without_a_session_is_401_with_no_body(pool: PgPool) {
     let (router, token) = owner(&pool).await;
     load_rich(&router, &token).await;
-    let other = session::create(&pool).await.unwrap().token;
+    let other = new_session(&pool).await.token;
     send(
         &router,
         Call::post(crate::auth::api::Logout::PATH, "").session(&other),
     )
     .await;
-    let expired = session::create(&pool).await.unwrap().token;
-    sqlx::query("UPDATE sessions SET expires_at = now() - interval '1 minute' WHERE token_hash <> (SELECT token_hash FROM sessions ORDER BY id LIMIT 1) AND id = (SELECT max(id) FROM sessions)")
-        .execute(&pool)
-        .await
-        .unwrap();
+    let expired = new_session(&pool).await.token;
+    expire_session(&pool, &expired).await;
     for cookie in [
         None,
         Some("garbage"),
@@ -192,29 +190,23 @@ async fn export_contains_no_secrets(pool: PgPool) {
     load_rich(&router, &token).await;
     let vapid = keys::load_or_create(&pool).await.unwrap();
     store::save(
-        &pool,
+        &storage_of(&pool),
         "https://fcm.googleapis.com/fcm/send/secret-endpoint-xyz",
         &vapid.public,
         "AAAAAAAAAAAAAAAAAAAAAA",
     )
     .await
     .unwrap();
-    session::create(&pool).await.unwrap();
+    new_session(&pool).await;
     let raw = download(&router, Some(&token)).await.body;
-    let hash: String = sqlx::query_scalar("SELECT password_hash FROM instance WHERE id = 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let hash = password_hash(&pool).await;
     let private: String = sqlx::query_scalar("SELECT vapid_private FROM instance WHERE id = 1")
         .fetch_one(&pool)
         .await
         .unwrap();
-    let hashes: Vec<(String, String)> = sqlx::query_as(
-        "SELECT encode(token_hash, 'hex'), encode(token_hash, 'base64') FROM sessions",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let sessions = stored_texts(&pool, &SESSIONS).await;
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(stored_texts(&pool, &SUBSCRIPTIONS).await.len(), 1);
     let mut needles = vec![
         hash.clone(),
         "argon2".to_owned(),
@@ -225,9 +217,12 @@ async fn export_contains_no_secrets(pool: PgPool) {
         token.clone(),
         PASSWORD.to_owned(),
     ];
-    for (hex, b64) in hashes {
-        needles.push(hex);
-        needles.push(b64);
+    // The hash of each token as it is stored, and in two other spellings.
+    for (key, _) in sessions {
+        let digest = URL_SAFE_NO_PAD.decode(&key).unwrap();
+        needles.push(digest.iter().map(|byte| format!("{byte:02x}")).collect());
+        needles.push(STANDARD.encode(&digest));
+        needles.push(key);
     }
     for needle in needles {
         assert!(!raw.contains(&needle), "export contains {needle}");

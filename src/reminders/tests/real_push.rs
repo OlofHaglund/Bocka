@@ -193,7 +193,7 @@ fn the_body_decrypts_to_the_payload() {
 }
 
 /// The real sender refuses malformed subscription keys before any request is made,
-/// also when they were changed in the database.
+/// also when they were changed in the storage.
 #[sqlx::test]
 async fn the_real_sender_refuses_malformed_subscription_keys(pool: PgPool) {
     let keys = keys::load_or_create(&pool).await.unwrap();
@@ -216,7 +216,6 @@ async fn the_real_sender_refuses_malformed_subscription_keys(pool: PgPool) {
         (UA_PUBLIC, &long_auth),
     ] {
         let subscription = store::Subscription {
-            id: 1,
             endpoint: "https://bocka-test.invalid.push.apple.com/x".into(),
             p256dh: p256dh.into(),
             auth: auth.into(),

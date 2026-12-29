@@ -12,6 +12,7 @@ use super::{
     sender::PushSender,
     store,
 };
+use crate::storage::file::Storage;
 
 /// Time between two passes.
 pub const INTERVAL: Duration = Duration::from_secs(5);
@@ -47,6 +48,7 @@ pub async fn add(
 /// sent twice.
 pub async fn send_waiting<S: PushSender>(
     pool: &PgPool,
+    storage: &Storage,
     sender: &S,
     now: Option<i64>,
 ) -> Result<RunReport, sqlx::Error> {
@@ -72,10 +74,16 @@ pub async fn send_waiting<S: PushSender>(
             report.stale += 1;
             continue;
         }
-        let subscriptions = store::all(&mut *pool.acquire().await?).await?;
+        let subscriptions = match storage.read(store::all).await {
+            Ok(subscriptions) => subscriptions,
+            Err(e) => {
+                warn!("action notification not sent: {e}");
+                continue;
+            }
+        };
         let payload = serde_json::json!({"title": title, "body": body}).to_string();
         send_to_all(
-            pool,
+            storage,
             sender,
             &subscriptions,
             &payload,
@@ -94,13 +102,17 @@ pub async fn send_waiting<S: PushSender>(
 /// Starts the background loop: one [`send_waiting`] every [`INTERVAL`] for the life of
 /// the server. It has a loop of its own, so a slow push service holds up neither timers
 /// nor reminders.
-pub fn spawn<S: PushSender + 'static>(pool: PgPool, sender: Arc<S>) -> tokio::task::JoinHandle<()> {
+pub fn spawn<S: PushSender + 'static>(
+    pool: PgPool,
+    storage: Storage,
+    sender: Arc<S>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(INTERVAL);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             ticker.tick().await;
-            if let Err(e) = send_waiting(&pool, sender.as_ref(), None).await {
+            if let Err(e) = send_waiting(&pool, &storage, sender.as_ref(), None).await {
                 warn!("action notifications failed: {e}");
             }
         }

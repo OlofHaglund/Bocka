@@ -13,25 +13,14 @@ use std::collections::HashSet;
 use axum::http::{StatusCode, header};
 use sqlx::PgPool;
 
-use crate::auth::{
-    session,
-    tests::harness::{
-        Call, GUIDE_MARK, Reply, SECRET_MARK, SiteRoot, app, app_at, redirects_to, send,
-    },
+use crate::auth::tests::harness::{
+    Call, GUIDE_MARK, Reply, SECRET_MARK, SiteRoot, app, app_at, redirects_to, send,
+    set_up_and_log_in as login,
 };
 
 /// The fixed answer for a name that is not a file of the guide. Written out here, not
 /// taken from the module, so that a change of the text is noticed.
 const FIXED_404: &str = "This page is not in the documentation.";
-
-/// Sets a (dummy) password, so that the instance counts as set up, and logs in.
-async fn login(pool: &PgPool) -> String {
-    sqlx::query("UPDATE instance SET password_hash = 'not-a-real-hash' WHERE id = 1")
-        .execute(pool)
-        .await
-        .unwrap();
-    session::create(pool).await.unwrap().token
-}
 
 /// True when the reply has nothing of the guide, of the files next to it, and does
 /// not tell the version.

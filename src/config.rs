@@ -4,13 +4,16 @@
 //! unset, is built from `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB`
 //! for the Postgres container in the same pod (`design/deployment.md` "Image").
 
-use std::fmt;
+use std::{fmt, path::PathBuf};
 
 /// Runtime settings for the server.
 #[derive(Clone)]
 pub struct Config {
     /// Postgres connection string. Contains a password, so it is never logged.
     pub database_url: String,
+    /// The file of the storage that replaces Postgres (`DATA_FILE`, APP010). Required: a
+    /// default could be a place that is lost with the container.
+    pub data_file: PathBuf,
     /// Whether to trust the rightmost `X-Forwarded-For` entry as the client IP.
     /// Only enable this behind an ingress that sets the header.
     pub trust_proxy: bool,
@@ -49,9 +52,11 @@ impl Config {
     /// Separated from [`Config::from_env`] so it can be tested without touching the environment.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         let database_url = database_url(&lookup)?;
+        let data_file = required(&lookup, "DATA_FILE")?.into();
         let trust_proxy = optional_bool(&lookup, "TRUST_PROXY")?;
         Ok(Self {
             database_url,
+            data_file,
             trust_proxy,
         })
     }
@@ -62,6 +67,7 @@ impl fmt::Debug for Config {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Config")
             .field("database_url", &"<redacted>")
+            .field("data_file", &self.data_file)
             .field("trust_proxy", &self.trust_proxy)
             .finish()
     }
@@ -152,12 +158,43 @@ fn optional_bool(
 mod tests {
     use super::*;
 
-    fn lookup_from(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+    /// The `DATA_FILE` of the tests.
+    const DATA_FILE: &str = "/data/bocka.redb";
+
+    /// Looks names up in `pairs` alone.
+    fn only(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
         let pairs: Vec<(String, String)> = pairs
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
         move |key| pairs.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    }
+
+    /// Looks names up in `pairs`, with a valid `DATA_FILE`, which every configuration needs.
+    fn lookup_from(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
+        let mut pairs = pairs.to_vec();
+        pairs.push(("DATA_FILE", DATA_FILE));
+        only(&pairs)
+    }
+
+    /// `DATA_FILE` is required (APP010-A5): without it nothing starts, also not with a
+    /// place that would be lost with the container.
+    #[test]
+    fn rejects_a_missing_or_blank_data_file() {
+        let url = ("DATABASE_URL", "postgres://todo:secret@127.0.0.1:5432/todo");
+        let err = ConfigError::Missing("DATA_FILE");
+        assert_eq!(Config::from_lookup(only(&[url])).unwrap_err(), err);
+        for blank in ["", " ", "\t\n"] {
+            let lookup = only(&[url, ("DATA_FILE", blank)]);
+            assert_eq!(Config::from_lookup(lookup).unwrap_err(), err, "{blank:?}");
+        }
+        assert_eq!(err.to_string(), "DATA_FILE must be set (see .env.example)");
+    }
+
+    #[test]
+    fn loads_the_data_file() {
+        let config = Config::from_lookup(lookup_from(&PARTS)).unwrap();
+        assert_eq!(config.data_file, PathBuf::from(DATA_FILE));
     }
 
     #[test]

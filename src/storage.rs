@@ -20,6 +20,8 @@ mod tests;
 pub enum StorageError {
     /// A stored record of this table can't be read as what it should be.
     Corrupt(&'static str),
+    /// The file exists but is empty.
+    Empty,
     /// The file was written by a newer version of the app.
     NewerFormat,
     /// The database or the file system failed.
@@ -30,6 +32,11 @@ impl fmt::Display for StorageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Corrupt(table) => write!(f, "a record in \"{table}\" can't be read"),
+            Self::Empty => write!(
+                f,
+                "the data file is empty, so its data was lost; restore a copy of the file, or \
+                 delete it if this is a new instance"
+            ),
             Self::NewerFormat => write!(f, "the data was saved by a newer version of Bocka"),
             Self::Failed(detail) => write!(f, "storage: {detail}"),
         }
@@ -117,6 +124,15 @@ pub trait Write: Read + WriteText {
     /// Removes the record under `key`; true if it existed.
     fn remove<R>(&mut self, table: &Table<R>, key: &str) -> Result<bool, StorageError> {
         self.remove_key(table.name, key)
+    }
+
+    /// Removes every record, also those that can't be read; returns how many.
+    fn clear<R>(&mut self, table: &Table<R>) -> Result<usize, StorageError> {
+        let keys = self.all_texts(table.name)?;
+        for (key, _) in &keys {
+            self.remove_key(table.name, key)?;
+        }
+        Ok(keys.len())
     }
 }
 

@@ -12,8 +12,9 @@ use sqlx::PgPool;
 use tokio::{sync::Notify, time::timeout};
 
 use super::{
-    AuthState, NewTask, PASSWORD, RecordingPush, RecurFields, create, endpoint, epoch,
-    reminded_for, run_once, service, set_completed, store, subscribe, task, update_dates,
+    NewTask, PASSWORD, RecordingPush, RecurFields, create, endpoint, endpoints, epoch,
+    reminded_for, run_once, service, set_completed, state_of, storage_of, store, subscribe, task,
+    update_dates,
 };
 use crate::{
     reminders::{
@@ -89,7 +90,8 @@ async fn run_during_first_push(
         action.await;
         fake.release.notify_one();
     };
-    let both = async { tokio::join!(run_once(pool, fake, Some(now)), meanwhile) };
+    let storage = storage_of(pool);
+    let both = async { tokio::join!(run_once(pool, &storage, fake, Some(now)), meanwhile) };
     timeout(PASS_LIMIT, both)
         .await
         .expect("pass hangs")
@@ -213,13 +215,19 @@ async fn a_task_moved_before_its_turn_is_sent_at_its_new_time(pool: PgPool) {
         assert_second_skipped(report, &fake);
         let due_at = epoch(&pool, due_at).await;
         if due_at > now {
-            let early = run_once(&pool, &fake, Some(due_at - 1)).await.unwrap();
+            let early = run_once(&pool, &storage_of(&pool), &fake, Some(due_at - 1))
+                .await
+                .unwrap();
             assert_eq!(early, RunReport::default(), "{saves:?}");
         }
-        let report = run_once(&pool, &fake, Some(due_at)).await.unwrap();
+        let report = run_once(&pool, &storage_of(&pool), &fake, Some(due_at))
+            .await
+            .unwrap();
         assert_eq!((report.notified, report.skipped), (1, 0), "{saves:?}");
         assert_eq!(fake.sent(), [push(1, "first"), push(1, "second")]);
-        let again = run_once(&pool, &fake, Some(due_at)).await.unwrap();
+        let again = run_once(&pool, &storage_of(&pool), &fake, Some(due_at))
+            .await
+            .unwrap();
         assert_eq!(again, RunReport::default(), "{saves:?}");
     }
 }
@@ -258,7 +266,9 @@ async fn a_recurring_task_checked_before_its_turn_is_sent_for_the_next_date(pool
     .await;
     assert_second_skipped(report, &fake);
     let next = epoch(&pool, "2026-11-17 09:05+00").await;
-    let report = run_once(&pool, &fake, Some(next)).await.unwrap();
+    let report = run_once(&pool, &storage_of(&pool), &fake, Some(next))
+        .await
+        .unwrap();
     assert_eq!(report.notified, 1);
     assert_eq!(fake.sent(), [push(1, "first"), push(1, "second")]);
 }
@@ -282,7 +292,7 @@ async fn a_title_changed_before_its_turn_is_sent_as_the_new_one(pool: PgPool) {
 /// first push are not told of the second task; a device that stays is.
 #[sqlx::test]
 async fn a_device_logged_out_during_a_pass_gets_no_further_task(pool: PgPool) {
-    let state = AuthState::new(pool.clone(), false).unwrap();
+    let state = state_of(&pool);
     let ip = "203.0.113.5";
     let token = service::setup(&state, PASSWORD, PASSWORD, ip, None)
         .await
@@ -321,6 +331,13 @@ async fn a_device_logged_out_during_a_pass_gets_no_further_task(pool: PgPool) {
             vec![push(1, "second")]
         };
         assert_eq!(second, expected, "password change: {change_password}");
+        // The late answer to the first push didn't bring a removed one back.
+        let left = if change_password {
+            vec![]
+        } else {
+            vec![endpoint(1)]
+        };
+        assert_eq!(endpoints(&pool).await, left);
     }
 }
 
@@ -330,14 +347,17 @@ async fn a_device_logged_out_during_a_pass_gets_no_further_task(pool: PgPool) {
 async fn a_pass_that_is_cut_off_is_not_repeated_and_the_popup_shows_it(pool: PgPool) {
     let (now, ..) = two_due(&pool).await;
     let fake = PausingPush::default();
+    let storage = storage_of(&pool);
     let cut_off = async {
         tokio::select! {
-            _ = run_once(&pool, &fake, Some(now)) => panic!("the pass did not wait"),
+            _ = run_once(&pool, &storage, &fake, Some(now)) => panic!("the pass did not wait"),
             () = fake.waiting.notified() => {}
         }
     };
     timeout(PASS_LIMIT, cut_off).await.expect("nothing sent");
-    let report = run_once(&pool, &fake, Some(now + 30)).await.unwrap();
+    let report = run_once(&pool, &storage_of(&pool), &fake, Some(now + 30))
+        .await
+        .unwrap();
     assert_eq!(report, RunReport::default());
     assert_eq!(fake.sent(), [push(1, "first")]);
     let popup = store::due_reminders(&pool, Some(now + 30)).await.unwrap();
@@ -352,9 +372,12 @@ async fn passes_at_the_same_time_send_each_reminder_once(pool: PgPool) {
     let (now, ..) = two_due(&pool).await;
     let fake = PausingPush::default();
     let report = run_during_first_push(&pool, &fake, now, async {
-        let other = timeout(RIGHT_AWAY, run_once(&pool, &fake, Some(now)))
-            .await
-            .expect("the second pass waits for the first");
+        let other = timeout(
+            RIGHT_AWAY,
+            run_once(&pool, &storage_of(&pool), &fake, Some(now)),
+        )
+        .await
+        .expect("the second pass waits for the first");
         assert_eq!(other.unwrap(), RunReport::default());
     })
     .await;
@@ -368,12 +391,15 @@ async fn passes_at_the_same_time_send_each_reminder_once(pool: PgPool) {
         expected.push(push(1, &title));
     }
     let fake = RecordingPush::new();
+    let storage = storage_of(&pool);
     let (a, b) = tokio::join!(
-        run_once(&pool, &fake, Some(now)),
-        run_once(&pool, &fake, Some(now))
+        run_once(&pool, &storage, &fake, Some(now)),
+        run_once(&pool, &storage, &fake, Some(now))
     );
     // `SKIP LOCKED` may leave tasks for the next pass, never send them twice.
-    let c = run_once(&pool, &fake, Some(now)).await.unwrap();
+    let c = run_once(&pool, &storage_of(&pool), &fake, Some(now))
+        .await
+        .unwrap();
     assert_eq!(a.unwrap().notified + b.unwrap().notified + c.notified, 20);
     let mut all = sent(&fake);
     all.sort();
@@ -388,7 +414,9 @@ async fn a_gone_device_is_not_asked_again_for_the_next_task(pool: PgPool) {
     subscribe(&pool, 2).await;
     let fake = RecordingPush::new();
     fake.set_status(&endpoint(1), 410);
-    let report = run_once(&pool, &fake, Some(now)).await.unwrap();
+    let report = run_once(&pool, &storage_of(&pool), &fake, Some(now))
+        .await
+        .unwrap();
     assert_eq!(
         (report.notified, report.removed, report.delivered),
         (2, 1, 2)

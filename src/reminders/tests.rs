@@ -26,10 +26,13 @@ use super::{
 };
 use crate::{
     auth::{
-        service::{self, AuthState},
-        session,
-        tests::harness::{BAD_ORIGINS, BODY_LIMIT, Call, api, app, enc, redirects_to, send},
+        service,
+        tests::harness::{
+            BAD_ORIGINS, BODY_LIMIT, Call, api, app, change_stored, enc, redirects_to, send,
+            set_up_and_log_in as login, state_of, storage_of, stored_texts,
+        },
     },
+    storage::Read as _,
     tasks::{
         api::{CreateTask, ListTasks, UpdateTaskDates},
         edit::update_dates,
@@ -55,15 +58,6 @@ async fn epoch(pool: &PgPool, timestamp: &str) -> i64 {
         .unwrap()
 }
 
-/// Makes the instance count as set up and returns the token of a new session.
-async fn login(pool: &PgPool) -> String {
-    sqlx::query("UPDATE instance SET password_hash = 'not-a-real-hash' WHERE id = 1")
-        .execute(pool)
-        .await
-        .unwrap();
-    session::create(pool).await.unwrap().token
-}
-
 /// A valid `p256dh` key: the instance's own public key is a valid P-256 point.
 async fn p256dh(pool: &PgPool) -> String {
     keys::load_or_create(pool).await.unwrap().public
@@ -77,7 +71,28 @@ fn endpoint(n: usize) -> String {
 /// Stores subscription `n` (valid endpoint and keys).
 async fn subscribe(pool: &PgPool, n: usize) {
     let key = p256dh(pool).await;
-    store::save(pool, &endpoint(n), &key, AUTH).await.unwrap();
+    store::save(&storage_of(pool), &endpoint(n), &key, AUTH)
+        .await
+        .unwrap();
+}
+
+/// The stored subscriptions by endpoint.
+async fn subscriptions(pool: &PgPool) -> Vec<(String, store::Stored)> {
+    storage_of(pool)
+        .read(|tx| tx.all(&store::SUBSCRIPTIONS))
+        .await
+        .unwrap()
+}
+
+/// The endpoints of the stored subscriptions, oldest first.
+async fn endpoints(pool: &PgPool) -> Vec<String> {
+    let all = storage_of(pool).read(store::all).await.unwrap();
+    all.into_iter().map(|s| s.endpoint).collect()
+}
+
+/// Number of stored subscriptions.
+async fn count(pool: &PgPool) -> usize {
+    subscriptions(pool).await.len()
 }
 
 /// Inserts an active task with a due date and a reminder time (`HH:MM`) directly;
@@ -124,11 +139,7 @@ async fn world(pool: &PgPool) -> String {
     .fetch_all(pool)
     .await
     .unwrap();
-    let subs: Vec<(String, String, String)> =
-        sqlx::query_as("SELECT endpoint, p256dh, auth FROM push_subscriptions ORDER BY id")
-            .fetch_all(pool)
-            .await
-            .unwrap();
+    let subs = stored_texts(pool, &store::SUBSCRIPTIONS).await;
     let zone: String = sqlx::query_scalar("SELECT time_zone FROM instance WHERE id = 1")
         .fetch_one(pool)
         .await
@@ -382,16 +393,18 @@ async fn store_validates_before_writing(pool: PgPool) {
         "https://127.0.0.1/",
         "https://evil.example/",
     ] {
-        let r = store::save(&pool, bad, &key, AUTH).await;
+        let r = store::save(&storage_of(&pool), bad, &key, AUTH).await;
         assert!(matches!(r, Err(TaskError::PushEndpoint)), "{bad}");
     }
-    let r = store::save(&pool, &endpoint(1), "bad", AUTH).await;
+    let r = store::save(&storage_of(&pool), &endpoint(1), "bad", AUTH).await;
     assert!(matches!(r, Err(TaskError::PushKeys)));
-    let r = store::save(&pool, &endpoint(1), &key, "bad").await;
+    let r = store::save(&storage_of(&pool), &endpoint(1), &key, "bad").await;
     assert!(matches!(r, Err(TaskError::PushKeys)));
-    assert_eq!(store::count(&pool).await.unwrap(), 0);
-    store::save(&pool, &endpoint(1), &key, AUTH).await.unwrap();
-    assert_eq!(store::count(&pool).await.unwrap(), 1);
+    assert_eq!(count(&pool).await, 0);
+    store::save(&storage_of(&pool), &endpoint(1), &key, AUTH)
+        .await
+        .unwrap();
+    assert_eq!(count(&pool).await, 1);
 }
 
 /// A5: saving the same endpoint again refreshes it and does not add a row.
@@ -400,7 +413,7 @@ async fn the_same_endpoint_is_stored_once(pool: PgPool) {
     for _ in 0..3 {
         subscribe(&pool, 1).await;
     }
-    assert_eq!(store::count(&pool).await.unwrap(), 1);
+    assert_eq!(count(&pool).await, 1);
 }
 
 /// A2, A5: the 11th subscription removes the oldest; a flood stays at 10 and keeps
@@ -410,34 +423,26 @@ async fn the_eleventh_subscription_removes_the_oldest(pool: PgPool) {
     for n in 1..=10 {
         subscribe(&pool, n).await;
     }
-    assert_eq!(store::count(&pool).await.unwrap(), 10);
+    assert_eq!(count(&pool).await, 10);
     subscribe(&pool, 11).await;
-    let mut conn = pool.acquire().await.unwrap();
-    let all: Vec<String> = store::all(&mut conn)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|s| s.endpoint)
-        .collect();
+    let all = endpoints(&pool).await;
     assert_eq!(all.len(), 10);
     assert!(!all.contains(&endpoint(1)), "oldest kept: {all:?}");
     assert!(all.contains(&endpoint(11)));
-    drop(conn);
     for n in 12..=40 {
         subscribe(&pool, n).await;
     }
-    assert_eq!(store::count(&pool).await.unwrap(), 10);
-    let mut conn = pool.acquire().await.unwrap();
-    let all = store::all(&mut conn).await.unwrap();
-    assert!(all.iter().any(|s| s.endpoint == endpoint(40)));
-    assert!(all.iter().all(|s| s.endpoint != endpoint(30)));
+    assert_eq!(count(&pool).await, 10);
+    let all = endpoints(&pool).await;
+    assert!(all.contains(&endpoint(40)));
+    assert!(!all.contains(&endpoint(30)));
 }
 
 /// A2: a password change deletes every push subscription (and a refused change
 /// keeps them).
 #[sqlx::test]
 async fn a_password_change_deletes_all_subscriptions(pool: PgPool) {
-    let s = AuthState::new(pool.clone(), false).unwrap();
+    let s = state_of(&pool);
     let token = service::setup(&s, PASSWORD, PASSWORD, "203.0.113.5", None)
         .await
         .unwrap()
@@ -456,11 +461,11 @@ async fn a_password_change_deletes_all_subscriptions(pool: PgPool) {
     )
     .await;
     assert!(refused.is_err());
-    assert_eq!(store::count(&pool).await.unwrap(), 3);
+    assert_eq!(count(&pool).await, 3);
     service::change_password(&s, Some(&token), PASSWORD, other, other, "203.0.113.5")
         .await
         .unwrap();
-    assert_eq!(store::count(&pool).await.unwrap(), 0);
+    assert_eq!(count(&pool).await, 0);
 }
 
 /// A2: the CLI password reset deletes every push subscription.
@@ -469,8 +474,10 @@ async fn the_cli_reset_deletes_all_subscriptions(pool: PgPool) {
     for n in 1..=3 {
         subscribe(&pool, n).await;
     }
-    crate::auth::cli::reset_password(&pool).await.unwrap();
-    assert_eq!(store::count(&pool).await.unwrap(), 0);
+    crate::auth::cli::reset_password(&storage_of(&pool))
+        .await
+        .unwrap();
+    assert_eq!(count(&pool).await, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -487,7 +494,9 @@ async fn a_due_reminder_is_sent_once_to_every_subscription(pool: PgPool) {
     let (id, _) = task(&pool, "buy milk", "2026-11-10", Some("09:00")).await;
     let fake = RecordingPush::new();
     let now = epoch(&pool, "2026-11-10 09:00:30+00").await;
-    let report = run_once(&pool, &fake, Some(now)).await.unwrap();
+    let report = run_once(&pool, &storage_of(&pool), &fake, Some(now))
+        .await
+        .unwrap();
     assert_eq!(
         (
             report.notified,
@@ -508,13 +517,9 @@ async fn a_due_reminder_is_sent_once_to_every_subscription(pool: PgPool) {
     assert_eq!(payload["time"], "09:00");
     assert_eq!(payload.as_object().unwrap().len(), 2, "{payload}");
     assert_eq!(reminded_for(&pool, id).await.as_deref(), Some("2026-11-10"));
-    let ok: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM push_subscriptions WHERE last_success_at IS NOT NULL",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(ok, 3);
+    let stored = subscriptions(&pool).await;
+    let ok = stored.iter().filter(|(_, s)| s.last_success_at.is_some());
+    assert_eq!(ok.count(), 3);
     fake.clear();
     for later in [
         "2026-11-10 09:01+00",
@@ -522,7 +527,9 @@ async fn a_due_reminder_is_sent_once_to_every_subscription(pool: PgPool) {
         "2026-11-11 00:00+00",
     ] {
         let now = epoch(&pool, later).await;
-        let again = run_once(&pool, &fake, Some(now)).await.unwrap();
+        let again = run_once(&pool, &storage_of(&pool), &fake, Some(now))
+            .await
+            .unwrap();
         assert_eq!(again, Default::default(), "{later}");
     }
     assert!(fake.sent().is_empty());
@@ -550,13 +557,17 @@ async fn only_active_due_tasks_with_a_reminder_fire(pool: PgPool) {
     let (future, _) = task(&pool, "future", "2026-11-10", Some("09:05")).await;
     let fake = RecordingPush::new();
     let now = epoch(&pool, "2026-11-10 09:04:59+00").await;
-    let report = run_once(&pool, &fake, Some(now)).await.unwrap();
+    let report = run_once(&pool, &storage_of(&pool), &fake, Some(now))
+        .await
+        .unwrap();
     assert_eq!(report, Default::default());
     assert!(fake.sent().is_empty());
     assert_eq!(reminded_for(&pool, done).await, None);
     assert_eq!(reminded_for(&pool, future).await, None);
     let now = epoch(&pool, "2026-11-10 09:05:00+00").await;
-    let report = run_once(&pool, &fake, Some(now)).await.unwrap();
+    let report = run_once(&pool, &storage_of(&pool), &fake, Some(now))
+        .await
+        .unwrap();
     assert_eq!(report.notified, 1);
     assert_eq!(fake.sent().len(), 1);
     assert!(fake.sent()[0].payload.contains("future"));
@@ -572,7 +583,9 @@ async fn stale_reminders_are_marked_not_sent(pool: PgPool) {
     let (edge, _) = task(&pool, "edge", "2026-11-10", Some("09:30")).await;
     let fake = RecordingPush::new();
     let now = epoch(&pool, "2026-11-11 09:30+00").await;
-    let report = run_once(&pool, &fake, Some(now)).await.unwrap();
+    let report = run_once(&pool, &storage_of(&pool), &fake, Some(now))
+        .await
+        .unwrap();
     assert_eq!((report.stale, report.notified), (1, 1), "{report:?}");
     let sent = fake.sent();
     assert_eq!(sent.len(), 1);
@@ -586,7 +599,9 @@ async fn stale_reminders_are_marked_not_sent(pool: PgPool) {
         Some("2026-11-10")
     );
     fake.clear();
-    let report = run_once(&pool, &fake, Some(now + 60)).await.unwrap();
+    let report = run_once(&pool, &storage_of(&pool), &fake, Some(now + 60))
+        .await
+        .unwrap();
     assert_eq!(report, Default::default());
     assert!(fake.sent().is_empty());
 }
@@ -606,7 +621,9 @@ async fn a_long_outage_sends_no_burst(pool: PgPool) {
     }
     let fake = RecordingPush::new();
     let now = epoch(&pool, "2026-11-20 12:00+00").await;
-    let report = run_once(&pool, &fake, Some(now)).await.unwrap();
+    let report = run_once(&pool, &storage_of(&pool), &fake, Some(now))
+        .await
+        .unwrap();
     assert_eq!((report.stale, report.notified), (9, 0));
     assert!(fake.sent().is_empty());
 }
@@ -637,7 +654,10 @@ async fn a_recurring_task_fires_again_for_the_new_due_date(pool: PgPool) {
     let fake = RecordingPush::new();
     let first = epoch(&pool, "2026-11-10 09:30+00").await;
     assert_eq!(
-        run_once(&pool, &fake, Some(first)).await.unwrap().notified,
+        run_once(&pool, &storage_of(&pool), &fake, Some(first))
+            .await
+            .unwrap()
+            .notified,
         1
     );
     set_completed(&pool, &handle, true, "2026-11-10", "UTC", Some(first))
@@ -651,19 +671,26 @@ async fn a_recurring_task_fires_again_for_the_new_due_date(pool: PgPool) {
     assert_eq!(due, "2026-11-17");
     // Moved on, but the new time has not come.
     assert_eq!(
-        run_once(&pool, &fake, Some(first + 60)).await.unwrap(),
+        run_once(&pool, &storage_of(&pool), &fake, Some(first + 60))
+            .await
+            .unwrap(),
         Default::default()
     );
     fake.clear();
     let second = epoch(&pool, "2026-11-17 09:00+00").await;
     assert_eq!(
-        run_once(&pool, &fake, Some(second)).await.unwrap().notified,
+        run_once(&pool, &storage_of(&pool), &fake, Some(second))
+            .await
+            .unwrap()
+            .notified,
         1
     );
     assert_eq!(fake.sent().len(), 1);
     assert_eq!(reminded_for(&pool, id).await.as_deref(), Some("2026-11-17"));
     assert_eq!(
-        run_once(&pool, &fake, Some(second + 30)).await.unwrap(),
+        run_once(&pool, &storage_of(&pool), &fake, Some(second + 30))
+            .await
+            .unwrap(),
         Default::default()
     );
 }
@@ -684,7 +711,12 @@ async fn more_than_fifty_reminders_are_spread_over_runs(pool: PgPool) {
     let now = epoch(&pool, "2026-11-10 09:10+00").await;
     let mut notified = Vec::new();
     for _ in 0..4 {
-        notified.push(run_once(&pool, &fake, Some(now)).await.unwrap().notified);
+        notified.push(
+            run_once(&pool, &storage_of(&pool), &fake, Some(now))
+                .await
+                .unwrap()
+                .notified,
+        );
     }
     assert_eq!(notified, [50, 50, 20, 0]);
     let sent = fake.sent();
@@ -704,26 +736,53 @@ async fn a_changed_time_or_due_date_fires_again(pool: PgPool) {
     let fake = RecordingPush::new();
     let none = RecurFields::default();
     let now = epoch(&pool, "2026-11-10 09:10+00").await;
-    assert_eq!(run_once(&pool, &fake, Some(now)).await.unwrap().notified, 1);
+    assert_eq!(
+        run_once(&pool, &storage_of(&pool), &fake, Some(now))
+            .await
+            .unwrap()
+            .notified,
+        1
+    );
     // Same values: nothing new.
     update_dates(&pool, &handle, "2026-11-10", "", &none, "09:00")
         .await
         .unwrap();
-    assert_eq!(run_once(&pool, &fake, Some(now)).await.unwrap().notified, 0);
+    assert_eq!(
+        run_once(&pool, &storage_of(&pool), &fake, Some(now))
+            .await
+            .unwrap()
+            .notified,
+        0
+    );
     // A new time that has passed fires again.
     update_dates(&pool, &handle, "2026-11-10", "", &none, "09:05")
         .await
         .unwrap();
     assert_eq!(reminded_for(&pool, id).await, None);
-    assert_eq!(run_once(&pool, &fake, Some(now)).await.unwrap().notified, 1);
+    assert_eq!(
+        run_once(&pool, &storage_of(&pool), &fake, Some(now))
+            .await
+            .unwrap()
+            .notified,
+        1
+    );
     // A new due date fires once its time has come.
     update_dates(&pool, &handle, "2026-11-12", "", &none, "09:05")
         .await
         .unwrap();
-    assert_eq!(run_once(&pool, &fake, Some(now)).await.unwrap().notified, 0);
+    assert_eq!(
+        run_once(&pool, &storage_of(&pool), &fake, Some(now))
+            .await
+            .unwrap()
+            .notified,
+        0
+    );
     let later = epoch(&pool, "2026-11-12 09:05+00").await;
     assert_eq!(
-        run_once(&pool, &fake, Some(later)).await.unwrap().notified,
+        run_once(&pool, &storage_of(&pool), &fake, Some(later))
+            .await
+            .unwrap()
+            .notified,
         1
     );
     // Removing the reminder stops it.
@@ -732,7 +791,7 @@ async fn a_changed_time_or_due_date_fires_again(pool: PgPool) {
         .unwrap();
     let much_later = epoch(&pool, "2026-11-13 23:00+00").await;
     assert_eq!(
-        run_once(&pool, &fake, Some(much_later))
+        run_once(&pool, &storage_of(&pool), &fake, Some(much_later))
             .await
             .unwrap()
             .notified,
@@ -747,13 +806,17 @@ async fn without_subscriptions_the_reminder_is_still_marked(pool: PgPool) {
     let (id, _) = task(&pool, "lonely", "2026-11-10", Some("09:00")).await;
     let fake = RecordingPush::new();
     let now = epoch(&pool, "2026-11-10 10:00+00").await;
-    let report = run_once(&pool, &fake, Some(now)).await.unwrap();
+    let report = run_once(&pool, &storage_of(&pool), &fake, Some(now))
+        .await
+        .unwrap();
     assert_eq!((report.notified, report.delivered), (1, 0));
     assert!(fake.sent().is_empty());
     assert_eq!(reminded_for(&pool, id).await.as_deref(), Some("2026-11-10"));
     subscribe(&pool, 1).await;
     assert_eq!(
-        run_once(&pool, &fake, Some(now + 60)).await.unwrap(),
+        run_once(&pool, &storage_of(&pool), &fake, Some(now + 60))
+            .await
+            .unwrap(),
         Default::default()
     );
     assert!(fake.sent().is_empty());
@@ -770,11 +833,20 @@ async fn the_reminder_fires_in_the_owners_zone(pool: PgPool) {
     let fake = RecordingPush::new();
     let before = epoch(&pool, "2026-01-15 07:59:59+00").await;
     assert_eq!(
-        run_once(&pool, &fake, Some(before)).await.unwrap().notified,
+        run_once(&pool, &storage_of(&pool), &fake, Some(before))
+            .await
+            .unwrap()
+            .notified,
         0
     );
     let at = epoch(&pool, "2026-01-15 08:00:00+00").await;
-    assert_eq!(run_once(&pool, &fake, Some(at)).await.unwrap().notified, 1);
+    assert_eq!(
+        run_once(&pool, &storage_of(&pool), &fake, Some(at))
+            .await
+            .unwrap()
+            .notified,
+        1
+    );
     assert_eq!(
         reminded_for(&pool, winter).await.as_deref(),
         Some("2026-01-15")
@@ -783,11 +855,20 @@ async fn the_reminder_fires_in_the_owners_zone(pool: PgPool) {
     // The summer task has not fired yet at 06:59:59 UTC (within 24 h of its time).
     let before = epoch(&pool, "2026-07-15 06:59:59+00").await;
     assert_eq!(
-        run_once(&pool, &fake, Some(before)).await.unwrap().notified,
+        run_once(&pool, &storage_of(&pool), &fake, Some(before))
+            .await
+            .unwrap()
+            .notified,
         0
     );
     let at = epoch(&pool, "2026-07-15 07:00:00+00").await;
-    assert_eq!(run_once(&pool, &fake, Some(at)).await.unwrap().notified, 1);
+    assert_eq!(
+        run_once(&pool, &storage_of(&pool), &fake, Some(at))
+            .await
+            .unwrap()
+            .notified,
+        1
+    );
     assert_eq!(
         reminded_for(&pool, summer).await.as_deref(),
         Some("2026-07-15")
@@ -815,16 +896,11 @@ async fn gone_subscriptions_are_deleted(pool: PgPool) {
     fake.set_status(&endpoint(1), 410);
     fake.set_status(&endpoint(2), 404);
     let now = epoch(&pool, "2026-11-10 09:10+00").await;
-    let report = run_once(&pool, &fake, Some(now)).await.unwrap();
-    assert_eq!((report.removed, report.delivered, report.failed), (2, 2, 0));
-    let mut conn = pool.acquire().await.unwrap();
-    let left: Vec<String> = store::all(&mut conn)
+    let report = run_once(&pool, &storage_of(&pool), &fake, Some(now))
         .await
-        .unwrap()
-        .into_iter()
-        .map(|s| s.endpoint)
-        .collect();
-    assert_eq!(left, [endpoint(3), endpoint(4)]);
+        .unwrap();
+    assert_eq!((report.removed, report.delivered, report.failed), (2, 2, 0));
+    assert_eq!(endpoints(&pool).await, [endpoint(3), endpoint(4)]);
 }
 
 /// 500 and an unreachable push service keep the subscription; the reminder is
@@ -840,7 +916,9 @@ async fn server_errors_and_unreachable_services_keep_the_subscription(pool: PgPo
     fake.set_status(&endpoint(1), 500);
     fake.set_unreachable(&endpoint(2));
     let now = epoch(&pool, "2026-11-10 09:10+00").await;
-    let report = run_once(&pool, &fake, Some(now)).await.unwrap();
+    let report = run_once(&pool, &storage_of(&pool), &fake, Some(now))
+        .await
+        .unwrap();
     // Task a: 500 (failed), unreachable (failed), 201. Task b: 500, skip, 201.
     assert_eq!(report.notified, 2);
     assert_eq!(report.removed, 0);
@@ -855,7 +933,7 @@ async fn server_errors_and_unreachable_services_keep_the_subscription(pool: PgPo
         to_unreachable, 1,
         "unreachable subscription retried in one run"
     );
-    assert_eq!(store::count(&pool).await.unwrap(), 3);
+    assert_eq!(count(&pool).await, 3);
     assert_eq!(reminded_for(&pool, a).await.as_deref(), Some("2026-11-10"));
     assert_eq!(reminded_for(&pool, b).await.as_deref(), Some("2026-11-10"));
 }
@@ -869,7 +947,9 @@ async fn a_hostile_title_is_only_a_json_string_in_the_payload(pool: PgPool) {
     task(&pool, hostile, "2026-11-10", Some("09:00")).await;
     let fake = RecordingPush::new();
     let now = epoch(&pool, "2026-11-10 09:10+00").await;
-    run_once(&pool, &fake, Some(now)).await.unwrap();
+    run_once(&pool, &storage_of(&pool), &fake, Some(now))
+        .await
+        .unwrap();
     let payload: serde_json::Value = serde_json::from_str(&fake.sent()[0].payload).unwrap();
     assert_eq!(payload["title"], format!("Due: {hostile}"));
     let keys: Vec<&String> = payload.as_object().unwrap().keys().collect();
@@ -1000,7 +1080,7 @@ async fn save_push_subscription_stores_and_reports_codes(pool: PgPool) {
     .await;
     assert_eq!(ok.status, StatusCode::OK, "{}", ok.body);
     assert_eq!(ok.headers[header::CACHE_CONTROL], "private, no-store");
-    assert_eq!(store::count(&pool).await.unwrap(), 1);
+    assert_eq!(count(&pool).await, 1);
     let before = world(&pool).await;
     for (body, code) in [
         (sub_body("https://127.0.0.1/", &key, AUTH), "push_endpoint"),
@@ -1083,7 +1163,7 @@ async fn save_push_subscription_rejects_a_bad_origin(pool: PgPool) {
         assert_eq!(r.status, StatusCode::FORBIDDEN, "{origin:?}: {}", r.body);
         assert_eq!(r.body, "ServerError|origin", "{origin:?}");
     }
-    assert_eq!(store::count(&pool).await.unwrap(), 0);
+    assert_eq!(count(&pool).await, 0);
     assert_eq!(world(&pool).await, before);
 }
 
@@ -1180,11 +1260,9 @@ async fn the_private_key_never_leaves_the_server(pool: PgPool) {
     assert!(debug.contains(&loaded.public));
     assert!(loaded.signing_key().is_some());
     subscribe(&pool, 1).await;
-    let mut conn = pool.acquire().await.unwrap();
-    let subs = store::all(&mut conn).await.unwrap();
+    let subs = storage_of(&pool).read(store::all).await.unwrap();
     let debug = format!("{subs:?}");
     assert!(!debug.contains(&key) && !debug.contains("sub1"), "{debug}");
-    drop(conn);
     task(&pool, "t", "2026-11-10", Some("09:00")).await;
     let router = app(&pool);
     let mut replies = vec![

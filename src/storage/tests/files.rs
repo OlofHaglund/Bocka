@@ -83,14 +83,52 @@ async fn a_new_file_is_private() {
     assert_eq!(mode & 0o7777, 0o600);
 }
 
-/// The app stopped between creating the file and writing to it.
-#[tokio::test]
-async fn an_empty_file_becomes_a_new_storage() {
+/// An empty file is one whose data was lost: a new instance has no file yet (APP010-A5). It
+/// stays empty, so the next start is refused too.
+#[test]
+fn an_empty_file_is_refused_and_not_changed() {
     let folder = TempFolder::new();
     std::fs::write(folder.file(), "").unwrap();
+    for _ in 0..2 {
+        let error = refused(&folder.file());
+        assert!(matches!(error, StorageError::Empty), "{error:?}");
+        let error = Storage::open_existing(&folder.file()).unwrap_err();
+        assert!(matches!(error, StorageError::Empty), "{error:?}");
+        assert_eq!(std::fs::metadata(folder.file()).unwrap().len(), 0);
+    }
+}
+
+/// `bocka reset-password` with a wrong `DATA_FILE`: an error, and no file that a later start
+/// would take for a new instance.
+#[test]
+fn opening_an_existing_file_never_creates_one() {
+    let folder = TempFolder::new();
+    let error = Storage::open_existing(&folder.file()).unwrap_err();
+    assert!(matches!(error, StorageError::Failed(_)), "{error:?}");
+    assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 0);
+}
+
+/// `open_existing` refuses the same files as `open`, without quoting them.
+#[test]
+fn opening_an_existing_file_that_is_no_storage_quotes_nothing() {
+    let content = format!("{PRIVATE} ").repeat(2_000);
+    let folder = TempFolder::new();
+    std::fs::write(folder.file(), &content).unwrap();
+    let error = Storage::open_existing(&folder.file()).unwrap_err();
+    assert!(matches!(error, StorageError::Failed(_)), "{error:?}");
+    let text = format!("{error} {error:?}");
+    assert!(!text.contains(PRIVATE), "{text}");
+    let after = std::fs::read(folder.file()).unwrap();
+    assert!(after == content.as_bytes(), "the file was changed");
+}
+
+#[tokio::test]
+async fn opening_an_existing_file_finds_its_data() {
+    let folder = TempFolder::new();
     let storage = Storage::open(&folder.file()).unwrap();
     save(&storage, "a", "Milk").await;
-    assert_eq!(titles(&storage).await, expected(&[("a", "Milk")]));
+    let other = Storage::open_existing(&folder.file()).unwrap();
+    assert_eq!(titles(&other).await, expected(&[("a", "Milk")]));
 }
 
 #[tokio::test]
@@ -127,22 +165,29 @@ async fn two_storages_on_one_file_lose_no_parallel_changes() {
     assert_eq!(count(&two, "n").await, Some(100));
 }
 
-/// The server and `bocka reset-password` start at the same time, before there is a file.
+/// Two servers start at the same time, before there is a file. One creates it. The other opens
+/// it, or is refused because the file is still empty or half made; that never harms it.
 #[tokio::test]
-async fn a_new_file_can_be_opened_twice_at_the_same_moment() {
-    for _ in 0..10 {
+async fn a_new_file_opened_twice_at_the_same_moment_is_created_once() {
+    for _ in 0..50 {
         let folder = TempFolder::new();
         let start = Barrier::new(2);
         let open = || {
             start.wait();
-            Storage::open(&folder.file()).unwrap()
+            Storage::open(&folder.file())
         };
-        let (one, two) = std::thread::scope(|scope| {
-            let (one, two) = (scope.spawn(open), scope.spawn(open));
-            (one.join().unwrap(), two.join().unwrap())
+        let both = std::thread::scope(|scope| {
+            [scope.spawn(open), scope.spawn(open)].map(|opening| opening.join().unwrap())
         });
-        save(&one, "a", "Milk").await;
-        assert_eq!(titles(&two).await, expected(&[("a", "Milk")]));
+        let opened: Vec<Storage> = both.into_iter().flatten().collect();
+        assert!(!opened.is_empty(), "nobody created the file");
+        save(&opened[0], "a", "Milk").await;
+        for storage in &opened {
+            assert_eq!(titles(storage).await, expected(&[("a", "Milk")]));
+        }
+        drop(opened);
+        let again = Storage::open(&folder.file()).unwrap();
+        assert_eq!(titles(&again).await, expected(&[("a", "Milk")]));
     }
 }
 

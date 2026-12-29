@@ -249,6 +249,7 @@ class App:
         self.environment = {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "DATABASE_URL": database.url(),
+            "DATA_FILE": str(work / "bocka.redb"),
             "LEPTOS_SITE_ADDR": f"127.0.0.1:{self.port}",
             "LEPTOS_SITE_ROOT": str(work / "site"),
             "LEPTOS_OUTPUT_NAME": "bocka",

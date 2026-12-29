@@ -1,7 +1,7 @@
 //! HTTP-level tests for the task user stories: the real router (Leptos routes,
 //! server functions, session layer, body limit) is called in-process with
 //! `tower::ServiceExt::oneshot`, no socket is opened. Sessions are created with
-//! `session::create`, so requests carry real cookies.
+//! [`login`], so requests carry real cookies.
 //!
 //! This file is the harness; the tests are in [`create`], [`check`], [`edit`]
 //! (detail view, title, description, dates), [`list`] (the `list_tasks` function and
@@ -49,7 +49,7 @@ mod views;
 pub(super) use crate::auth::tests::harness::*;
 use sqlx::PgPool;
 
-use crate::auth::session;
+use crate::auth::{session, tests::harness::set_up_and_log_in as login};
 
 /// One task as [`world`] selects it: id, title, description, due, start, completion
 /// time and `updated_at`.
@@ -99,16 +99,6 @@ fn enc(raw: &str) -> String {
         .collect()
 }
 
-/// Sets a (dummy) owner password so the instance counts as set up, and logs in:
-/// returns the token of a new session. Calling it twice gives two sessions.
-async fn login(pool: &PgPool) -> String {
-    sqlx::query("UPDATE instance SET password_hash = 'not-a-real-hash' WHERE id = 1")
-        .execute(pool)
-        .await
-        .unwrap();
-    session::create(pool).await.unwrap().token
-}
-
 /// Total rows in `tasks`.
 async fn all_tasks(pool: &PgPool) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM tasks")
@@ -127,15 +117,9 @@ fn redirects_to(reply: &Reply, target: &str) -> bool {
 /// expired session and an unrelated cookie. `None` stands for no cookie at all.
 async fn invalid_cookies(pool: &PgPool) -> Vec<Option<String>> {
     let logged_out = login(pool).await;
-    session::delete(pool, &logged_out).await.unwrap();
+    end_session(pool, &logged_out).await;
     let expired = login(pool).await;
-    sqlx::query(
-        "UPDATE sessions SET expires_at = now() - interval '1 second' WHERE token_hash = $1",
-    )
-    .bind(session::hash_token(&expired))
-    .execute(pool)
-    .await
-    .unwrap();
+    expire_session(pool, &expired).await;
     let unknown = session::new_token().unwrap();
     vec![
         None,

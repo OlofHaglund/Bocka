@@ -5,6 +5,7 @@
 target/
 .git/
 backups/
+*.redb
 todo.md
 deploy/
 user-stories/

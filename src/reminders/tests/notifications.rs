@@ -8,8 +8,9 @@ use leptos::server_fn::ServerFn;
 use sqlx::PgPool;
 
 use super::{
-    AUTH, BAD_ORIGINS, Call, api, app, bad_sessions, enc, endpoint, epoch, login, p256dh, run_once,
-    send, store, sub_body, subscribe, task, world,
+    AUTH, BAD_ORIGINS, Call, api, app, bad_sessions, change_stored, count, enc, endpoint,
+    endpoints, epoch, login, p256dh, run_once, send, storage_of, store, sub_body, subscribe,
+    subscriptions, task, world,
 };
 use crate::{
     reminders::{
@@ -23,11 +24,10 @@ fn body(endpoint: &str) -> String {
     format!("endpoint={}", enc(endpoint))
 }
 
-async fn endpoints(pool: &PgPool) -> Vec<String> {
-    sqlx::query_scalar("SELECT endpoint FROM push_subscriptions ORDER BY endpoint")
-        .fetch_all(pool)
-        .await
-        .unwrap()
+/// Removes `endpoint` with the store function; returns whether there was one.
+async fn remove(pool: &PgPool, endpoint: &str) -> bool {
+    let endpoint = endpoint.to_owned();
+    change_stored(pool, move |tx| store::remove(tx, &endpoint)).await
 }
 
 /// APP005-A1: `remove_push_subscription` over HTTP removes the row with exactly that
@@ -92,13 +92,13 @@ async fn hostile_endpoints_remove_nothing(pool: PgPool) {
         assert_eq!(r.status, StatusCode::OK, "{:.30}: {}", e, r.body);
     }
     assert_eq!(world(&pool).await, before);
-    assert_eq!(store::count(&pool).await.unwrap(), 3);
-    // The store function itself: counts of removed rows.
+    assert_eq!(count(&pool).await, 3);
+    // The store function itself: whether it removed one.
     for e in &junk {
-        assert_eq!(store::remove(&pool, e).await.unwrap(), 0, "{:.30}", e);
+        assert!(!remove(&pool, e).await, "{:.30}", e);
     }
-    assert_eq!(store::remove(&pool, &endpoint(3)).await.unwrap(), 1);
-    assert_eq!(store::count(&pool).await.unwrap(), 2);
+    assert!(remove(&pool, &endpoint(3)).await);
+    assert_eq!(count(&pool).await, 2);
 }
 
 /// APP005-A1: a foreign, `null` or missing `Origin` removes nothing (403 `origin`).
@@ -153,7 +153,9 @@ async fn off_stops_the_sends_and_on_restores_exactly_one_row(pool: PgPool) {
     let fake = RecordingPush::new();
     task(&pool, "first", "2026-11-10", Some("09:00")).await;
     let now = epoch(&pool, "2026-11-10 09:00:30+00").await;
-    run_once(&pool, &fake, Some(now)).await.unwrap();
+    run_once(&pool, &storage_of(&pool), &fake, Some(now))
+        .await
+        .unwrap();
     let targets: Vec<String> = fake.sent().iter().map(|s| s.endpoint.clone()).collect();
     assert_eq!(targets, [endpoint(2)], "nothing to the removed endpoint");
 
@@ -171,17 +173,14 @@ async fn off_stops_the_sends_and_on_restores_exactly_one_row(pool: PgPool) {
         .await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     }
-    let rows: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM push_subscriptions WHERE endpoint = $1")
-            .bind(endpoint(1))
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(rows, 1);
+    // Saved again it counts as the newest.
+    assert_eq!(endpoints(&pool).await, [endpoint(2), endpoint(1)]);
     fake.clear();
     task(&pool, "second", "2026-11-11", Some("09:00")).await;
     let now = epoch(&pool, "2026-11-11 09:00:30+00").await;
-    run_once(&pool, &fake, Some(now)).await.unwrap();
+    run_once(&pool, &storage_of(&pool), &fake, Some(now))
+        .await
+        .unwrap();
     let mut targets: Vec<String> = fake.sent().iter().map(|s| s.endpoint.clone()).collect();
     targets.sort();
     assert_eq!(targets, [endpoint(1), endpoint(2)]);
@@ -203,7 +202,9 @@ async fn a_deleted_task_with_a_reminder_is_never_sent(pool: PgPool) {
         "2026-11-11 00:00+00",
     ] {
         let now = epoch(&pool, at).await;
-        run_once(&pool, &fake, Some(now)).await.unwrap();
+        run_once(&pool, &storage_of(&pool), &fake, Some(now))
+            .await
+            .unwrap();
     }
     let sent = fake.sent();
     assert_eq!(sent.len(), 1, "only the kept task");
@@ -226,10 +227,14 @@ async fn an_undone_task_follows_its_reminder_time(pool: PgPool) {
     }
     let fake = RecordingPush::new();
     let now = epoch(&pool, "2026-11-10 09:00:30+00").await;
-    run_once(&pool, &fake, Some(now)).await.unwrap();
+    run_once(&pool, &storage_of(&pool), &fake, Some(now))
+        .await
+        .unwrap();
     assert!(fake.sent().is_empty(), "{:?}", fake.sent().len());
     let now = epoch(&pool, "2099-01-10 09:00:30+00").await;
-    run_once(&pool, &fake, Some(now)).await.unwrap();
+    run_once(&pool, &storage_of(&pool), &fake, Some(now))
+        .await
+        .unwrap();
     let sent = fake.sent();
     assert_eq!(sent.len(), 1);
     assert!(sent[0].payload.contains("early"));
@@ -249,6 +254,39 @@ async fn a_nul_byte_in_the_endpoint_removes_nothing_without_an_error(pool: PgPoo
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert_eq!(store::count(&pool).await.unwrap(), 1);
-    assert_eq!(store::remove(&pool, &nul).await.unwrap(), 0);
+    assert_eq!(count(&pool).await, 1);
+    assert!(!remove(&pool, &nul).await);
+}
+
+/// A push that is delivered after its subscription was removed doesn't bring it back.
+#[sqlx::test]
+async fn a_late_success_does_not_bring_a_subscription_back(pool: PgPool) {
+    subscribe(&pool, 1).await;
+    assert!(remove(&pool, &endpoint(1)).await);
+    change_stored(&pool, |tx| store::mark_success(tx, &endpoint(1), 7)).await;
+    assert_eq!(count(&pool).await, 0);
+}
+
+/// Saving a subscription again, as every page load does, takes the new keys and keeps when a
+/// push was last delivered.
+#[sqlx::test]
+async fn saving_again_keeps_the_last_success(pool: PgPool) {
+    const OTHER_AUTH: &str = "AQEBAQEBAQEBAQEBAQEBAQ";
+    subscribe(&pool, 1).await;
+    subscribe(&pool, 2).await;
+    change_stored(&pool, |tx| store::mark_success(tx, &endpoint(1), 7)).await;
+    let key = p256dh(&pool).await;
+    store::save(&storage_of(&pool), &endpoint(1), &key, OTHER_AUTH)
+        .await
+        .unwrap();
+    let stored = subscriptions(&pool).await;
+    let shown: Vec<_> = stored
+        .iter()
+        .map(|(endpoint, s)| (endpoint.as_str(), s.auth.as_str(), s.last_success_at))
+        .collect();
+    let (one, two) = (endpoint(1), endpoint(2));
+    assert_eq!(
+        shown,
+        [(one.as_str(), OTHER_AUTH, Some(7)), (&two, AUTH, None)]
+    );
 }

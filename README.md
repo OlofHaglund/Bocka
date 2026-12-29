@@ -104,6 +104,7 @@ Run Bocka
 
 ```bash
 DATABASE_URL="postgres://$USER@localhost/bocka?host=/run/postgresql" \
+DATA_FILE=bocka.redb \
 LEPTOS_SITE_ROOT=target/site \
 LEPTOS_SITE_ADDR=127.0.0.1:3000 \
 ./target/release/bocka

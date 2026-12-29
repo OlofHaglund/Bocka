@@ -9,7 +9,9 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 
-use super::{RecordingPush, STALE_HOURS, endpoint, subscribe, task};
+use super::{
+    RecordingPush, STALE_HOURS, change_stored, count, endpoint, storage_of, store, subscribe, task,
+};
 use crate::{
     reminders::{
         outbox::{MAX_PER_RUN, send_waiting},
@@ -62,7 +64,9 @@ async fn time_up(pool: &PgPool, task: &str, now: i64) {
 /// One pass at `now` with a new fake: its report, and endpoint and payload of each push.
 async fn pass(pool: &PgPool, now: i64) -> (RunReport, Vec<(String, Value)>) {
     let fake = RecordingPush::new();
-    let report = send_waiting(pool, &fake, Some(now)).await.unwrap();
+    let report = send_waiting(pool, &storage_of(pool), &fake, Some(now))
+        .await
+        .unwrap();
     let sent = fake.sent();
     let sent = sent.iter().map(|s| {
         (
@@ -313,7 +317,8 @@ async fn a_stop_while_sending_sends_nothing_twice(pool: PgPool) {
     let task = with(&pool, "Wash", "completed", "notify\t\t").await;
     set(&pool, &task, true, NOW).await;
     let sending = async {
-        let pass = send_waiting(&pool, &Silent, Some(NOW));
+        let storage = storage_of(&pool);
+        let pass = send_waiting(&pool, &storage, &Silent, Some(NOW));
         assert!(
             tokio::time::timeout(Duration::from_secs(2), pass)
                 .await
@@ -349,7 +354,9 @@ async fn failing_devices_do_not_stop_the_others(pool: PgPool) {
     fake.set_status(&endpoint(1), 410);
     fake.set_unreachable(&endpoint(2));
     fake.set_status(&endpoint(3), 500);
-    let report = send_waiting(&pool, &fake, Some(NOW)).await.unwrap();
+    let report = send_waiting(&pool, &storage_of(&pool), &fake, Some(NOW))
+        .await
+        .unwrap();
     let want = RunReport {
         notified: 2,
         delivered: 2,
@@ -361,16 +368,9 @@ async fn failing_devices_do_not_stop_the_others(pool: PgPool) {
     let devices: Vec<String> = fake.sent().into_iter().map(|s| s.endpoint).collect();
     let order = [1, 2, 3, 4, 3, 4].map(endpoint);
     assert_eq!(devices, order);
-    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM push_subscriptions")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!((left, waiting(&pool).await), (3, 0));
+    assert_eq!((count(&pool).await, waiting(&pool).await), (3, 0));
     // Without any device nothing is sent, and it is not kept for later.
-    sqlx::query("DELETE FROM push_subscriptions")
-        .execute(&pool)
-        .await
-        .unwrap();
+    assert_eq!(change_stored(&pool, store::delete_all).await, 3);
     let task = with(&pool, "third", "completed", "notify\t\t").await;
     set(&pool, &task, true, NOW).await;
     assert!(texts(&pool, NOW).await.is_empty());

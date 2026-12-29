@@ -919,10 +919,7 @@ async fn template_rate_over_http(pool: PgPool) {
 #[sqlx::test]
 async fn templates_page_needs_a_session_and_lists_both_sections(pool: PgPool) {
     let router = super::app(&pool);
-    sqlx::query("UPDATE instance SET password_hash = 'not-a-real-hash' WHERE id = 1")
-        .execute(&pool)
-        .await
-        .unwrap();
+    super::mark_set_up(&pool).await;
     let r = send(&router, Call::get("/templates")).await;
     assert!(redirects_to(&r, "/login"), "{} {}", r.status, r.location());
     let token = login(&pool).await;

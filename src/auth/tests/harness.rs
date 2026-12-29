@@ -5,6 +5,11 @@
 //! Server functions are reached under their `PATH` (a hashed URL), e.g.
 //! `Login::PATH`.
 
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex, PoisonError},
+};
+
 use axum::{
     Router,
     body::Body,
@@ -15,7 +20,19 @@ use leptos::prelude::*;
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-use crate::auth::{middleware::BODY_LIMIT_BYTES, service::AuthState};
+use crate::{
+    auth::{
+        instance,
+        middleware::BODY_LIMIT_BYTES,
+        service::AuthState,
+        session::{self, NewSession, SESSIONS, Session},
+    },
+    clock::{self, SECOND},
+    storage::{
+        Read as _, ReadText as _, StorageError, Table, Write as _,
+        file::{Storage, Writing},
+    },
+};
 
 /// The host the requests claim to be sent to; a matching `Origin` passes the check.
 pub(crate) const HOST: &str = "app.test";
@@ -56,7 +73,7 @@ pub(crate) fn app(pool: &PgPool) -> Router {
         .output_name("bocka")
         .site_root("target/site")
         .build();
-    crate::router::build(AuthState::new(pool.clone(), false).unwrap(), options)
+    crate::router::build(state_of(pool), options)
 }
 
 /// How a test request is built.
@@ -264,7 +281,7 @@ pub(crate) fn app_at(pool: &PgPool, root: &std::path::Path) -> Router {
         .output_name("bocka")
         .site_root(root.to_str().unwrap())
         .build();
-    crate::router::build(AuthState::new(pool.clone(), false).unwrap(), options)
+    crate::router::build(state_of(pool), options)
 }
 
 /// A text that is in every file of the fixture guide, to tell that an answer has
@@ -338,4 +355,105 @@ impl Drop for SiteRoot {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.path);
     }
+}
+
+// ---- the storage of a test (APP010) ----------------------------------------------
+
+/// The storage that belongs to the test database of `pool`: empty at first, and the same one
+/// for every call in a test. `#[sqlx::test]` gives each test a database with a name of its
+/// own, which is the key here.
+///
+/// Temporary: it lets a test carry only its `pool` while the app needs both. When Postgres
+/// is gone, tests make a [`Storage::in_memory`] themselves.
+pub(crate) fn storage_of(pool: &PgPool) -> Storage {
+    /// The storages by database name, each with its pool to see when the test is over.
+    static STORAGES: LazyLock<Mutex<HashMap<String, (PgPool, Storage)>>> =
+        LazyLock::new(Mutex::default);
+    let options = pool.connect_options();
+    let name = options.get_database().expect("a test database has a name");
+    let mut storages = STORAGES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, storage)) = storages.get(name) {
+        return storage.clone();
+    }
+    // `#[sqlx::test]` closes the pool after the test; its storage is of no use then.
+    storages.retain(|_, (pool, _)| !pool.is_closed());
+    let storage = Storage::in_memory();
+    storages.insert(name.to_owned(), (pool.clone(), storage.clone()));
+    storage
+}
+
+/// The state of the auth services for a test (proxy headers not trusted).
+pub(crate) fn state_of(pool: &PgPool) -> AuthState {
+    AuthState::new(pool.clone(), storage_of(pool), false).unwrap()
+}
+
+/// Changes the stored records directly, in one transaction.
+pub(crate) async fn change_stored<T: Send + 'static>(
+    pool: &PgPool,
+    work: impl FnOnce(&mut Writing) -> Result<T, StorageError> + Send + 'static,
+) -> T {
+    storage_of(pool).write(work).await.unwrap()
+}
+
+/// Every key and JSON text of a table, in the order of the keys: to compare, or to search
+/// for something that must not be stored.
+pub(crate) async fn stored_texts<R>(pool: &PgPool, table: &Table<R>) -> Vec<(String, String)> {
+    let name = table.name();
+    storage_of(pool)
+        .read(move |tx| tx.all_texts(name))
+        .await
+        .unwrap()
+}
+
+/// Makes the instance count as set up, with a text that is no hash: no password logs in.
+pub(crate) async fn mark_set_up(pool: &PgPool) {
+    change_stored(pool, |tx| {
+        instance::set_hash(tx, "not-a-real-hash", clock::now())
+    })
+    .await;
+}
+
+/// Creates a session directly, without a login.
+pub(crate) async fn new_session(pool: &PgPool) -> NewSession {
+    storage_of(pool)
+        .write(|tx| session::create(tx, clock::now()))
+        .await
+        .unwrap()
+}
+
+/// Makes the instance count as set up and returns the token of a new session. Calling it
+/// twice gives two sessions.
+pub(crate) async fn set_up_and_log_in(pool: &PgPool) -> String {
+    mark_set_up(pool).await;
+    new_session(pool).await.token
+}
+
+/// Deletes the session of `token`, as a logout does.
+pub(crate) async fn end_session(pool: &PgPool, token: &str) {
+    let token = token.to_owned();
+    let existed = change_stored(pool, move |tx| session::delete(tx, &token)).await;
+    assert!(existed, "there was no session to end");
+}
+
+/// Changes every stored session with `change`.
+pub(crate) async fn change_sessions(pool: &PgPool, change: impl Fn(&mut Session) + Send + 'static) {
+    change_stored(pool, move |tx| {
+        for (key, mut session) in tx.all(&SESSIONS)? {
+            change(&mut session);
+            tx.put(&SESSIONS, &key, &session)?;
+        }
+        Ok(())
+    })
+    .await;
+}
+
+/// Makes the session of `token` expire a second ago; it stays stored.
+pub(crate) async fn expire_session(pool: &PgPool, token: &str) {
+    let key = session::key(token);
+    change_stored(pool, move |tx| {
+        let mut session = tx.get(&SESSIONS, &key)?.expect("a session to expire");
+        session.expires_at = clock::now() - SECOND;
+        tx.put(&SESSIONS, &key, &session)
+    })
+    .await;
 }

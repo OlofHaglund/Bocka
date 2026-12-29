@@ -1,6 +1,7 @@
 .env
 target/
 backups/
+*.redb
 todo.md
 # The guide built by scripts/docs.sh (DOC001).
 public/doc/

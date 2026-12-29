@@ -6,7 +6,11 @@ use std::time::Duration;
 use sqlx::PgPool;
 
 use super::*;
-use crate::auth::{session, throttle};
+
+/// Deletes the attempts older than a day; returns how many.
+async fn purge_old(pool: &PgPool) -> usize {
+    change_stored(pool, |tx| throttle::purge_old(tx, clock::now())).await
+}
 
 /// Before setup a login is refused (`not_set_up`) and creates no session.
 #[sqlx::test]
@@ -23,12 +27,7 @@ async fn correct_password_creates_a_session(pool: PgPool) {
     set_up(&s).await;
     let new = login(&s, PASSWORD).await.unwrap();
     assert_eq!(sessions(&pool).await, 2);
-    assert!(
-        session::authenticate(&pool, &new.token)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    assert!(authenticate(&pool, &new.token).await.is_some());
 }
 
 /// A wrong password is `invalid`, creates no session and records one failure.
@@ -105,7 +104,7 @@ async fn ten_failures_block_the_ip_until_the_window_passes(pool: PgPool) {
         "throttled before hashing"
     );
     assert_eq!(sessions(&pool).await, 1);
-    time_travel(&pool, "16 minutes").await;
+    time_travel(&pool, 16 * MINUTE).await;
     assert!(login(&s, PASSWORD).await.is_ok());
 }
 
@@ -115,7 +114,7 @@ async fn nine_failures_do_not_block(pool: PgPool) {
     let s = state(pool.clone());
     set_up(&s).await;
     seed_failures(&pool, IP, 9).await;
-    assert!(!throttle::login_blocked(&pool, IP).await.unwrap());
+    assert!(!blocked(&pool, IP).await);
     assert!(login(&s, PASSWORD).await.is_ok());
 }
 
@@ -124,10 +123,10 @@ async fn nine_failures_do_not_block(pool: PgPool) {
 #[sqlx::test]
 async fn per_ip_window_is_fifteen_minutes(pool: PgPool) {
     seed_failures(&pool, IP, 10).await;
-    time_travel(&pool, "14 minutes").await;
-    assert!(throttle::login_blocked(&pool, IP).await.unwrap());
-    time_travel(&pool, "2 minutes").await;
-    assert!(!throttle::login_blocked(&pool, IP).await.unwrap());
+    time_travel(&pool, 14 * MINUTE).await;
+    assert!(blocked(&pool, IP).await);
+    time_travel(&pool, 2 * MINUTE).await;
+    assert!(!blocked(&pool, IP).await);
 }
 
 /// Another IP is unaffected by the per-IP block.
@@ -150,12 +149,12 @@ async fn hundred_failures_across_ips_block_everyone_but_not_sessions(pool: PgPoo
     let existing = set_up(&s).await;
     seed_failures_from_many_ips(&pool, 100).await;
     let fresh_ip = "192.0.2.200";
-    assert!(throttle::login_blocked(&pool, fresh_ip).await.unwrap());
+    assert!(blocked(&pool, fresh_ip).await);
     let result = service::login(&s, PASSWORD, fresh_ip, None).await;
     assert_eq!(code(result), "throttled");
-    let alive = session::authenticate(&pool, &existing.token).await.unwrap();
+    let alive = authenticate(&pool, &existing.token).await;
     assert!(alive.is_some(), "existing sessions are unaffected");
-    time_travel(&pool, "61 minutes").await;
+    time_travel(&pool, 61 * MINUTE).await;
     assert!(service::login(&s, PASSWORD, fresh_ip, None).await.is_ok());
 }
 
@@ -163,11 +162,9 @@ async fn hundred_failures_across_ips_block_everyone_but_not_sessions(pool: PgPoo
 #[sqlx::test]
 async fn global_limit_is_exactly_one_hundred(pool: PgPool) {
     seed_failures_from_many_ips(&pool, 99).await;
-    assert!(!throttle::login_blocked(&pool, "192.0.2.1").await.unwrap());
-    throttle::record_login_failure(&pool, "192.0.2.2")
-        .await
-        .unwrap();
-    assert!(throttle::login_blocked(&pool, "192.0.2.1").await.unwrap());
+    assert!(!blocked(&pool, "192.0.2.1").await);
+    seed_failures(&pool, "192.0.2.2", 1).await;
+    assert!(blocked(&pool, "192.0.2.1").await);
 }
 
 /// The throttle does not escalate: right after the window the full allowance is
@@ -179,7 +176,7 @@ async fn throttle_does_not_escalate(pool: PgPool) {
     for _ in 0..3 {
         seed_failures(&pool, IP, 10).await;
         assert_eq!(code(login(&s, PASSWORD).await), "throttled");
-        time_travel(&pool, "61 minutes").await;
+        time_travel(&pool, 61 * MINUTE).await;
         assert!(login(&s, PASSWORD).await.is_ok());
     }
 }
@@ -187,10 +184,10 @@ async fn throttle_does_not_escalate(pool: PgPool) {
 /// Attempts older than a day are purged; younger ones stay.
 #[sqlx::test]
 async fn throttle_records_are_purged_after_a_day(pool: PgPool) {
-    throttle::record_login_failure(&pool, IP).await.unwrap();
-    time_travel(&pool, "2 days").await;
-    throttle::record_login_failure(&pool, IP).await.unwrap();
-    assert_eq!(throttle::purge_old(&pool).await.unwrap(), 1);
+    seed_failures(&pool, IP, 1).await;
+    time_travel(&pool, 2 * DAY).await;
+    seed_failures(&pool, IP, 1).await;
+    assert_eq!(purge_old(&pool).await, 1);
     assert_eq!(all_failures(&pool).await, 1);
 }
 
@@ -212,7 +209,7 @@ async fn parallel_wrong_logins_never_error_out(pool: PgPool) {
             .unwrap();
         assert!(["invalid", "throttled"].contains(&code(result)));
     }
-    assert!(throttle::login_blocked(&pool, IP).await.unwrap());
+    assert!(blocked(&pool, IP).await);
     assert_eq!(code(login(&s, PASSWORD).await), "throttled");
 }
 
@@ -226,18 +223,8 @@ async fn login_replaces_a_presented_session_token(pool: PgPool) {
         .await
         .unwrap();
     assert_ne!(new.token, old.token);
-    assert!(
-        session::authenticate(&pool, &old.token)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        session::authenticate(&pool, &new.token)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    assert!(authenticate(&pool, &old.token).await.is_none());
+    assert!(authenticate(&pool, &new.token).await.is_some());
     assert_eq!(sessions(&pool).await, 1);
 }
 
@@ -251,12 +238,7 @@ async fn planted_unknown_token_does_not_authenticate_after_login(pool: PgPool) {
         .await
         .unwrap();
     assert_ne!(new.token, known);
-    assert!(
-        session::authenticate(&pool, &known)
-            .await
-            .unwrap()
-            .is_none()
-    );
+    assert!(authenticate(&pool, &known).await.is_none());
 }
 
 /// A failed login with a presented token keeps that session (login failure does
@@ -267,12 +249,7 @@ async fn failed_login_does_not_end_the_presented_session(pool: PgPool) {
     let old = set_up(&s).await;
     let result = service::login(&s, WRONG, IP, Some(&old.token)).await;
     assert_eq!(code(result), "invalid");
-    assert!(
-        session::authenticate(&pool, &old.token)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    assert!(authenticate(&pool, &old.token).await.is_some());
 }
 
 /// Login housekeeping drops expired sessions.
@@ -280,7 +257,7 @@ async fn failed_login_does_not_end_the_presented_session(pool: PgPool) {
 async fn login_purges_expired_sessions(pool: PgPool) {
     let s = state(pool.clone());
     set_up(&s).await;
-    time_travel(&pool, "100 days").await;
+    time_travel(&pool, 100 * DAY).await;
     login(&s, PASSWORD).await.unwrap();
     assert_eq!(sessions(&pool).await, 1, "only the new session is left");
 }

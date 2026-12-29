@@ -29,11 +29,36 @@ pub struct Storage {
     database: Arc<Database>,
 }
 
+impl std::fmt::Debug for Storage {
+    /// Shows nothing of what is stored.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Storage")
+    }
+}
+
 impl Storage {
-    /// Opens the file, or creates it, readable for its owner only. Another process may have
-    /// it open too (`bocka reset-password` next to the server). Blocks: for the start only.
+    /// Opens the file; creates it when there is none, and says so in the log. An empty file is
+    /// refused: a new instance has no file yet, so its data was lost (APP010-A5). Another
+    /// process may have the file open too. Blocks: for the start only.
     pub fn open(path: &Path) -> Result<Self, StorageError> {
-        create_private(path).map_err(failed)?;
+        if !create_private(path).map_err(failed)? {
+            return Self::open_existing(path);
+        }
+        leptos::logging::warn!("no data file found: a new, empty one was created");
+        Self::open_file(path)
+    }
+
+    /// Opens the file, and fails when there is none: for `bocka reset-password`, which has
+    /// nothing to do then. Otherwise like [`Storage::open`].
+    pub fn open_existing(path: &Path) -> Result<Self, StorageError> {
+        if std::fs::metadata(path).map_err(failed)?.len() == 0 {
+            return Err(StorageError::Empty);
+        }
+        Self::open_file(path)
+    }
+
+    /// Opens a file that exists; an empty one becomes a new storage.
+    fn open_file(path: &Path) -> Result<Self, StorageError> {
         let database = builder()
             .set_concurrency_mode(ConcurrencyMode::MultiWriter)
             .create(path)
@@ -118,14 +143,18 @@ fn builder() -> Builder {
     builder
 }
 
-/// Creates the file if it doesn't exist, readable and writable for its owner only: it
-/// holds the tasks and the password hash.
-fn create_private(path: &Path) -> std::io::Result<()> {
+/// Creates the file, readable and writable for its owner only: it holds the tasks and the
+/// password hash. False if there is a file already, which is not changed.
+fn create_private(path: &Path) -> std::io::Result<bool> {
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(false);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path).map(drop)
+    match options.open(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 /// Runs blocking work on a thread where waiting for the disk stops nobody else.
