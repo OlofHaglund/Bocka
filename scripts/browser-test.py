@@ -1022,6 +1022,27 @@ class Run:
             self.b.synced()
         return self.app.call(function, session, **fields)
 
+    def tag_picker(self, prefix, tag, creates):
+        """Opens the "+" list of the open dialog and closes it again: its text and its
+        entries offer a new tag only where `creates` says that one can be made (TA001).
+        `tag` is a tag that is there, and no other tag starts with its name."""
+        b, field, entries = self.b, f"document.getElementById('{prefix}-input')", f"options('{prefix}-list')"
+        hint = "Find or create a tag" if creates else "Find a tag"
+        b.click("the + button", "dialog().querySelector('.tag-add')")
+        b.wait_equal("the text in the field and its label", [hint, hint],
+                     f"seen({field}) && [{field}.placeholder, {field}.getAttribute('aria-label')]")
+        b.type("the tag field", field, tag)
+        b.wait_equal("the tag that is there", [tag], entries)
+        # The list keeps the tag until the next search has answered, so an empty list
+        # is that answer, and the tag that comes back shows that the search works.
+        b.type("the tag field", field, "q")
+        b.wait_equal("the entries for an unknown name", [f"Create new tag {tag}q"] if creates else [], entries)
+        b.expect("the field is still open", f"seen({field})")
+        b.press(BACKSPACE)
+        b.wait_equal("the tag is back", [tag], entries)
+        b.press(ESCAPE)
+        b.wait("the field is closed and the dialog is not", f"dialog() && !seen({field})")
+
     def second(self):
         """A second device: a [`Run`] with a browser of its own that is logged in. It starts
         when a scenario asks for it, and stays."""
@@ -2195,6 +2216,10 @@ def tags(t):
         b.expect("the dialog is still open", "!!dialog()")
         b.wait_equal("the chips", ["zebra"], "all('.chip', dialog()).map((chip) => text(chip.querySelector('span')))")
         t.close_dialog()
+    with t.step("the + list of a task finds and creates tags, and says so"):
+        t.open_task("Use")
+        t.tag_picker("detail-tag", "zebra", creates=True)
+        t.close_dialog()
     b.go()
     t.look_for_errors()
     with t.step("Enter right after typing a tag causes no error"):
@@ -2336,6 +2361,10 @@ def views(t):
     """The create-view dialog (VL002)."""
     b = t.b
     t.in_new_tag("viewing", "Seen in the view")
+    with t.step("the + list of a view only finds tags, and says so"):
+        b.click("Create new View", "button('Create new View')")
+        t.tag_picker("view-tag", "viewing", creates=False)
+        t.close_dialog()
     with t.step("the create-view dialog creates a view and opens it"):
         b.click("Create new View", "button('Create new View')")
         b.type("the name", "document.getElementById('view-name')", "My view")
@@ -2498,6 +2527,10 @@ def event(t):
     stored = ["Edit Event", "Trip", ["away"], today.isoformat(), end.isoformat(),
               ["Take out the trash"], False, "Save"]
 
+    with t.step("the + list of an event only finds tags, and says so"):
+        b.click("Create new Event", "button('Create new Event')")
+        t.tag_picker("event-tag", "away", creates=False)
+        t.close_dialog()
     with t.step("creating an event moves the paused task to its first date after it"):
         b.click("Create new Event", "button('Create new Event')")
         b.wait_equal("the fields", EVENT_EMPTY, EVENT_FIELDS)
@@ -2614,6 +2647,12 @@ def any_length(t):
     t.call("save_event_template", other, id="", name="Fixed trip", length_days="3",
                tags=t.tag_handle("business"), pauses="", tasks="")
     b.synced()  # see the known bugs of `devices`: a page may have read its list before
+    with t.step("the + list of an event template only finds tags, and says so"):
+        open_templates()
+        b.click("the button for a new event template",
+                "document.getElementById('event-templates-heading').parentElement.querySelector(':scope > button')")
+        t.tag_picker("event-template-tag", "business", creates=False)
+        t.close_dialog()
     with t.step("a template is saved with an empty length, which its hint allows, and reads Any length"):
         open_templates()
         b.click("the button for a new event template",
