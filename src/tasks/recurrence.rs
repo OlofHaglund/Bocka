@@ -24,7 +24,7 @@ pub enum Unit {
 }
 
 impl Unit {
-    /// The unit's name in requests and in the database.
+    /// The unit's name in requests and in the storage.
     pub fn name(self) -> &'static str {
         match self {
             Self::Day => "day",
@@ -44,7 +44,7 @@ impl Unit {
     }
 }
 
-/// A non-empty set of weekdays. Its text form (requests, database) is the digits of
+/// A non-empty set of weekdays. Its text form (requests, storage) is the digits of
 /// the days in ascending order, 1 Monday to 7 Sunday: `135` is Monday, Wednesday
 /// and Friday.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -505,7 +505,7 @@ impl Rule {
         spec
     }
 
-    /// The kind name used in requests and in the database.
+    /// The kind name used in requests and in the storage.
     pub fn kind_name(self) -> &'static str {
         match self {
             Self::Weekly { .. } => "weekly",

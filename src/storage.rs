@@ -1,4 +1,4 @@
-//! Storage without SQL (APP010, `design/storage.md`): records as JSON under text keys.
+//! The storage (APP010, `design/storage.md`): records as JSON under text keys.
 //!
 //! The app's logic is written once, on [`Read`] and [`Write`], as plain code that never
 //! waits. The server runs it in a transaction of [`file::Storage`] (`redb`); a device

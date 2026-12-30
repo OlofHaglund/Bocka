@@ -12,7 +12,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval};
 use crate::{
     auth, clock,
     reminders::{
-        scheduler::{RunReport, send_to_all},
+        delivery::{RunReport, send_to_all},
         sender::PushSender,
         store,
     },

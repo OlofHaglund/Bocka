@@ -239,7 +239,7 @@ team.
 
 Chosen by the team while building:
 
-- EV006 is a condition in the event view's SQL, so the 500-row cap counts the
+- EV006 is a condition of the event view itself, so the 500-row cap counts the
   tasks that are shown. The open subtasks of a hidden repeating parent are not
   hidden; they show "in: <parent>".
 - EV007: the menu passes the task's current phase, which Undo sets back. The

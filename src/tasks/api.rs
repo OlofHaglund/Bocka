@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{actions::TaskAction, recurrence::RecurSpec};
 
-/// A tag as sent to the browser: its handle and display name. Database ids are
+/// A tag as sent to the browser: its handle and display name. Internal details are
 /// deliberately not included.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TagView {

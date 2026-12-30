@@ -93,7 +93,7 @@ fn open(body: &[u8]) -> Vec<u8> {
 async fn a_key_pair_of_the_old_version_still_works() {
     let storage = Storage::in_memory();
     store_pair(&storage, OLD_PRIVATE, OLD_PUBLIC).await;
-    let keys = keys::load_or_create_stored(&storage).await.unwrap();
+    let keys = keys::load_or_create(&storage).await.unwrap();
     assert_eq!(keys.public, OLD_PUBLIC);
     assert_eq!(
         stored_pair(&storage).await,
@@ -110,7 +110,7 @@ async fn a_key_pair_of_the_old_version_still_works() {
 #[tokio::test]
 async fn a_new_key_pair_has_the_stored_format() {
     let storage = Storage::in_memory();
-    let keys = keys::load_or_create_stored(&storage).await.unwrap();
+    let keys = keys::load_or_create(&storage).await.unwrap();
     let (private, public) = stored_pair(&storage).await;
     assert_eq!(raw(&private).len(), 32);
     assert_eq!((raw(&public).len(), raw(&public)[0]), (65, 4));
@@ -123,7 +123,7 @@ async fn a_new_key_pair_has_the_stored_format() {
 async fn the_request_is_signed_with_the_stored_key() {
     let storage = Storage::in_memory();
     store_pair(&storage, OLD_PRIVATE, OLD_PUBLIC).await;
-    let key = keys::load_or_create_stored(&storage)
+    let key = keys::load_or_create(&storage)
         .await
         .unwrap()
         .signing_key()
@@ -199,7 +199,7 @@ fn the_body_decrypts_to_the_payload() {
 #[tokio::test]
 async fn the_real_sender_refuses_malformed_subscription_keys() {
     let storage = Storage::in_memory();
-    let keys = keys::load_or_create_stored(&storage).await.unwrap();
+    let keys = keys::load_or_create(&storage).await.unwrap();
     let sender = WebPushSender::new(&keys, None).unwrap();
     let zeros = |n: usize| URL_SAFE_NO_PAD.encode(vec![0u8; n]);
     let off_curve = URL_SAFE_NO_PAD.encode([4u8; 65]);
@@ -251,7 +251,7 @@ async fn a_malformed_stored_private_key_is_an_error() {
         bytes(0xff, 32),
     ] {
         store_pair(&storage, &private, OLD_PUBLIC).await;
-        let keys = keys::load_or_create_stored(&storage).await.unwrap();
+        let keys = keys::load_or_create(&storage).await.unwrap();
         assert!(keys.signing_key().is_none(), "{private:?} accepted");
         assert!(WebPushSender::new(&keys, None).is_err());
         assert_eq!(stored_pair(&storage).await.0, private);

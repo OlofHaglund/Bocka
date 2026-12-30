@@ -144,8 +144,8 @@ Step 1, December 2026: a throwaway program outside the repository. The logic (sa
 2. **The server without Postgres,** on the branch `local-first`:
    - ~~Login and notification subscriptions~~ (done, in use).
    - ~~Tasks, tags, views, events, templates, timers, reminders and backup~~ (done, in use). They change each other's records together, so the new code was written next to the old, compared with it on random data, and switched all at once.
-   - ~~The packaging (one container and a volume for `DATA_FILE`) and the move for existing installations~~ (written, to be tested).
-   - Converting the last tests, and removing the SQL modules, `sqlx` and `scripts/db.sh`.
+   - ~~The packaging (one container and a volume for `DATA_FILE`) and the move for existing installations~~ (done).
+   - ~~Converting the last tests, and removing the SQL modules, `sqlx` and `scripts/db.sh`~~ (done).
 3. **Local only:** the same interface on IndexedDB, pages rendered on the device, the configuration setting, backup and restore.
 4. **Sync:** connecting a server, conflicts, more than one device, changes that wait while the server is offline.
 5. **One way:** instances with sync use the device's data as well, and pages rendered on the server are removed.

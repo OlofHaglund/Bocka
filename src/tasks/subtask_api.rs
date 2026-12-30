@@ -37,7 +37,7 @@ pub async fn create_subtask(parent: String, title: String) -> Result<SubtaskItem
 /// task, `subtask_depth` when the parent is a subtask or the task has subtasks,
 /// `subtask_recur` for a repeating task, `subtask_limit` when the parent has 50
 /// subtasks. Runs the `Origin` guard first, then requires a session; the rules are
-/// checked in a transaction holding the instance lock, and on any error nothing is
+/// checked in the same change, and on any error nothing is
 /// written.
 #[server]
 pub async fn set_task_parent(

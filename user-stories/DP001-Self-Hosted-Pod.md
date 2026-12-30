@@ -4,7 +4,7 @@
 As a self-hoster I want to run the app as one pod, either with docker/podman
 compose or in a Kubernetes cluster.
 
-How it is packaged (container image, database in the same pod, TLS, secrets)
+How it is packaged (container image, data file, TLS)
 is in [deployment.md](../design/deployment.md). The owner decided that TLS is
 not part of the bundle: the self-hoster puts their own reverse proxy or
 Ingress in front.
@@ -13,19 +13,19 @@ Ingress in front.
 
 Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 
-### DP001-A1 Database reachable from outside the pod
-- **Actor:** Anyone on the host's network or the internet; another workload in the cluster.
+### DP001-A1 Data file readable by others
+- **Actor:** Another user or program on the host, or another container with the same volume.
 - **Target asset:** All data, the password hash, sessions.
-- **Goal:** Connect to Postgres directly and read or change data.
-- **Abuse path:** 1) Scan the host for 5432, or reach the pod IP from another pod. 2) Log in with the default or a guessed database password. 3) Dump `tasks` and `instance`, or insert a session.
-- **Impact:** H. **Likelihood:** M.
+- **Goal:** Read or change the data without logging in.
+- **Abuse path:** 1) Find the volume of the app. 2) Copy or change the file in it.
+- **Impact:** H. **Likelihood:** L.
 
-### DP001-A2 Weak, default or leaked database password and secrets
+### DP001-A2 Secrets in the image, the repository or the manifest
 - **Actor:** Anyone who reads the repository, the image, `docker inspect`, the compose file or the manifest.
-- **Target asset:** The database password.
-- **Goal:** Learn the database credentials.
-- **Abuse path:** 1) The self-hoster keeps an example password, or the password is baked into the image, an image layer, a committed compose file or a plain ConfigMap. 2) Combine with A1.
-- **Impact:** H. **Likelihood:** M.
+- **Target asset:** The password and the data of an instance.
+- **Goal:** Learn a secret, or get in with a default one.
+- **Abuse path:** 1) A password, `.env` or data file is baked into the image, an image layer or a committed file. 2) Use it on running instances.
+- **Impact:** H. **Likelihood:** L.
 
 ### DP001-A3 Plain HTTP exposed to the internet
 - **Actor:** Network attacker (public Wi-Fi, ISP, a hop between proxy and client).
@@ -43,7 +43,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 
 ### DP001-A5 Container breakout or tampering through excess privileges
 - **Actor:** Attacker who found a remote code execution bug in the app or a dependency.
-- **Target asset:** The host or node, and the other container in the pod.
+- **Target asset:** The host or node.
 - **Goal:** Escalate from the app process.
 - **Abuse path:** 1) Exploit a bug in the app. 2) The container runs as root with a writable filesystem, all capabilities and a service account token. 3) Write to the image, read the token, or escape.
 - **Impact:** H. **Likelihood:** L.
@@ -51,15 +51,15 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 ### DP001-A6 Data loss or corruption
 - **Actor:** The self-hoster by mistake (scaling up, upgrading, deleting the stack), or a node failure.
 - **Target asset:** All tasks.
-- **Goal:** (Accidental) lose or corrupt the database.
-- **Abuse path:** 1) The database has no persistent volume, so a pod restart loses everything. 2) Or two replicas start Postgres on the same volume, or the old pod still writes while the new one starts. 3) Or `compose down -v` deletes the volume, and no backup exists.
+- **Goal:** (Accidental) lose or corrupt the data.
+- **Abuse path:** 1) The data file is not in a volume, so a pod restart loses everything. 2) Or two replicas use the same data file, or the old pod still writes while the new one starts. 3) Or `compose down -v` deletes the volume, and no backup exists.
 - **Impact:** H. **Likelihood:** M.
 
 ### DP001-A7 Unpinned or tampered images
 - **Actor:** Supply-chain attacker, or an upstream breaking change.
 - **Target asset:** The running code.
 - **Goal:** Run different code than the self-hoster tested.
-- **Abuse path:** 1) The bundle uses `postgres:latest` or an unpinned base image. 2) A new upstream tag changes behaviour (a major Postgres version cannot read the old data directory) or is compromised.
+- **Abuse path:** 1) The build uses an unpinned base image. 2) A new upstream tag changes behaviour or is compromised.
 - **Impact:** M. **Likelihood:** L.
 
 ### DP001-A8 Instance claimed while it is being set up
@@ -73,19 +73,19 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 
 | Abuse case | Preventive | Detective |
 |---|---|---|
-| A1 | Postgres listens on `localhost` only, inside the pod's shared network namespace. Compose publishes no database port, and Kubernetes exposes only the app port in its Service. The database password is required, with no default. | The smoke test checks that no database port is published or reachable. Postgres logs connections. |
-| A2 | Compose reads `POSTGRES_PASSWORD` from `.env` and refuses to start if it is missing (`${VAR:?}`). Kubernetes reads it from a Secret that the self-hoster creates. No secret is in the image, the repository or the manifest. The installation guide shows how to generate a random password. | `scripts/db.sh` and compose refuse placeholder values. The smoke test checks that the image contains no `.env`. |
+| A1 | The data file can be read and written only by the user of the app (mode 0600), is in a volume of its own, and the app publishes no port but its own. | The smoke test checks the owner and mode of the file and the open ports. |
+| A2 | There is no password to configure: the owner chooses it at `/setup`, and only its hash is stored. No secret is in the image, the repository or the manifest. | The smoke test checks the image, its history and settings, and the manifests. |
 | A3 | Compose publishes the app on `127.0.0.1:3000` by default. The installation guide requires an HTTPS reverse proxy or Ingress for any other access. `Secure` stays on. | The installation guide. Login fails visibly over plain HTTP, which is the intended signal. |
 | A4 | `TRUST_PROXY` defaults to `false`. It must be `true` only when the app port is reachable only through the proxy (compose: port bound to localhost; Kubernetes: a ClusterIP Service behind the Ingress). | Throttle trips are logged with the IP (AU002). |
 | A5 | The app image runs as a non-root user and contains only the binary and site files. In Kubernetes: `runAsNonRoot`, `readOnlyRootFilesystem` (app), `allowPrivilegeEscalation: false`, all capabilities dropped, `seccompProfile: RuntimeDefault`, `automountServiceAccountToken: false`. Compose gets the matching `read_only`, `cap_drop`, `no-new-privileges` and `user` settings. | The smoke test checks that the app does not run as UID 0. |
-| A6 | A named volume (compose) or PVC (Kubernetes) holds the data. Kubernetes uses `replicas: 1` and the `Recreate` strategy, so two Postgres processes never share the volume. Backups are the owner's own responsibility; the user guide says so and describes backup and restore. | The smoke test checks that data survives restarting the stack. |
-| A7 | Base images are pinned to a major version (`postgres:17-alpine`, the same as development) and Rust to `rust-toolchain.toml`. design/deployment.md describes how to upgrade Postgres majors (dump and restore). | Image digests are visible in `podman images`. `cargo audit` runs on GitHub for every change and every week, and turns red for a library with a known security problem. |
+| A6 | A named volume (compose) or PVC (Kubernetes) holds the data. Kubernetes uses `replicas: 1` and the `Recreate` strategy, so two processes never share the data file; the app also locks it. Without a usable `DATA_FILE` it stops instead of running without saving. Backups are the owner's own responsibility; the user guide says so and describes backup and restore. | The smoke test checks that data survives restarting the stack. |
+| A7 | Base images are pinned, and Rust by `rust-toolchain.toml`. | Image digests are visible in `podman images`. `cargo audit` runs on GitHub for every change and every week, and turns red for a library with a known security problem. |
 | A8 | The first-run steps: start, open `/setup` through the local port or a port forward, and only then add the public route. | Setup is logged with time and IP (AU006). |
 
 ### Validation checks (tests)
 - The image builds from a clean checkout and contains no `.env`, sources or toolchain.
-- Compose: `up` without `POSTGRES_PASSWORD` fails. With it, `/healthz` answers 200, `/` redirects to `/setup`, and no database port is published on the host.
-- `podman kube play` of the Kubernetes manifest (with a test Secret): the pod becomes ready, `/healthz` answers 200, and `/` redirects to `/setup`.
+- Compose: `/healthz` answers 200, `/` redirects to `/setup`, and only the port of the app is published on the host.
+- `podman kube play` of the Kubernetes manifest: the pod becomes ready, `/healthz` answers 200, and `/` redirects to `/setup`.
 - The app process does not run as UID 0 (compose and pod).
 - Data survives a restart: complete setup, create a task, restart the stack (compose `down` without `-v`, then `up`), and the password and the task still exist.
 - `reset-password` works through `exec` in both setups.

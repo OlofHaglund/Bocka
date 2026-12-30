@@ -36,7 +36,7 @@ changed, backup restored with counts) and `?error=` codes.
   (date in the owner's zone; the name is built from the date only),
   `Cache-Control: private, no-store`, `X-Content-Type-Options: nosniff`.
 - The content is the format in [backup-format.md](backup-format.md), read in
-  one repeatable-read transaction so it is consistent.
+  one go, so it is consistent.
 - It never contains the password hash, sessions, login attempts, push
   subscriptions or VAPID keys.
 
@@ -47,7 +47,7 @@ changed, backup restored with counts) and `?error=` codes.
   The rest of the app keeps the 128 KB limit.
 - Order: Origin check, session, then the throttle and the current password
   (a wrong password counts as a login failure, like AU007), then parsing and
-  validation of the whole file, then one transaction in the instance lock:
+  validation of the whole file, then one change:
   delete all tasks, tags, views and events (with their links, recurrence,
   pauses), insert everything from the file. All or nothing.
 - Validation: the rules in [backup-format.md](backup-format.md). Any error
@@ -73,7 +73,7 @@ home page stores it on the server again when the notification switch was on
 
 **"Log out on all other devices"** (`logout_others`, Origin check, session)
 under it is for a lost device: it ends every other session and deletes every
-push subscription except this browser's, in one transaction, and returns to the
+push subscription except this browser's, and returns to the
 settings page with "Logged out on all other devices." The page sends this
 browser's push address in a hidden field; without one no subscription is kept.
 No password and no confirmation: nothing is lost, the other devices only have to
@@ -127,7 +127,7 @@ events". The rest was chosen by the team.
   tasks are kept. This cannot be undone." with Remove and Cancel. As for a single event
   (VL003) there is no Undo.
 - `list_old_events()` (read-only, session) returns the events;
-  `delete_old_events(events)` (Origin guard, session, instance lock, one transaction)
+  `delete_old_events(events)` (Origin guard, session, one change)
   takes the handles that the page showed, separated by spaces. It deletes the ones that
   are still hidden, in the same way as `delete_event`, skips the others and returns how
   many it deleted. A malformed handle or more than 100 is `view_gone`, nothing written.

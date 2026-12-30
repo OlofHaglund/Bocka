@@ -6,7 +6,7 @@ command line, so I can get back into my instance without email.
 
 Flow:
 1. The operator runs the server binary with the subcommand `reset-password`
-   (same `DATABASE_URL` configuration as the server; in Kubernetes with
+   (same `DATA_FILE` configuration as the server; in Kubernetes with
    `kubectl exec`).
 2. The command clears the stored password, deletes every session, prints what
    it did and exits. It starts no web server.
@@ -39,9 +39,9 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 
 ### AU008-A4 Secrets in the command's output
 - **Actor:** Anyone reading the terminal or shell history.
-- **Target asset:** `DATABASE_URL` credentials.
+- **Target asset:** The password hash and other stored data.
 - **Goal:** Read them from the output.
-- **Abuse path:** 1) The command prints its configuration or an error with the connection string.
+- **Abuse path:** 1) The command prints stored data or an error that contains it.
 - **Impact:** M. **Likelihood:** L.
 
 ## Mitigations
@@ -50,8 +50,8 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 |---|---|---|
 | A1 | The command prints a warning that setup is open until the owner completes it, and tells the operator to open `/setup` now (or remove the public route first). Accepted (SECURITY.md). | The reset and the next setup are logged with time (and IP for setup). |
 | A2 | The reset exists only as a CLI subcommand; no route or server function clears the password. | Code review. |
-| A3 | Clearing the hash and deleting all sessions run in one transaction. | The command prints the number of sessions ended. |
-| A4 | The command prints only counts and fixed texts; `Config` `Debug` redacts secrets; database errors are printed without the URL. | Code review. |
+| A3 | Clearing the hash and deleting all sessions are one change. | The command prints the number of sessions ended. |
+| A4 | The command prints only counts and fixed texts; errors contain no stored data. | Code review. |
 
 ### Validation checks (tests)
 - After a reset: the hash is NULL, the sessions table is empty, `/` redirects to `/setup`, and the tasks, tags and views are unchanged.

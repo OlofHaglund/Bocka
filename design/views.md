@@ -11,7 +11,7 @@ There are four kinds. The three default ones are fixed in code and not stored; t
 View = Today | Tomorrow | All | Tag(handle) | Custom(handle)
 ```
 
-Dates below are days in the time zone of the `tz` cookie. Order inside every view: newest first (`created_at desc, id desc`), at most 500 rows. Every view is a **fixed SQL text** chosen by the enum variant; handles, dates, numbers and flags reach SQL only as bound parameters (conventions).
+Dates below are days in the time zone of the `tz` cookie. Order inside every view: newest first (tasks of the same moment by handle), at most 500 rows. Every view is a fixed function chosen by the enum variant (`src/tasks/book/list.rs`).
 
 | View | URL value | Active tasks shown |
 |---|---|---|
@@ -50,22 +50,18 @@ A custom view adds **no implicit rules**: no hiding of tasks with a future start
 
 ### Storage
 
-Schema:
-
-- `views(id bigint identity pk, public_id uuid not null default gen_random_uuid(), name text not null check (char_length(name) between 1 and 50), name_key text not null, match_mode text not null check (match_mode in ('all','any')), start_from date, start_to date, due_from date, due_to date, window_basis text check (window_basis in ('due','start')), window_days int check (window_days between 1 and 365), created_at timestamptz not null default now())` with checks that `window_basis` and `window_days` are both set or both null, the date range (as for tasks) on each of the four dates, `start_from <= start_to` and `due_from <= due_to` when both of a pair are set; `UNIQUE (public_id)` and `UNIQUE (name_key)`.
-- `view_tags(view_id bigint not null, tag_id bigint not null, primary key (view_id, tag_id))` with foreign keys `view_id -> views(id) ON DELETE CASCADE` and `tag_id -> tags(id)`, and an index on `tag_id`. The foreign key to `tags` has no cascade and is `DEFERRABLE INITIALLY DEFERRED` (a tag that a view uses cannot be deleted; unlike `RESTRICT` the check runs at commit, so a transaction that removes a view and its tag together works).
-- Conditions are **typed columns**, never query text, never JSON that the server interprets as SQL.
+A view is one record (`CustomView` in `src/tasks/book/records.rs`): its name, how the conditions are combined, the dates, the window, and the handles of its tags. Conditions are **typed fields**, never query text.
 
 ### Evaluating
 
-One fixed SQL text per list query (active and completed), joined to the view row `WHERE v.public_id = $handle`, so the conditions are read by the database from the stored row and the tag links; the application builds no SQL from them. Today comes from the same statement as in the default views. Cost is bounded: at most 2000 tasks, 10 tags per view, `LIMIT 500`, an index on `task_tags(tag_id)`.
+One fixed function reads the conditions from the stored view. Cost is bounded: at most 2000 tasks, 10 tags per view and 500 rows.
 
 ### Name, limits, creation
 
 - Name: trimmed, 1 to 50 characters, no control (Cc) or format (Cf) characters except [joining characters](task-model.md#joining-characters); unique ignoring case (`name_key` = Unicode lowercase). Errors: `view_name_empty`, `view_name_long`, `view_name_chars`, `view_name_taken`.
 - At most **20 custom views** per instance (`view_limit`) and at most **5 created per rolling minute** (`view_rate`). Events have a limit of their own ([events.md](events.md)), but count towards the rate. Deleting a view (VL003) frees room; editing one (VL005) does not count towards either limit.
 - Other errors: `view_empty` (no condition), `view_mode` (not `all` or `any`), `view_window` (basis not `due`/`start`, days not an integer 1 to 365, or one of the two missing), `view_tags` (more than 10 tags), `tag_gone` (a tag handle that is malformed or unknown: the whole call fails and nothing is written), plus `date_invalid`, `date_range`, `date_order`.
-- Creation runs in the `instance`-locked transaction (conventions): limit, rate, insert view, insert links. The unique index on `name_key` decides a name race: the loser gets `view_name_taken`.
+- Changes run one at a time, so of two requests with the same name the second gets `view_name_taken`.
 - Server function `create_view`, see [VL002](../user-stories/VL002-Create-View.md).
 
 ## Completed area

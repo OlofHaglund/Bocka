@@ -1,6 +1,5 @@
-//! Tasks, tags, views and events without SQL (APP010, `design/storage.md` "The book").
-//! The modules with SQL next to this one are no longer used by the app; only tests compare
-//! with them.
+//! The data of tasks, tags, views, events and templates, and what can be done with it
+//! (`design/storage.md` "The book").
 //!
 //! A [`Book`] holds all records in memory. The rules are plain code on it, the same for the
 //! server and the devices. [`read`] and [`change`] load it in a transaction of the storage;

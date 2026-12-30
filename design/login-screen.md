@@ -108,5 +108,4 @@ high (touch target).
 ## Details
 
 - Change password checks the session, the rules for the new password, the throttle and then the current password. Only a wrong current password, a wrong login and a refused setup count as failures.
-- If the server can't look up whether setup is done, it acts as if it is, so a database error never opens `/setup`. Before setup only `/setup`, `/healthz`, `/pkg/` and `/api/` can be reached.
-- `bocka reset-password` does not run migrations.
+- If the server can't look up whether setup is done, it acts as if it is, so a storage error never opens `/setup`. Before setup only `/setup`, `/healthz`, `/pkg/` and `/api/` can be reached.

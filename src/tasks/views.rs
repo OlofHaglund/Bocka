@@ -5,8 +5,7 @@
 
 use super::validation::parse_handle;
 
-/// A view of the task list. The enum selects one of several fixed SQL texts; the
-/// request value itself never reaches SQL as text.
+/// A view of the task list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {
     /// Tasks due today or earlier.
@@ -63,7 +62,7 @@ impl View {
     }
 
     /// The name of a default view shown in the pane (`None` for tag, custom and event
-    /// views, whose names are user text read from the database).
+    /// views, whose names are user text read from the storage).
     pub fn label(&self) -> Option<&'static str> {
         match self {
             View::Today => Some("Today"),

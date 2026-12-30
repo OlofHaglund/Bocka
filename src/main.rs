@@ -44,7 +44,7 @@ async fn serve() {
     let storage = Storage::open(&config.data_file)
         .unwrap_or_else(|err| panic!("cannot open the data file: {err}"));
     // Reminders (TK006): the VAPID key pair is made on the first start and reused afterwards.
-    let vapid = reminders::keys::load_or_create_stored(&storage)
+    let vapid = reminders::keys::load_or_create(&storage)
         .await
         .unwrap_or_else(|err| panic!("cannot load the VAPID keys: {err}"));
     let push_sender = reminders::sender::WebPushSender::new(

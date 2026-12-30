@@ -1,14 +1,12 @@
-//! Backup and restore without SQL (APP001, APP002, APP010; `design/backup-format.md`). **Not
-//! used by the app yet:** [`super::export`] and [`super::import`] still are. The file is the
-//! same, and so are its checks ([`super::check`]).
+//! Making a backup and restoring one (APP001, APP002; `design/backup-format.md`). A restore
+//! gets a file that [`super::check`] accepted, and replaces everything or nothing. Not in
+//! the file, and kept: password, sessions, failed logins, devices, keys and the time zone.
 
 use std::collections::BTreeSet;
 
 use super::{
     check::{Checked, CheckedRule, CheckedTask},
-    export::Exported,
     format::{FORMAT, VERSION},
-    import::Counts,
     instant, v1,
 };
 use crate::{
@@ -30,6 +28,41 @@ use crate::{
         validation::CalDate,
     },
 };
+
+/// A made backup and what the response needs to name it.
+pub struct Exported {
+    /// The file content (JSON).
+    pub json: Vec<u8>,
+    /// Today's date in the owner's zone, `YYYY-MM-DD`, for the file name.
+    pub file_date: String,
+    /// Number of tasks, for the log.
+    pub tasks: usize,
+}
+
+/// How many records of each kind a restore replaced or inserted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// Tasks, active and completed.
+    pub tasks: usize,
+    /// Tags.
+    pub tags: usize,
+    /// Custom views.
+    pub views: usize,
+    /// Events.
+    pub events: usize,
+}
+
+impl Counts {
+    /// The counts of what a checked backup holds.
+    pub fn of(checked: &Checked) -> Self {
+        Self {
+            tasks: checked.tasks.len(),
+            tags: checked.tags.len(),
+            views: checked.views.len(),
+            events: checked.events.len(),
+        }
+    }
+}
 
 /// Makes the backup file. The day in its name is that of `now`.
 pub fn export(book: &Book, now: Moment<'_>) -> Result<Exported, TaskError> {

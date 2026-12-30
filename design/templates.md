@@ -84,7 +84,7 @@ Templates are listed by their text, ignoring case; duplicates are allowed.
 - The Templates page has a **Use** button on every event template that opens
   the same dialog with the template chosen.
 - `create_event` gets an optional `template` handle. With it, after the event
-  is created in the same transaction, one task is created for each task line:
+  is created in the same change, one task is created for each task line:
   the line's text and tags plus **all the event's tags** (so the task is part
   of the event; duplicates once; more than 10 tags in all is `tag_count`), due
   by the line's phase (Before start − N, On the start day the start, During
@@ -154,7 +154,7 @@ them; they are edited on the Templates page. Chosen by the team:
 - "Save as template" from an event: each task of the event is followed by its
   subtasks. A subtask that is part of the event is saved only under its parent; one
   whose parent isn't part of the event is a task line of its own.
-- Use: parent and subtasks are created in order in one transaction, all or nothing,
+- Use: parent and subtasks are created in order, all or nothing,
   with every task limit. The per-minute `task_rate` is checked once, for the
   task itself; the tasks created count in the window, so the next use within a minute
   may be refused.
@@ -190,7 +190,7 @@ them; they are edited on the Templates page. Chosen by the team:
   line of text only mean Before).
 - Server functions: `list_templates()` and `list_task_choices()` (read only), `save_task_template(id?,
   …)`, `save_event_template(id?, …)` (no id: create; with id: replace all
-  fields in one transaction; unknown id `template_gone`), `delete_template(id)`.
+  fields at once; unknown id `template_gone`), `delete_template(id)`.
   All writing functions are dialog functions with the Origin guard and the
   session.
 
@@ -225,7 +225,7 @@ count.
 
 ## Identifying and storage
 
-Every template has a random `public_id` (UUID) as its handle; database ids
+Every template has a random `public_id` (UUID) as its handle; internal ids
 never reach the browser (conventions). Tables:
 
 - `task_templates(id, public_id unique, text, description, due_offset,

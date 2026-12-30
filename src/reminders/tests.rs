@@ -19,9 +19,9 @@ use leptos::server_fn::ServerFn;
 
 use super::{
     api::{DueReminder, DueReminders, PushPublicKey, SavePushSubscription},
+    delivery::{MAX_PER_RUN, RunReport, STALE_HOURS},
     endpoint::{ENDPOINT_MAX, validate_endpoint, validate_keys},
     keys,
-    scheduler::{MAX_PER_RUN, RunReport, STALE_HOURS},
     sender::{PushSender, RecordingPush},
     store,
 };
@@ -65,7 +65,7 @@ fn epoch(text: &str) -> i64 {
 
 /// A valid `p256dh` key: the instance's own public key is a valid P-256 point.
 async fn p256dh(storage: &Storage) -> String {
-    keys::load_or_create_stored(storage).await.unwrap().public
+    keys::load_or_create(storage).await.unwrap().public
 }
 
 /// The endpoint of the `n`th test subscription.
@@ -1147,7 +1147,7 @@ async fn the_private_key_never_leaves_the_server() {
     let storage = Storage::in_memory();
     let token = login(&storage).await;
     let key = p256dh(&storage).await;
-    let loaded = keys::load_or_create_stored(&storage).await.unwrap();
+    let loaded = keys::load_or_create(&storage).await.unwrap();
     let text = stored_texts(&storage, &keys::KEYS).await.remove(0).1;
     let stored: serde_json::Value = serde_json::from_str(&text).unwrap();
     let private = stored["private"].as_str().unwrap().to_owned();

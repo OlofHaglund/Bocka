@@ -14,17 +14,10 @@ leptos_router = "0.8"
 leptos_axum = { version = "0.8", optional = true }
 axum = { version = "0.8", features = ["multipart"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"], optional = true }
-sqlx = { version = "0.9", default-features = false, features = [
-    "runtime-tokio",
-    "tls-rustls",
-    "postgres",
-    "macros",
-    "migrate",
-], optional = true }
-# The server's storage without SQL (APP010, design/storage.md).
+# The server's storage (APP010, design/storage.md).
 redb = { version = "5", optional = true }
-# Time zones and their history, from a copy inside the program (APP010): without Postgres
-# nothing else knows them, and the container has no reason to.
+# Time zones and their history, from a copy inside the program (APP010), so they don't
+# depend on the container.
 jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"], optional = true }
 dotenvy = { version = "0.15", optional = true }
 serde = { version = "1", features = ["derive"] }
@@ -46,12 +39,11 @@ reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-
 [features]
 # Browser build (WebAssembly): hydrates the server-rendered page.
 hydrate = ["leptos/hydrate", "dep:console_error_panic_hook", "dep:wasm-bindgen"]
-# Server build: axum + database.
+# Server build: axum and the storage.
 ssr = [
     "dep:axum",
     "dep:tokio",
     "dep:leptos_axum",
-    "dep:sqlx",
     "dep:redb",
     "dep:jiff",
     "dep:dotenvy",

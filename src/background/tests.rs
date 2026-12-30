@@ -29,7 +29,7 @@ const AT: i64 = NOW * SECOND;
 
 /// Stores one device that gets notifications.
 async fn subscribe(storage: &Storage) {
-    let key = keys::load_or_create_stored(storage).await.unwrap().public;
+    let key = keys::load_or_create(storage).await.unwrap().public;
     let endpoint = "https://fcm.googleapis.com/fcm/send/sub1";
     store::save(storage, endpoint, &key, "AAAAAAAAAAAAAAAAAAAAAA")
         .await

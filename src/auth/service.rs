@@ -276,7 +276,7 @@ pub async fn verify_current_password(
 }
 
 /// Housekeeping on login and every hour from the background loop
-/// ([`crate::reminders::scheduler::spawn`]): drop expired sessions and old attempts
+/// ([`crate::background::spawn`]): drop expired sessions and old attempts
 /// (which hold IP addresses). Failures are only logged; they must not block a login.
 pub async fn cleanup(storage: &Storage) {
     let purged = storage

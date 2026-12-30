@@ -9,7 +9,7 @@ use web_push_native::{
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
 use crate::{
-    reminders::keys::{KEYS, KEYS_ID, VapidKeys, load_or_create_stored},
+    reminders::keys::{KEYS, KEYS_ID, VapidKeys, load_or_create},
     storage::{Read, ReadText, StorageError, Write, WriteText, file::Storage, memory::Memory},
 };
 
@@ -28,12 +28,12 @@ async fn stored(storage: &Storage) -> Option<String> {
 async fn the_pair_is_made_once() {
     let storage = Storage::in_memory();
     assert_eq!(stored(&storage).await, None);
-    let first = load_or_create_stored(&storage).await.unwrap();
+    let first = load_or_create(&storage).await.unwrap();
     let text = stored(&storage).await.unwrap();
-    let again = load_or_create_stored(&storage).await.unwrap();
+    let again = load_or_create(&storage).await.unwrap();
     assert_eq!(first.public, again.public);
     assert_eq!(stored(&storage).await.unwrap(), text);
-    let other = load_or_create_stored(&Storage::in_memory()).await.unwrap();
+    let other = load_or_create(&Storage::in_memory()).await.unwrap();
     assert_ne!(first.public, other.public);
 }
 
@@ -44,7 +44,7 @@ async fn simultaneous_starts_get_the_same_pair() {
         let storage = Storage::in_memory();
         let starts = [(); 4].map(|()| {
             let storage = storage.clone();
-            tokio::spawn(async move { load_or_create_stored(&storage).await.unwrap().public })
+            tokio::spawn(async move { load_or_create(&storage).await.unwrap().public })
         });
         let mut found = Vec::new();
         for start in starts {
@@ -66,7 +66,7 @@ async fn an_unreadable_pair_is_not_replaced() {
             move |tx: &mut crate::storage::file::Writing| tx.put_text("push_keys", "vapid", wrong);
         storage.write(put).await.unwrap();
         for _ in 0..2 {
-            let error = load_or_create_stored(&storage).await.unwrap_err();
+            let error = load_or_create(&storage).await.unwrap_err();
             assert!(matches!(error, StorageError::Corrupt("push_keys")));
             assert!(!format!("{error} {error:?}").contains("secret"));
         }
@@ -78,9 +78,9 @@ async fn an_unreadable_pair_is_not_replaced() {
 #[tokio::test]
 async fn the_new_pair_can_sign() {
     let storage = Storage::in_memory();
-    load_or_create_stored(&storage).await.unwrap();
+    load_or_create(&storage).await.unwrap();
     // As the next start reads it.
-    let keys = load_or_create_stored(&storage).await.unwrap();
+    let keys = load_or_create(&storage).await.unwrap();
     assert_can_sign(&keys);
 }
 
@@ -106,7 +106,7 @@ fn assert_can_sign(keys: &VapidKeys) {
 #[tokio::test]
 async fn the_private_half_is_never_shown() {
     let storage = Storage::in_memory();
-    let keys = load_or_create_stored(&storage).await.unwrap();
+    let keys = load_or_create(&storage).await.unwrap();
     let text: serde_json::Value = serde_json::from_str(&stored(&storage).await.unwrap()).unwrap();
     let private = text["private"].as_str().unwrap();
     assert_eq!(private.len(), 43);

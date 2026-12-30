@@ -877,7 +877,7 @@ fn push_endpoint(n: usize) -> String {
 
 /// Stores the push subscriptions of the devices 1, 2 and 3.
 async fn subscribe_three(storage: &Storage) {
-    let key = keys::load_or_create_stored(storage).await.unwrap().public;
+    let key = keys::load_or_create(storage).await.unwrap().public;
     for n in 1..=3 {
         store::save(storage, &push_endpoint(n), &key, "AAAAAAAAAAAAAAAAAAAAAA")
             .await

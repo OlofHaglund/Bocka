@@ -1,12 +1,11 @@
 //! The instance's VAPID key pair (TK006-A3). Generated once on first use and kept
-//! in `instance`; the private half never leaves the server and is redacted in
+//! in the storage; the private half never leaves the server and is redacted in
 //! `Debug` output.
 
 use std::fmt;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 use web_push_native::{
     jwt_simple::algorithms::ES256KeyPair,
     p256::{SecretKey, elliptic_curve::sec1::ToSec1Point},
@@ -59,31 +58,9 @@ impl VapidKeys {
     }
 }
 
-/// Loads the key pair, generating and storing it when none exists. One statement
-/// writes only while no key is stored, so of two racing first starts exactly one
-/// pair wins and both read it back. Safe to call again and again.
-pub async fn load_or_create(pool: &PgPool) -> Result<VapidKeys, sqlx::Error> {
-    if let Some(keys) = read(pool).await? {
-        return Ok(keys);
-    }
-    let fresh = VapidKeys::generate();
-    let stored = sqlx::query(
-        "UPDATE instance SET vapid_private = $1, vapid_public = $2
-          WHERE id = 1 AND vapid_private IS NULL",
-    )
-    .bind(&fresh.private)
-    .bind(&fresh.public)
-    .execute(pool)
-    .await?;
-    if stored.rows_affected() == 1 {
-        leptos::logging::log!("VAPID key pair generated");
-    }
-    read(pool).await?.ok_or(sqlx::Error::RowNotFound)
-}
-
-/// [`load_or_create`] without SQL (APP010); not used by the app yet. A pair that can't be read
+/// Loads the key pair, or makes and stores one when there is none. A pair that can't be read
 /// is an error and is not replaced: every device would silently stop getting reminders.
-pub async fn load_or_create_stored(storage: &Storage) -> Result<VapidKeys, StorageError> {
+pub async fn load_or_create(storage: &Storage) -> Result<VapidKeys, StorageError> {
     if let Some(keys) = storage.read(|tx| tx.get(&KEYS, KEYS_ID)).await? {
         return Ok(keys);
     }
@@ -99,16 +76,4 @@ pub async fn load_or_create_stored(storage: &Storage) -> Result<VapidKeys, Stora
             Ok(keys)
         })
         .await
-}
-
-/// The stored key pair, if there is one.
-async fn read(pool: &PgPool) -> Result<Option<VapidKeys>, sqlx::Error> {
-    let row: Option<(Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT vapid_private, vapid_public FROM instance WHERE id = 1")
-            .fetch_optional(pool)
-            .await?;
-    Ok(match row {
-        Some((Some(private), Some(public))) => Some(VapidKeys { private, public }),
-        _ => None,
-    })
 }

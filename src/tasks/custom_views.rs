@@ -251,7 +251,7 @@ pub fn parse_tag_handles(raw: &str) -> Result<Vec<String>, TaskError> {
 
 /// Validates all `create_view` values in the order of `design/views.md`: name,
 /// mode, window, dates (due range, then start range), tags, then at least one
-/// condition ([`ViewError::Empty`]). Nothing here touches the database.
+/// condition ([`ViewError::Empty`]).
 pub fn validate_view(form: &ViewForm<'_>) -> Result<NewView, TaskError> {
     let name = validate_name(form.name)?;
     let mode = parse_mode(form.match_mode)?;

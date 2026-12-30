@@ -1,4 +1,4 @@
-# Storage without SQL
+# Storage
 
 Where the server keeps its data since Postgres was removed (APP010,
 [local-first.md](local-first.md)), built in `src/storage/`. All decisions here are chosen by

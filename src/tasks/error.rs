@@ -72,7 +72,7 @@ pub enum TaskError {
     OriginRejected,
     /// How long completed tasks are kept is not `month` or `never` (TK016).
     KeepInvalid,
-    /// Database failure; details stay in the log.
+    /// Storage failure; details stay in the log.
     Internal(String),
 }
 
@@ -207,12 +207,6 @@ impl From<TitleInputError> for TaskError {
             TitleInputError::Title(e) => Self::Title(e),
             TitleInputError::Tag(e) => Self::Tag(e),
         }
-    }
-}
-
-impl From<sqlx::Error> for TaskError {
-    fn from(err: sqlx::Error) -> Self {
-        Self::Internal(format!("database: {err}"))
     }
 }
 

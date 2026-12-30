@@ -65,7 +65,7 @@ pub fn parse_pause_handles(raw: &str) -> Result<Vec<String>, TaskError> {
 
 /// Validates all `create_event` values in this order: name, start, end, date
 /// order, tags (format, at most 10, at least one), pauses. Nothing here touches
-/// the database.
+/// the storage.
 pub fn validate_event(form: &EventForm<'_>) -> Result<NewEvent, TaskError> {
     let name = validate_name(form.name)?;
     let start = required_date(form.start)?;

@@ -208,7 +208,7 @@ async fn export_contains_no_secrets() {
     let storage = Storage::in_memory();
     let (router, token) = owner(&storage).await;
     load_rich(&router, &token).await;
-    let vapid = keys::load_or_create_stored(&storage).await.unwrap();
+    let vapid = keys::load_or_create(&storage).await.unwrap();
     store::save(
         &storage,
         "https://fcm.googleapis.com/fcm/send/secret-endpoint-xyz",

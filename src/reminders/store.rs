@@ -1,14 +1,8 @@
-//! The data of reminders: push subscriptions (TK006-A1, A2, A5) in the storage, and in
-//! Postgres the time zone of the owner and the list of reminders that fired recently (for
-//! the popup).
+//! The push subscriptions of the devices (TK006-A1, A2, A5).
 
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 
-use super::{
-    api::DueReminder,
-    endpoint::{validate_endpoint, validate_keys},
-};
+use super::endpoint::{validate_endpoint, validate_keys};
 use crate::{
     clock,
     storage::{Read, StorageError, Table, Write, file::Storage},
@@ -185,55 +179,4 @@ pub fn delete_others(tx: &mut impl Write, endpoint: &str) -> Result<usize, Stora
         }
     }
     Ok(removed)
-}
-
-/// Stores the owner's zone for the scheduler when it differs from the stored one.
-/// `zone` must already be a name that passed [`crate::tasks::timezone`]. Nothing is
-/// written (and no lock is taken) when it is unchanged.
-pub async fn remember_zone(pool: &PgPool, zone: &str) -> Result<(), sqlx::Error> {
-    let stored: Option<String> = sqlx::query_scalar("SELECT time_zone FROM instance WHERE id = 1")
-        .fetch_optional(pool)
-        .await?;
-    if stored.as_deref() != Some(zone) {
-        sqlx::query("UPDATE instance SET time_zone = $1 WHERE id = 1")
-            .bind(zone)
-            .execute(pool)
-            .await?;
-        leptos::logging::log!("owner time zone updated");
-    }
-    Ok(())
-}
-
-/// The active tasks whose reminder fired within the last [`POPUP_HOURS`] hours (the
-/// fire time is the due date plus the reminder time in the stored zone), the
-/// earliest first, at most [`POPUP_MAX`]. `now` is Unix seconds (`None`: the
-/// database clock). Read-only.
-pub async fn due_reminders(pool: &PgPool, now: Option<i64>) -> Result<Vec<DueReminder>, TaskError> {
-    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
-        "WITH c AS (SELECT COALESCE(to_timestamp($1::bigint::float8), now()) AS at)
-         SELECT t.public_id::text, t.title,
-                to_char(t.due_date, 'YYYY-MM-DD'), to_char(t.remind_at, 'HH24:MI')
-           FROM tasks t, instance i, c
-          WHERE i.id = 1 AND t.completed_at IS NULL
-            AND t.remind_at IS NOT NULL AND t.due_date IS NOT NULL
-            AND ((t.due_date + t.remind_at) AT TIME ZONE i.time_zone) <= c.at
-            AND ((t.due_date + t.remind_at) AT TIME ZONE i.time_zone)
-                > c.at - make_interval(hours => $2::int)
-          ORDER BY (t.due_date + t.remind_at) AT TIME ZONE i.time_zone, t.id
-          LIMIT $3",
-    )
-    .bind(now)
-    .bind(POPUP_HOURS)
-    .bind(POPUP_MAX)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, title, due_date, time)| DueReminder {
-            id,
-            title,
-            due_date,
-            time,
-        })
-        .collect())
 }

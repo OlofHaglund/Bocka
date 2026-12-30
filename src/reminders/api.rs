@@ -72,7 +72,7 @@ pub async fn push_public_key() -> Result<String, ServerFnError> {
         tasks::{error::TaskError, http},
     };
     let caller = http::read_caller().await?;
-    keys::load_or_create_stored(&caller.state.storage)
+    keys::load_or_create(&caller.state.storage)
         .await
         .map(|keys| keys.public)
         .map_err(|e| http::reject(TaskError::from(e)))

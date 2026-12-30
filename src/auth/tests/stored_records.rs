@@ -32,7 +32,7 @@ fn device(n: usize) -> String {
 
 /// Stores the push subscription of device `n`.
 async fn subscribe(storage: &Storage, n: usize) {
-    let key = keys::load_or_create_stored(storage).await.unwrap().public;
+    let key = keys::load_or_create(storage).await.unwrap().public;
     store::save(storage, &device(n), &key, "AAAAAAAAAAAAAAAAAAAAAA")
         .await
         .unwrap();

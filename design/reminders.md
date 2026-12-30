@@ -102,5 +102,5 @@ The background work runs without a request, so the zone is stored in the setting
 ## Details
 
 - The VAPID token and the push live 23 hours, because push services refuse tokens of 24 hours or more. The endpoint is checked again before every send.
-- With no subscribed device a reminder is still marked as sent. The popup lists reminders by their fire time, whether or not the scheduler has sent them.
+- With no subscribed device a reminder is still marked as sent. The popup lists reminders by their fire time, whether or not they have been sent.
 - The owner's zone is stored only from `list_tasks` with a valid `tz` cookie.

@@ -18,8 +18,7 @@ use crate::{
     background::{end_timers, send_notifications},
     clock::SECOND,
     reminders::{
-        outbox::MAX_PER_RUN,
-        scheduler::RunReport,
+        delivery::{MAX_PER_RUN, RunReport},
         sender::{PushSender, SendError},
         store::Subscription,
     },
@@ -296,7 +295,7 @@ async fn passes_have_a_limit_and_share_the_work() {
     };
     queue().await;
     let mut sent = texts(&storage, NOW).await;
-    assert_eq!(sent.len(), MAX_PER_RUN as usize);
+    assert_eq!(sent.len(), MAX_PER_RUN);
     sent.extend(texts(&storage, NOW).await);
     let want: Vec<_> = (1..=60)
         .rev()

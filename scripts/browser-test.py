@@ -62,7 +62,7 @@ import urllib.parse
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SHOTS = ROOT / "target" / "browser-test"
 # What the build is made from; used for the "sources are newer" warning.
-SOURCES = ["src", "style", "public", "migrations", "Cargo.toml", "Cargo.lock"]
+SOURCES = ["src", "style", "public", "Cargo.toml", "Cargo.lock"]
 # Longest wait for a condition, in seconds, and the pause between two looks.
 TIMEOUT = 10.0
 POLL = 0.03

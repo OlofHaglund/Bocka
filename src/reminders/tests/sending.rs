@@ -18,7 +18,7 @@ use super::{
 use crate::{
     auth::tests::data::{self, delete_task, remove_tasks, update_title},
     reminders::{
-        scheduler::RunReport,
+        delivery::RunReport,
         sender::{PushSender, SendError},
         store::Subscription,
     },

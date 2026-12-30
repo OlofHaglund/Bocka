@@ -10,8 +10,7 @@ use crate::{
     clock::MINUTE,
     reminders::{
         api::DueReminder,
-        outbox,
-        scheduler::{MAX_PER_RUN, STALE_HOURS},
+        delivery::{MAX_PER_RUN, STALE_HOURS},
         store::{POPUP_HOURS, POPUP_MAX},
     },
 };
@@ -77,7 +76,7 @@ impl Book {
                     is_stale: now.at - at > i64::from(STALE_HOURS) * HOUR,
                 })
             })
-            .take(MAX_PER_RUN as usize)
+            .take(MAX_PER_RUN)
             .collect();
         for reminder in &fired {
             if let Some(task) = self.tasks.get_mut(&reminder.task) {
@@ -120,7 +119,7 @@ impl Book {
     }
 
     /// Takes the waiting notifications of actions out of the queue, the oldest first and at
-    /// most [`outbox::MAX_PER_RUN`], each with whether it is too old to be sent.
+    /// most [`MAX_PER_RUN`], each with whether it is too old to be sent.
     pub fn take_notifications(&mut self, now: i64) -> Vec<(Notification, bool)> {
         // Of a task and its subtask, checked together, the older task goes first.
         let age = |task: &str| self.tasks.get(task).map(|task| task.created_at);
@@ -130,7 +129,7 @@ impl Book {
             .map(|(task, waiting)| (waiting.created_at, age(task), task.to_owned()))
             .collect();
         waiting.sort();
-        waiting.truncate(outbox::MAX_PER_RUN as usize);
+        waiting.truncate(MAX_PER_RUN);
         waiting
             .into_iter()
             .filter_map(|(at, _, task)| {

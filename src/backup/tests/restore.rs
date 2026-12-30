@@ -1125,7 +1125,7 @@ async fn restore_keeps_sessions_password_subscriptions_keys_and_zone() {
     let storage = Storage::in_memory();
     let (router, token) = owner(&storage).await;
     let other = new_session(&storage).await.token;
-    let vapid = keys::load_or_create_stored(&storage).await.unwrap();
+    let vapid = keys::load_or_create(&storage).await.unwrap();
     store::save(
         &storage,
         "https://fcm.googleapis.com/fcm/send/keepme",
@@ -1162,7 +1162,7 @@ async fn restore_keeps_sessions_password_subscriptions_keys_and_zone() {
 
 /// An owner with a push subscription, ready for scheduler runs.
 async fn with_subscription(storage: &Storage) {
-    let vapid = keys::load_or_create_stored(storage).await.unwrap();
+    let vapid = keys::load_or_create(storage).await.unwrap();
     store::save(
         storage,
         "https://fcm.googleapis.com/fcm/send/sub1",

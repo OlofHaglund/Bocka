@@ -97,13 +97,6 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// Turns the text of a UTC timestamp as Postgres writes it as JSON
-/// (`2026-11-14T18:00:00.25`, no zone, no trailing zeros) into an RFC 3339 instant by
-/// adding `Z`.
-pub fn with_zone(text: &str) -> String {
-    format!("{text}Z")
-}
-
 /// The time `at` ([`crate::clock`]) as an RFC 3339 instant in UTC, without trailing zeros
 /// (`2026-11-14T18:00:00.25Z`).
 pub fn text(at: i64) -> String {

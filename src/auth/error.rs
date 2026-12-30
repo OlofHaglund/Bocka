@@ -24,7 +24,7 @@ pub enum AuthError {
     NotSetUp,
     /// The call needs a valid session and has none.
     Unauthenticated,
-    /// Storage, database, hashing or randomness failure; details stay in the log.
+    /// Storage, hashing or randomness failure; details stay in the log.
     Internal(String),
 }
 
@@ -61,12 +61,6 @@ impl std::error::Error for AuthError {}
 impl From<ValidationError> for AuthError {
     fn from(err: ValidationError) -> Self {
         Self::Validation(err)
-    }
-}
-
-impl From<sqlx::Error> for AuthError {
-    fn from(err: sqlx::Error) -> Self {
-        Self::Internal(format!("database: {err}"))
     }
 }
 
