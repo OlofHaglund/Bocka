@@ -144,3 +144,5 @@ settings and starting without a connection are missing).
 - **Days and time zones** come from the browser, so the time zone data isn't in the download.
 - **The page is made in the browser.** The server sends the same empty document, marked with
   `data-local`, for every page and has no data, no login and no server functions.
+- **Download:** the rules make the WebAssembly file 3.9 MB instead of 3.2 MB (compressed: 1.45
+  instead of 1.21 MB), measured with the release build on 2026-12-30.
