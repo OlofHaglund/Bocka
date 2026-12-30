@@ -348,7 +348,8 @@ pub fn TagTitleInput(
 
 /// The "+" button and its select list (TA001): opens a small field above a list of
 /// the user's tags that filters as the user types. `on_pick` gets the chosen entry
-/// (an existing tag, or a new name when `create` allows it). `open` tells the
+/// (an existing tag, or a new name when `create` allows it; the text in the field
+/// says which). `open` tells the
 /// owner whether the list is open, so the dialog leaves Escape to it. `list_id`
 /// and `input_id` are fixed ids.
 #[component]
@@ -362,6 +363,10 @@ pub fn TagPicker(
     let suggest = Suggest::new();
     let typed = RwSignal::new(String::new());
     let input_ref = NodeRef::<html::Input>::new();
+    let hint = match create {
+        CreateEntry::Never => "Find a tag",
+        _ => "Find or create a tag",
+    };
     let close = move || {
         open.set(false);
         suggest.close();
@@ -393,9 +398,9 @@ pub fn TagPicker(
                 }>"+"</button>
             <span class="tag-picker-popup" hidden=move || !open.get()>
                 <input id=input_id type="text" role="combobox" autocomplete="off"
-                    maxlength="31" placeholder="Find or create a tag"
+                    maxlength="31" placeholder=hint
                     node_ref=input_ref
-                    aria-label="Find or create a tag"
+                    aria-label=hint
                     aria-autocomplete="list" aria-controls=list_id
                     aria-expanded=move || suggest.open.get().to_string()
                     aria-activedescendant=move || active_descendant(suggest, list_id)
