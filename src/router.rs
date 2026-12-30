@@ -39,17 +39,21 @@ async fn lead_home() -> Redirect {
 /// login and nothing is stored.
 pub fn build_local(leptos_options: LeptosOptions) -> Router {
     let site_root = leptos_options.site_root.clone();
-    let pages = ROUTES
-        .iter()
-        .filter(|page| !NOT_LOCAL.contains(&page.path()));
-    let redirects = NOT_LOCAL.iter().fold(Router::new(), |router, path| {
-        router.route(path, get(lead_home))
-    });
-    Router::new()
-        .leptos_routes(&leptos_options, pages.cloned().collect(), {
-            let leptos_options = leptos_options.clone();
-            move || local_shell(leptos_options.clone())
-        })
+    let shell = {
+        let leptos_options = leptos_options.clone();
+        leptos_axum::render_app_to_stream(move || local_shell(leptos_options.clone()))
+    };
+    // Not `leptos_routes`: that also adds the address of every server function.
+    let mut pages = Router::new();
+    let paths = ROUTES.iter().map(AxumRouteListing::path);
+    for path in paths.filter(|path| !NOT_LOCAL.contains(path)) {
+        let page = shell.clone();
+        pages = pages.route(path, get(page));
+    }
+    for path in NOT_LOCAL {
+        pages = pages.route(path, get(lead_home));
+    }
+    pages
         .route_service(
             &leptos_axum::site_pkg_dir_service_route_path(&leptos_options),
             leptos_axum::site_pkg_dir_service(&leptos_options),
@@ -57,7 +61,6 @@ pub fn build_local(leptos_options: LeptosOptions) -> Router {
         .fallback(leptos_axum::file_and_error_handler(local_shell))
         .with_state(leptos_options)
         .layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES))
-        .merge(redirects)
         .merge(docs::router(&site_root))
         .merge(health::router_without_data())
         .layer(from_fn(security_headers::layer))

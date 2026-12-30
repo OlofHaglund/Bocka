@@ -271,4 +271,94 @@ mod tests {
             ConfigError::Invalid("TRUST_PROXY")
         );
     }
+
+    /// `LOCAL_ONLY` is only on with `true` (APP010-A7).
+    #[test]
+    fn local_only_is_off_unless_it_says_true() {
+        assert_eq!(is_local_only(only(&[])), Ok(false));
+        for (raw, expected) in [
+            ("true", true),
+            (" TRUE\n", true),
+            ("false", false),
+            ("False", false),
+            ("", false),
+            (" ", false),
+        ] {
+            let result = is_local_only(only(&[("LOCAL_ONLY", raw)]));
+            assert_eq!(result, Ok(expected), "{raw:?}");
+        }
+        // Off, neither the data nor old settings matter here.
+        let pairs = [("DATA_FILE", env!("CARGO_MANIFEST_DIR")), OLD[0], OLD[1]];
+        assert_eq!(is_local_only(only(&pairs)), Ok(false));
+    }
+
+    /// A misspelled value stops the start, instead of a guess which kind of instance was
+    /// meant; the text names the setting but not the value.
+    #[test]
+    fn a_misspelled_local_only_is_refused() {
+        for raw in [
+            "ture",
+            "yes",
+            "1",
+            "0",
+            "on",
+            "local",
+            "true false",
+            "\"true\"",
+        ] {
+            let error = is_local_only(only(&[("LOCAL_ONLY", raw)])).unwrap_err();
+            assert_eq!(error, ConfigError::Invalid("LOCAL_ONLY"), "{raw:?}");
+            assert_eq!(error.to_string(), "LOCAL_ONLY has an invalid value");
+        }
+    }
+
+    /// The error for a server whose data would no longer be shown says what to do and has no
+    /// value in it.
+    fn assert_local_with_data(result: Result<bool, ConfigError>, values: &[&str]) {
+        let error = result.unwrap_err();
+        assert_eq!(error, ConfigError::LocalWithData, "{values:?}");
+        let text = error.to_string();
+        for part in ["LOCAL_ONLY", "backup", "DATA_FILE", "restore"] {
+            assert!(text.contains(part), "no {part} in {text}");
+        }
+        for value in values {
+            assert!(!text.contains(value) && !format!("{error:?}").contains(value));
+        }
+    }
+
+    /// `LOCAL_ONLY` over existing data is refused (APP010-A7), also when it can't be told
+    /// whether there is data; a `DATA_FILE` that doesn't exist, or a blank one, is no data.
+    #[test]
+    fn local_only_is_refused_over_existing_data() {
+        let local = ("LOCAL_ONLY", "true");
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let under_a_file = format!("{file}/bocka.redb");
+        for there in [file, env!("CARGO_MANIFEST_DIR"), &under_a_file, "/data\0/x"] {
+            let result = is_local_only(only(&[local, ("DATA_FILE", there)]));
+            assert_local_with_data(result, &[there]);
+        }
+        let missing = concat!(env!("CARGO_MANIFEST_DIR"), "/target/no-such-file.redb");
+        for none in [missing, "", " \n"] {
+            let result = is_local_only(only(&[local, ("DATA_FILE", none)]));
+            assert_eq!(result, Ok(true), "{none:?}");
+        }
+    }
+
+    /// The settings of a version with Postgres are data too, unless there is a `DATA_FILE`:
+    /// then they are left over.
+    #[test]
+    fn local_only_is_refused_with_the_settings_of_postgres() {
+        let local = ("LOCAL_ONLY", "true");
+        let secrets = ["Xq9Secret", "postgres://"];
+        for old in OLD {
+            assert_local_with_data(is_local_only(only(&[local, old])), &secrets);
+            let result = is_local_only(only(&[local, old, ("DATA_FILE", " ")]));
+            assert_local_with_data(result, &secrets);
+            let missing = concat!(env!("CARGO_MANIFEST_DIR"), "/target/no-such-file.redb");
+            let result = is_local_only(only(&[local, old, ("DATA_FILE", missing)]));
+            assert_eq!(result, Ok(true));
+            let blank = is_local_only(only(&[local, (old.0, " ")]));
+            assert_eq!(blank, Ok(true));
+        }
+    }
 }

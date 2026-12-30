@@ -7,15 +7,18 @@ const channel = new BroadcastChannel('bocka');
 let callback = null;
 channel.onmessage = () => { if (callback) callback(); };
 export function announce() { channel.postMessage('changed'); }
+export function show_here() { if (callback) callback(); }
 export function listen(done) { callback = done; }
 "#)]
 extern "C" {
     /// Tells the other tabs that something was saved. Nothing of it is in the message.
     pub fn announce();
+    /// Lets the page of this tab fetch again, after a change that it did not make itself.
+    pub fn show_here();
     fn listen(done: &JsValue);
 }
 
-/// Calls `done` when another tab has saved something; the latest callback replaces the
+/// Calls `done` when another tab or the background work has changed something; the latest callback replaces the
 /// earlier ones.
 pub fn on_change(done: impl Fn() + 'static) {
     listen(&Closure::<dyn Fn()>::new(done).into_js_value());

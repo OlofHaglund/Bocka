@@ -105,13 +105,14 @@ where
 }
 
 /// Runs the call of a form on the home page and goes to its view, also after an error.
-pub async fn submit<C: Submit + 'static, E: FromServerFnError>(call: C) -> Result<(), E> {
+/// Returns whether it worked.
+pub async fn submit<C: Submit + 'static, E: FromServerFnError>(call: C) -> Result<bool, E> {
     let view = View::parse(call.view());
     let work = run(true, move |book| call.change(book, now()));
     let result = SendWrapper::new(work).await;
     if let Err(TaskError::Internal(detail)) = &result {
         leptos::logging::warn!("task internal error: {detail}");
     }
-    call_redirect_hook(&target::<C>(&view, result.err().as_ref()));
-    Ok(())
+    call_redirect_hook(&target::<C>(&view, result.as_ref().err()));
+    Ok(result.is_ok())
 }

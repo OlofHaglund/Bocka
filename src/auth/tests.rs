@@ -23,6 +23,7 @@ mod change_password;
 mod cli;
 mod headers;
 mod http;
+mod local;
 mod login;
 mod origin_guard;
 mod sessions;

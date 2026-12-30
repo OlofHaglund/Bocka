@@ -49,7 +49,7 @@ const LOOK_ALIKES: [&str; 12] = [
 ];
 
 /// The bytes of `public/<path>`.
-fn public(path: &str) -> Vec<u8> {
+pub(super) fn public(path: &str) -> Vec<u8> {
     let file = format!("{}/public{path}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read(&file).unwrap_or_else(|e| panic!("{file}: {e}"))
 }
@@ -367,10 +367,10 @@ fn the_offline_page_needs_nothing_but_its_stylesheet() {
 // Service worker
 // ---------------------------------------------------------------------------
 
-/// The source of `public/sw.js` without comment lines and white space, so that its
-/// formatting does not matter.
-fn worker() -> String {
-    public_text("/sw.js")
+/// The source of the worker `public/<file>` without comment lines and white space, so that
+/// its formatting does not matter.
+pub(super) fn worker(file: &str) -> String {
+    public_text(file)
         .lines()
         .filter(|line| !line.trim_start().starts_with("//"))
         .flat_map(str::chars)
@@ -379,18 +379,23 @@ fn worker() -> String {
 }
 
 /// The part of the worker from `start` up to the next event listener or function.
-fn part<'a>(code: &'a str, start: &str) -> &'a str {
+pub(super) fn part<'a>(code: &'a str, start: &str) -> &'a str {
     let at = code.find(start).unwrap_or_else(|| panic!("no {start}"));
     let rest = &code[at + start.len()..];
-    let end = ["self.addEventListener(", "functionofflineFile("]
-        .iter()
-        .filter_map(|next| rest.find(next))
-        .min();
+    let end = [
+        "self.addEventListener(",
+        "functionofflineFile(",
+        "functionstoredName(",
+        "asyncfunctionanswer(",
+    ]
+    .iter()
+    .filter_map(|next| rest.find(next))
+    .min();
     &rest[..end.unwrap_or(rest.len())]
 }
 
 /// Asserts that the texts occur in `code` in this order.
-fn in_order(code: &str, texts: &[&str]) {
+pub(super) fn in_order(code: &str, texts: &[&str]) {
     let mut rest = code;
     for text in texts {
         let at = rest
@@ -404,7 +409,7 @@ fn in_order(code: &str, texts: &[&str]) {
 /// installation, and has no other way to keep something on the device.
 #[test]
 fn the_worker_stores_only_the_two_offline_files() {
-    let code = worker();
+    let code = worker("/sw.js");
     for fixed in [
         "constOFFLINE_PAGE='/offline.html';",
         "constOFFLINE_STYLE='/offline.css';",
@@ -439,7 +444,7 @@ fn the_worker_stores_only_the_two_offline_files() {
 /// its failure branch; an answer, whatever its status, is passed on.
 #[test]
 fn the_worker_uses_storage_only_after_a_failed_request() {
-    let code = worker();
+    let code = worker("/sw.js");
     let fetch = part(&code, "self.addEventListener('fetch',");
     in_order(
         fetch,
@@ -461,7 +466,7 @@ fn the_worker_uses_storage_only_after_a_failed_request() {
 /// A2: activation deletes every store but the current one.
 #[test]
 fn the_worker_deletes_older_stores() {
-    let code = worker();
+    let code = worker("/sw.js");
     let activate = part(&code, "self.addEventListener('activate',");
     in_order(
         activate,
@@ -478,7 +483,7 @@ fn the_worker_deletes_older_stores() {
 /// before any stored file is chosen; only page loads get the offline page.
 #[test]
 fn the_worker_leaves_forms_other_origins_and_the_backup_alone() {
-    let code = worker();
+    let code = worker("/sw.js");
     let rule = part(&code, "functionofflineFile(");
     in_order(
         rule,

@@ -30,7 +30,7 @@ fn check_headers(label: &str, reply: &Reply) -> String {
 }
 
 /// Asserts the fixed headers (all but the Content-Security-Policy).
-fn check_fixed(label: &str, reply: &Reply) {
+pub(super) fn check_fixed(label: &str, reply: &Reply) {
     let want = [
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "same-origin"),
@@ -101,7 +101,7 @@ fn nonce_of(csp: &str) -> Option<String> {
 }
 
 /// Asserts a page's nonce rules; returns the nonce.
-fn check_page(label: &str, reply: &Reply) -> String {
+pub(super) fn check_page(label: &str, reply: &Reply) -> String {
     let csp = check_headers(label, reply);
     let nonce = nonce_of(&csp).unwrap_or_else(|| panic!("{label}: no nonce in {csp}"));
     assert_eq!(csp.matches("'nonce-").count(), 1, "{label}");
@@ -135,7 +135,7 @@ fn check_page(label: &str, reply: &Reply) -> String {
 }
 
 /// A non-page response: policy without a nonce.
-fn check_plain(label: &str, reply: &Reply) {
+pub(super) fn check_plain(label: &str, reply: &Reply) {
     let csp = check_headers(label, reply);
     assert!(
         !csp.contains("'nonce-"),
@@ -188,7 +188,7 @@ async fn pages_have_headers_nonce_and_no_inline_style() {
 /// The Content-Security-Policy of the user guide (DOC001-A2), written out: the app's
 /// nonce-less policy with inline styles allowed (Just the Docs has a `<style>` in every
 /// page), and scripts only from the app's own address.
-const GUIDE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+pub(super) const GUIDE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
      img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; \
      frame-ancestors 'none'; object-src 'none'";
 

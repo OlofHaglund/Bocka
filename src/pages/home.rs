@@ -171,8 +171,9 @@ pub fn HomePage() -> impl IntoView {
         }
     });
     Effect::new(move |_| {
-        let _ = create.version().get();
-        if query.read_untracked().get("error").is_none() {
+        create.version().track();
+        // `None` before the first create; false or an error when it was refused.
+        if matches!(create.value().get_untracked(), None | Some(Ok(true))) {
             draft.title.set(String::new());
             draft.reset_dates_and_tags();
         }

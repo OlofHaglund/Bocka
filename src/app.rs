@@ -1,7 +1,7 @@
 //! Root UI component, routes and the HTML document shell.
 
 use leptos::prelude::*;
-use leptos_meta::{MetaTags, Stylesheet, Title, provide_meta_context};
+use leptos_meta::{MetaTags, Title, provide_meta_context};
 use leptos_router::{
     StaticSegment,
     components::{Route, Router, Routes},
@@ -51,6 +51,8 @@ fn document_around(options: LeptosOptions, is_local: bool, body: impl IntoView) 
                 <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png"/>
                 {bar("(prefers-color-scheme: light)", bar_light)}
                 {bar("(prefers-color-scheme: dark)", bar_dark)}
+                // Here and not in `App`: a page made in the browser is styled from the start.
+                <link id="leptos" rel="stylesheet" href="/pkg/bocka.css"/>
                 <AutoReload options=options.clone()/>
                 <HydrationScripts options/>
                 <MetaTags/>
@@ -68,7 +70,6 @@ pub fn App() -> impl IntoView {
     provide_meta_context();
 
     view! {
-        <Stylesheet id="leptos" href="/pkg/bocka.css"/>
         <Title text="Bocka"/>
         <Router>
             <main>

@@ -223,14 +223,16 @@ where
 }
 
 /// Runs a call of a form on the home page and redirects to its view, also after an error.
-pub async fn submit<C: Submit + Send + 'static>(call: C) -> Result<(), ServerFnError> {
+/// Returns whether it worked, so the form can keep what was typed.
+pub async fn submit<C: Submit + Send + 'static>(call: C) -> Result<bool, ServerFnError> {
     let view = View::parse(call.view());
     let Some(caller) = begin::<C>(&view).await else {
-        return Ok(());
+        return Ok(false);
     };
     let result = caller.change(move |book, now| call.change(book, now)).await;
+    let is_done = result.is_ok();
     finish::<C>(&view, result.err());
-    Ok(())
+    Ok(is_done)
 }
 
 /// Redirects after a form; internal details of an error are logged only.

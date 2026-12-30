@@ -9,7 +9,7 @@ use super::{
         zone::Zone,
     },
     NOW,
-    forms::EventValues,
+    forms::{EventValues, PlanValues},
     moment,
     operations::{add_tags, add_tasks},
     pair::{Change, Names, New, Steps},
@@ -592,6 +592,70 @@ fn an_undo_finds_the_events_again() {
     // The pause counts again: the next day is after the event.
     owner.done(check_due("daily", "2026-11-08"), NOW + 3);
     assert_eq!(due(&owner.task("daily")), "2026-11-11");
+}
+
+/// The deleted task is paused again by the event templates that still exist, each exactly
+/// once and in order next to the others, and an event made from one skips it.
+#[test]
+fn an_undo_finds_the_event_templates_again() {
+    let mut owner = Steps::new();
+    owner.done(daily("daily #a", "2026-11-08", ""), NOW);
+    owner.done(daily("other", "2026-11-08", ""), NOW);
+    let plan = |name: &str, pauses: &[&str]| {
+        let mut plan = PlanValues::new(name, &["a"], "");
+        plan.pauses = pauses.iter().map(|task| task.to_string()).collect();
+        Change::SaveEventTemplate(String::new(), plan)
+    };
+    owner.done(plan("both", &["daily", "other"]), NOW);
+    owner.done(plan("gone", &["daily"]), NOW);
+    owner.done(plan("changed", &["daily"]), NOW);
+    owner.done(plan("never", &["other"]), NOW);
+    let before = owner.book();
+    let pauses = |book: &Book, name: &str| {
+        let mut plans = book.event_templates.iter();
+        let (_, plan) = plans.find(|(_, plan)| plan.name == name).unwrap();
+        plan.paused.clone()
+    };
+    let of = |book: &Book| ["both", "changed", "never"].map(|name| pauses(book, name).len());
+    assert_eq!(of(&before), [2, 1, 1]);
+
+    owner.done(delete("daily"), NOW + 1);
+    assert_eq!(of(&owner.book()), [1, 0, 1]);
+    owner.done(Change::DeleteTemplate("et:gone".into()), NOW + 1);
+    // Saved again meanwhile, with another task: that stays.
+    let mut changed = PlanValues::new("changed", &["a"], "");
+    changed.pauses = vec!["other".into()];
+    let change = Change::SaveEventTemplate("et:changed".into(), changed);
+    owner.done(change, NOW + 1);
+    owner.done(Change::Undo(0), NOW + 2);
+    let after = owner.book();
+    assert_eq!(of(&after), [2, 2, 1]);
+    assert_eq!(pauses(&after, "both"), pauses(&before, "both"));
+    let list = pauses(&after, "changed");
+    assert!(list.is_sorted() && list[0] != list[1]);
+    assert_eq!(owner.run(&Change::Undo(0), NOW + 3), Err("undo_gone"));
+    assert_eq!(of(&owner.book()), [2, 2, 1]);
+    // The Templates page shows both names.
+    let shown = after.templates();
+    let shown = shown.events.iter().find(|plan| plan.name == "both");
+    assert_eq!(shown.unwrap().pauses.len(), 2);
+}
+
+/// Like an event, a template doesn't pause the task again when its rule has ended.
+#[test]
+fn an_undo_leaves_an_ended_rule_out_of_the_templates() {
+    let mut owner = Steps::new();
+    owner.done(daily("daily #a", "2026-11-08", "2026-11-08"), NOW);
+    let mut plan = PlanValues::new("trip", &["a"], "");
+    plan.pauses = vec!["daily".into()];
+    owner.done(Change::SaveEventTemplate(String::new(), plan), NOW);
+    owner.done(check_due("daily", "2026-11-08"), NOW + 1);
+    assert!(owner.task("daily").completed_at.is_some());
+    owner.done(delete("daily"), NOW + 2);
+    owner.done(Change::Undo(0), NOW + 3);
+    let book = owner.book();
+    let (_, plan) = book.event_templates.iter().next().unwrap();
+    assert!(plan.paused.is_empty());
 }
 
 /// A subtask deleted alone goes back to its parent, unless that is gone, full or a subtask

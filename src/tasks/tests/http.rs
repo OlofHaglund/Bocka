@@ -35,6 +35,7 @@ mod phase_moves;
 mod phases;
 mod pins;
 mod pwa;
+mod pwa_local;
 mod recurrence;
 mod remove_old_events;
 mod sub_tags;

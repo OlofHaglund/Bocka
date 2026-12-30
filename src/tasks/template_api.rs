@@ -144,7 +144,7 @@ impl Ask<TemplateList> for ListTemplates {
 pub async fn create_task_from_template(
     template: String,
     view: String,
-) -> Result<(), ServerFnError> {
+) -> Result<bool, ServerFnError> {
     crate::tasks::http::submit(CreateTaskFromTemplate { template, view }).await
 }
 

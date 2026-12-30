@@ -5,3 +5,4 @@ backups/
 todo.md
 # The guide built by scripts/docs.sh (DOC001).
 public/doc/
+__pycache__/

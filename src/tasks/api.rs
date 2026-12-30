@@ -341,7 +341,7 @@ pub async fn create_task(
     remind_at: Option<String>,
     event: Option<String>,
     phase: Option<String>,
-) -> Result<(), ServerFnError> {
+) -> Result<bool, ServerFnError> {
     crate::tasks::http::submit(CreateTask {
         title,
         due_date,
@@ -434,7 +434,7 @@ pub async fn set_task_completed(
     view: String,
     due_date: Option<String>,
     complete_subtasks: Option<bool>,
-) -> Result<(), ServerFnError> {
+) -> Result<bool, ServerFnError> {
     crate::tasks::http::submit(SetTaskCompleted {
         task,
         completed,

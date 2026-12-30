@@ -96,7 +96,7 @@ macro_rules! protocol {
         }
     };
     (@answer $answer:ident) => { $answer };
-    (@answer) => { () };
+    (@answer) => { bool };
 }
 
 protocol! {
@@ -108,6 +108,6 @@ protocol! {
     Changes: Change<O>, change
 }
 protocol! {
-    /// For a [`Submit`].
+    /// For a [`Submit`]; the answer is whether it worked.
     Submits: Submit, submit
 }

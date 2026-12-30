@@ -2,14 +2,16 @@
 """Browser regression test: the behaviour that exists only in the browser.
 
 Usage:
-  scripts/browser-test.py [--build] [--only SCENARIO[,SCENARIO...]] [--list]
+  scripts/browser-test.py [--local] [--build] [--only SCENARIO[,SCENARIO...]] [--list]
 
   --build   run `scripts/docs.sh` (the user guide, with podman) and `cargo leptos
             build` first (otherwise the newest existing build is tested:
             target/debug/bocka or target/release/bocka, target/site with the guide
             in target/site/doc)
+  --local   test the app without a server's data (LOCAL_ONLY, APP010): the tasks are in
+            the browser. Other scenarios, and those of the ordinary run that fit
   --only X  run only these scenarios (the first-run setup always runs)
-  --list    list the scenarios and exit
+  --list    list the scenarios (of the run with --local, if that is given) and exit
 
 Run it before a release and after changes to the pages (design/release.md).
 
@@ -21,6 +23,12 @@ JavaScript events; JavaScript is used to look at the page, and the one exception
 (dropping with the mouse, see `drag_with_mouse`) is explained there. `description`
 also makes the page's requests fail for a moment, and keeps a link from opening.
 `offline` stops the server of this run and starts it again.
+
+With --local the records are changed in the browser's IndexedDB instead of the data file,
+`failed_save` makes the browser refuse a record, `tabs` clicks in two tabs at once with
+JavaScript, `no_connection` stops the server, `backup` starts a second, ordinary one, and
+`days` changes the time zone of the pages, for which this Firefox lets Marionette into its
+own settings (MOZ_REMOTE_ALLOW_SYSTEM_ACCESS).
 
 A WARNING about "could not compile" is a rare fault of Firefox or of the computer,
 not of the app: see `Browser.compile_fault`.
@@ -205,11 +213,87 @@ class Data:
         self._edit("refuse-timers")
 
 
+class LocalData:
+    """The records in the browser (--local), changed from a page of the app's address."""
+
+    def __init__(self, work):
+        self.downloads = work / "downloads"
+        self.browser = None
+
+    def change(self, edit):
+        """Calls the JavaScript function `edit(record, key)` with every record that is JSON
+        and saves what it changed, in one transaction."""
+        # Opening a database that isn't there would make an empty one, without a store.
+        self.browser.js("""indexedDB.databases().then((all) => !all.some((db) => db.name === 'bocka') || new Promise((done, fail) => {
+            const edit = %s;
+            const request = indexedDB.open('bocka');
+            request.onerror = () => fail(request.error);
+            request.onsuccess = () => {
+                const work = request.result.transaction('records', 'readwrite');
+                work.objectStore('records').openCursor().onsuccess = (event) => {
+                    const cursor = event.target.result;
+                    if (!cursor) return;
+                    if (cursor.key[0] !== 'format') {
+                        const record = JSON.parse(cursor.value);
+                        edit(record, cursor.key);
+                        const text = JSON.stringify(record);
+                        if (text !== cursor.value) cursor.update(text);
+                    }
+                    cursor.continue();
+                };
+                work.oncomplete = () => { request.result.close(); done(true); };
+                work.onabort = () => fail(work.error);
+            };
+        }))""" % edit)
+
+    def put(self, key, text):
+        """Stores one record."""
+        self.browser.js("""new Promise((done, fail) => {
+            const request = indexedDB.open('bocka');
+            request.onerror = () => fail(request.error);
+            request.onsuccess = () => {
+                const work = request.result.transaction('records', 'readwrite');
+                work.objectStore('records').put(b, a);
+                work.oncomplete = () => { request.result.close(); done(true); };
+                work.onabort = () => fail(work.error);
+            };
+        })""", key, text)
+
+    def age_records(self):
+        """See [`Data.age_records`]."""
+        if self.browser.js("location.origin") == self.browser.base:
+            self.change("(record) => { if (record.created_at) record.created_at -= 3600e6; }")
+
+    def end_timers(self, after):
+        """See [`Data.end_timers`]."""
+        self.change("(record) => { if (record.timer?.ends_at) record.timer.ends_at = (Date.now() + %d) * 1000; }" % (after * 1000))
+
+    def forget_downloads(self):
+        """Deletes the files that the browser of this run has saved."""
+        shutil.rmtree(self.downloads, ignore_errors=True)
+        self.downloads.mkdir()
+
+    def wait_download(self):
+        """Waits until exactly one file is saved; returns its text."""
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            files = list(self.downloads.iterdir())
+            if len(files) == 1 and re.fullmatch(r"bocka-backup-\d{4}-\d\d-\d\d[.]json", files[0].name):
+                with contextlib.suppress(ValueError):  # not all of it is there yet
+                    text = files[0].read_text()
+                    json.loads(text)
+                    return text
+            time.sleep(POLL)
+        raise CheckFailed(f"no backup was saved, there is {[file.name for file in files]}")
+
+
 class App:
     """The server under test, running from copies of the binary and the site."""
 
-    def __init__(self, work, binary, site, data):
+    def __init__(self, work, binary, site, data=None):
         shutil.copy2(binary, work / "bocka")
+        # The app also looks for a .env in the directories above, where the project's is.
+        (work / ".env").touch()
         self.site = shutil.copytree(site, work / "site")
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -217,9 +301,10 @@ class App:
         self.base = f"http://localhost:{self.port}"
         self.work = work
         self.log_path = work / "server.log"
-        self.environment = {
+        # Without a data file: Bocka without a server (--local).
+        kind = {"DATA_FILE": str(data.file)} if data else {"LOCAL_ONLY": "true"}
+        self.environment = kind | {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "DATA_FILE": str(data.file),
             "LEPTOS_SITE_ADDR": f"127.0.0.1:{self.port}",
             "LEPTOS_SITE_ROOT": str(work / "site"),
             "LEPTOS_OUTPUT_NAME": "bocka",
@@ -231,7 +316,6 @@ class App:
     def start(self):
         """Starts the server, always on the same port and with the same data."""
         with open(self.log_path, "ab") as log:
-            # The directory has no .env, so the app can't pick up the project's.
             self.process = subprocess.Popen(
                 [self.work / "bocka"], cwd=self.work, env=self.environment, start_new_session=True,
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log,
@@ -267,13 +351,22 @@ class App:
             time.sleep(POLL)
         raise CannotRun("the app did not start:\n" + self.log_path.read_text(errors="replace")[-1500:])
 
-    def request(self, method, path, form=None, session=None, accept="text/html"):
-        """One plain HTTP request (no browser): status, headers, body."""
+    def request(self, method, path, form=None, session=None, accept="text/html", upload=None):
+        """One plain HTTP request (no browser): status, headers, body. `upload` is the text
+        of a file that is sent with the fields of the form."""
         headers = {"Accept": accept, "Origin": self.base, "Host": f"localhost:{self.port}"}
         body = None
         if form is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
             body = urllib.parse.urlencode(form)
+        if upload is not None:
+            mark = secrets.token_hex(16)
+            headers["Content-Type"] = f"multipart/form-data; boundary={mark}"
+            parts = [(f'name="{name}"', value) for name, value in form.items()]
+            parts.append(('name="file"; filename="backup.json"', upload))
+            body = "".join(f"--{mark}\r\nContent-Disposition: form-data; {head}\r\n\r\n{value}\r\n"
+                           for head, value in parts)
+            body = f"{body}--{mark}--\r\n".encode()
         if session:
             headers["Cookie"] = f"session={session}"
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
@@ -324,6 +417,36 @@ class App:
         if headers.get("Location", "").startswith("/login"):
             return False
         raise CheckFailed(f"unexpected answer to GET /: {status}")
+
+
+class OtherServer:
+    """An ordinary Bocka with its own data, to take backups to and from (--local)."""
+
+    def __init__(self, work, binary, site, tool):
+        work.mkdir()
+        self.app = App(work, binary, site, Data(work, tool))
+        self.password = secrets.token_hex(16)
+
+    def set_up(self):
+        """Chooses the password and logs in."""
+        self.app.wait_ready()
+        action = re.search(r'action="(/api/setup\w*)"', self.app.request("GET", "/setup")[2])
+        self.app.request("POST", action[1], {"password": self.password, "repeat": self.password})
+        self.session = self.app.login(self.password)
+
+    def restore(self, text):
+        """Restores a backup."""
+        _, headers, _ = self.app.request("POST", "/settings/restore", {"password": self.password},
+                                         self.session, upload=text)
+        if not headers.get("Location", "").startswith("/settings?notice=restored"):
+            raise CheckFailed(f"the server refused the backup: {headers.get('Location')}")
+
+    def backup(self):
+        """Its backup."""
+        status, _, text = self.app.request("GET", "/settings/backup.json", session=self.session)
+        if status != 200:
+            raise CheckFailed(f"the server gave no backup: {status}")
+        return text
 
 
 class Gate:
@@ -436,6 +559,8 @@ class Browser:
         self.socket = None
         self.buffer = b""
         self.last_id = 0
+        self.downloads = work / "downloads"
+        self.downloads.mkdir()
         self.profile = work / "profile"
         home = work / "home"
         self.profile.mkdir()
@@ -465,6 +590,10 @@ class Browser:
             "browser.safebrowsing.update.enabled": False,
             "signon.rememberSignons": False,
             "ui.prefersReducedMotion": 1,
+            # Files are saved in the directory of this run, without a question.
+            "browser.download.folderList": 2,
+            "browser.download.dir": str(self.downloads),
+            "browser.download.alwaysOpenPanel": False,
         }
         (self.profile / "user.js").write_text(
             "".join(f'user_pref("{k}", {json.dumps(v)});\n' for k, v in preferences.items())
@@ -480,6 +609,8 @@ class Browser:
             "TZ": zone,
             "MOZ_CRASHREPORTER_DISABLE": "1",
         }
+        if "LOCAL_ONLY" in app.environment:
+            environment["MOZ_REMOTE_ALLOW_SYSTEM_ACCESS"] = "1"  # for `set_zone`
         self.log_path = work / "firefox.log"
         self.log_read = 0
         command = ["firefox", "--headless", "--marionette", "--no-remote"]
@@ -654,6 +785,10 @@ class Browser:
     def hydrated(self):
         """Waits until the page's code runs; loads it again after a compile fault."""
         here = "document.querySelector('.home-layout[data-js]')"
+        if "LOCAL_ONLY" in self.app.environment:
+            # The page starts empty: the pane comes with the first list, and the style also
+            # late (`the_document_has_the_stylesheet` in src/auth/tests/local.rs).
+            here += " && document.getElementById('left-pane') && [...document.styleSheets].some((sheet) => sheet.href)"
         deadline = time.monotonic() + TIMEOUT
         while time.monotonic() < deadline:
             with contextlib.suppress(CheckFailed):
@@ -662,6 +797,19 @@ class Browser:
                 self.command("WebDriver:Refresh")
                 deadline = time.monotonic() + TIMEOUT
         raise CheckFailed(f"not within {TIMEOUT:g} s: the page is hydrated")
+
+    def set_zone(self, name):
+        """Lets the pages of this tab be in another time zone (--local); "" ends that."""
+        self.command("Marionette:SetContext", {"value": "chrome"})
+        try:
+            self.command("WebDriver:ExecuteScript", {"script": """
+                const window = Services.wm.getMostRecentWindow('navigator:browser');
+                window.gBrowser.selectedBrowser.browsingContext.timezoneOverride = arguments[0];
+            """, "args": [name]})
+        finally:
+            self.command("Marionette:SetContext", {"value": "content"})
+        if name:
+            self.wait_equal("the time zone", name, "Intl.DateTimeFormat().resolvedOptions().timeZone")
 
     def resize(self, width, height):
         self.command("WebDriver:SetWindowRect", {"width": width, "height": height})
@@ -875,21 +1023,112 @@ class Run:
         self.b.wait_equal("the fields", [""] * len(fields), "a.map(value)", fields, timeout=timeout)
 
 
+class LocalRun(Run):
+    """A run without a server's data (--local). `builds` is what another server needs."""
+
+    def __init__(self, app, browser, data, builds, undo):
+        super().__init__(app, browser, data)
+        self.builds = builds
+        self.undo = undo
+        data.browser = browser
+
+    def away(self):
+        """Closes the app: opens an address without its code, where the records can still
+        be reached."""
+        self.b.command("WebDriver:Navigate", {"url": self.b.base + "/healthz"})
+
+    def records(self):
+        """Every stored record."""
+        return self.b.js(RECORDS)
+
+    def reload_page(self):
+        """Reloads like the button of the browser. `Browser.reload` can't be used without a
+        server: that one doesn't ask the service worker."""
+        self.b.js("void (window.__before = true, location.reload())")
+        self.b.wait("a new page", "!window.__before")
+        self.b.hydrated()
+
+    def downloads(self):
+        """The saved files."""
+        return list(self.data.downloads.iterdir())
+
+    def download(self):
+        """Presses "Download backup" on this page; returns the text of the file."""
+        self.data.forget_downloads()
+        self.b.click("Download backup", "button('Download backup')")
+        text = self.data.wait_download()
+        self.data.forget_downloads()
+        return text
+
+    def new_backup(self):
+        """A backup of what is stored now."""
+        self.b.go("/settings")
+        return self.download()
+
+    def restore(self, text):
+        """Restores a file with this text in the settings; waits for the page after it."""
+        file = self.app.work / "restore.json"
+        file.write_text(text)
+        self.b.command("WebDriver:Navigate", {"url": self.b.base + "/settings"})
+        self.b.type("the file field", "document.getElementById('restore-file')", str(file))
+        self.b.js("void (window.__before = true)")
+        self.b.click("Restore", "button('Restore')")
+        self.b.wait("the page after it", "!window.__before && document.querySelector('.error-banner, .notice-banner')")
+
+    @contextlib.contextmanager
+    def second_tab(self, path):
+        """Opens the page in a second tab and goes there; gives a function that goes to the
+        other of the two. The first tab is shown again at the end."""
+        b = self.b
+        here = b.command("WebDriver:GetWindowHandle")
+        there = b.command("WebDriver:NewWindow", {"type": "tab"})["handle"]
+        order = [here, there]
+
+        def switch():
+            order.reverse()
+            b.command("WebDriver:SwitchToWindow", {"handle": order[1]})
+
+        b.command("WebDriver:SwitchToWindow", {"handle": there})
+        try:
+            b.go(path)
+            yield switch
+        finally:
+            b.command("WebDriver:SwitchToWindow", {"handle": there})
+            b.command("WebDriver:CloseWindow")
+            b.command("WebDriver:SwitchToWindow", {"handle": here})
+
+    @contextlib.contextmanager
+    def other_server(self):
+        """An ordinary Bocka that runs inside the block."""
+        server = OtherServer(self.app.work / "other", *self.builds)
+        self.undo.append(server.app.stop)
+        try:
+            server.set_up()
+            yield server
+        finally:
+            server.app.stop()
+
+
 # ---- scenarios ----------------------------------------------------------------
+
+
+def sees_errors(b):
+    """Checks that errors of a page get into `Browser.errors`."""
+    page = "<script>console.error('probe-console');throw new Error('probe-uncaught')</script>"
+    b.command("WebDriver:Navigate", {"url": "data:text/html," + urllib.parse.quote(page)})
+    found, deadline = "", time.monotonic() + TIMEOUT
+    while not ("probe-console" in found and "probe-uncaught" in found):
+        if time.monotonic() > deadline:
+            raise CheckFailed(f"Firefox did not report them: {found!r}")
+        found += "\n".join(b.page_errors())
+        time.sleep(POLL)
 
 
 def setup(t):
     """First-run setup and login (AU006, AU002)."""
     b = t.b
     with t.step("the error collector sees an uncaught error and a console error"):
-        page = "<script>console.error('probe-console');throw new Error('probe-uncaught')</script>"
-        b.command("WebDriver:Navigate", {"url": "data:text/html," + urllib.parse.quote(page)})
-        found, deadline = "", time.monotonic() + TIMEOUT
-        while not ("probe-console" in found and "probe-uncaught" in found):
-            if time.monotonic() > deadline:
-                raise CheckFailed(f"Firefox did not report them: {found!r}")
-            found += "\n".join(b.page_errors())
-            time.sleep(POLL)
+        sees_errors(b)
     with t.step("a new instance asks for a password, and Enter opens the home page"):
         b.command("WebDriver:Navigate", {"url": t.app.base + "/"})
         b.wait_path("/setup")
@@ -3747,6 +3986,565 @@ def logout(t):
 SCENARIOS = [page_height, create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, completed, pauses, rename_tag, delete_tag, subtasks, phase_moves, template_lines, offline, mobile, theme, guide, password, logout]
 
 
+# ---- without a server (--local) -----------------------------------------------
+
+# Every record that the app has stored, as {"table key": text}.
+RECORDS = """new Promise((done, fail) => {
+    const request = indexedDB.open('bocka');
+    request.onerror = () => fail(request.error);
+    request.onsuccess = () => {
+        const found = {};
+        const work = request.result.transaction('records');
+        work.objectStore('records').openCursor().onsuccess = (event) => {
+            const cursor = event.target.result;
+            if (!cursor) return;
+            found[cursor.key.join(' ')] = cursor.value;
+            cursor.continue();
+        };
+        work.oncomplete = () => { request.result.close(); done(found); };
+    };
+})"""
+BANNER = "text(document.querySelector('.error-banner'))"
+SERVER_ERROR = "Something went wrong. Try again."
+
+
+def shell(t):
+    """Opening it: no password, no server functions; settings without what needs a server."""
+    b = t.b
+    with t.step("the error collector sees an uncaught error and a console error"):
+        sees_errors(b)
+    with t.step("the first visit opens the home page, without a password"):
+        b.go("/")
+        b.wait_path("/")
+        b.wait("the create field", "seen(document.getElementById('title'))")
+    with t.step("the addresses of the password pages lead home too"):
+        for path in ("/login", "/setup", "/password"):
+            b.go(path)
+            b.wait_path("/")
+    with t.step("the settings have no password, notifications or logout, and say where the tasks are"):
+        b.go("/settings")
+        b.wait_equal("the headings", ["Where your tasks are", "Backup", "Restore", "Appearance",
+                                      "Old events", "Completed tasks", "About"],
+                     "all('.settings-page h2').filter(seen).map(text)")
+        b.expect("no password field", "!document.querySelector('input[type=password]')")
+        b.expect("nothing about logging out", "!button('Log out')")
+        b.expect("the warning", "text(document.querySelector('.settings-page')).includes('Your tasks are only in this browser')")
+    with t.step("the browser is asked to keep the data, and its answer is shown"):
+        asked = "button('Ask the browser to keep them')"
+        b.wait("an answer of the browser", f"{asked} || text(document.body).includes('delete them on its own')")
+        # Firefox asks the user; the answer comes from the test.
+        b.js("void (navigator.storage.persist = async () => false)")
+        b.click("the button", asked)
+        b.wait("the refusal", "text(document.body).includes('The browser did not agree. Download backups regularly.')")
+        b.js("void (navigator.storage.persist = async () => true)")
+        b.click("the button", asked)
+        b.wait("the promise", f"text(document.body).includes(\"The browser won't delete them on its own\") && !{asked}")
+        b.expect("the refusal is gone", "!text(document.body).includes('did not agree')")
+    with t.step("nothing was asked from the server but files"):
+        b.go()
+        t.add_task("Asks nobody")
+        t.open_task("Asks nobody")
+        t.close_dialog()
+        asked = b.js("performance.getEntriesByType('resource').map((entry) => new URL(entry.name))"
+                     ".filter((url) => url.origin !== location.origin || !/^[/](pkg|icons)[/]|^[/][a-z-]+[.][a-z]+$/.test(url.pathname))"
+                     ".map(String)")
+        if asked:
+            raise CheckFailed(f"requests to {asked}")
+
+
+def stored(t):
+    """The tasks are in IndexedDB, and nowhere else."""
+    b = t.b
+    with t.step("a task with a tag, a description and a date survives a reload and a new visit"):
+        t.in_new_tag("keeping", "Kept in the browser")
+        t.open_task("Kept in the browser")
+        b.type("the description", "document.getElementById('detail-description')", "Zebra words")
+        b.press(TAB)
+        t.saved()
+        t.close_dialog()
+        for load in (b.reload, t.away):
+            load()
+            b.go()
+            b.click("the tag", "paneTag('keeping')")
+            b.wait_equal("the row", ["Kept in the browser"], "names(activeRows())")
+        t.open_task("Kept in the browser")
+        b.wait("the description", "text(dialog()).includes('Zebra words')")
+        t.close_dialog()
+    with t.step("the records have a format, and one record per task"):
+        records = b.js(RECORDS)
+        tasks = [json.loads(text) for key, text in records.items() if key.startswith("tasks ")]
+        kept = [task for task in tasks if task["title"] == "Kept in the browser"]
+        if records.get("format ") != "1" or len(kept) != 1 or kept[0]["description"] != "Zebra words":
+            raise CheckFailed(f"format {records.get('format ')!r}, {len(kept)} records of the task")
+    with t.step("no text of the owner is in the other places of the browser or was sent"):
+        b.wait("the stored files", "caches.has('bocka-app-1')")
+        places = b.js("""(async () => {
+            const found = {cookies: document.cookie, local: JSON.stringify(localStorage),
+                           session: JSON.stringify(sessionStorage), address: location.href};
+            for (const name of await caches.keys()) {
+                const cache = await caches.open(name);
+                for (const request of await cache.keys()) {
+                    const {pathname, search} = new URL(request.url);
+                    // The code of the app is no text.
+                    if (!pathname.endsWith('.wasm')) {
+                        found[name + pathname + search] = await (await cache.match(request)).text();
+                    }
+                }
+            }
+            return found;
+        })()""")
+        log = t.app.log_path.read_text(errors="replace")
+        for place, text in {**places, "the log of the server": log}.items():
+            if any(word in text for word in ("Kept in", "Zebra", "keeping")):
+                raise CheckFailed(f"text of a task in {place}")
+        if places["bocka-app-1/"].count("<noscript>") != 1:
+            raise CheckFailed("the stored page is not the empty one")
+
+
+def tabs(t):
+    """Two tabs at the same time."""
+    b = t.b
+    names = [f"Shared {number}" for number in range(6)]
+    t.in_new_tag("sharing", *names)
+    view = b.js("location.pathname + location.search")
+    with t.second_tab(view) as switch:
+        with t.step("a change shows in the other tab, on the home page and in its pane"):
+            t.add_task("From the second #second-tab")
+            switch()
+            b.wait("the row in the first tab", "active('From the second')")
+            b.wait("the tag in its pane", "paneTag('second-tab')")
+        with t.step("changes at the same moment are all kept"):
+            # Clicks made by JavaScript: input can only go to one tab at a time.
+            click = "((names) => names.forEach((name) => boxOf(active(name)).click()))"
+            switch()
+            b.js(f"void (window.__start = new BroadcastChannel('start'), __start.onmessage = () => {click}(a))", names[1::2])
+            switch()
+            b.js(f"void ((new BroadcastChannel('start')).postMessage(1), {click}(a))", names[::2])
+            for _ in range(2):
+                b.wait_equal("the tasks that are left", ["From the second"], "names(activeRows())")
+                switch()
+            b.reload()
+            b.wait_equal("the same after a reload", ["From the second"], "names(activeRows())")
+        with t.step("a dialog that was opened before a change in the other tab doesn't undo it"):
+            t.open_task("From the second")
+            switch()
+            t.open_task("From the second")
+            t.replace_text("the title", "detail-title", "New title")
+            b.press(TAB)
+            t.saved()
+            t.close_dialog()
+            switch()
+            b.type("the description", "document.getElementById('detail-description')", "New text")
+            b.press(TAB)
+            t.saved()
+            t.close_dialog()
+            b.reload()
+            t.open_task("New title")
+            b.wait("the description", "text(dialog()).includes('New text')")
+            t.close_dialog()
+
+
+def closed(t):
+    """What happened while the app was closed: a timer and a reminder (TK013, TK006)."""
+    b = t.b
+    t.in_new_tag("closing", "Bread", "Later", "Pills")
+    for title in ("Bread", "Later"):
+        t.open_task(title)
+        b.type("the minutes", "all('.detail-timer input', dialog())[1]", "5")
+        b.click("Start", "button('Start', dialog())")
+        t.saved()
+        t.close_dialog()
+    view = b.js("location.pathname + location.search")
+    left = "text(active(a)?.querySelector('.task-timer-left'))"
+    ended = "all('.timer-popup .reminder-title').filter(seen).map(text)"
+    t.away()
+    t.data.change("""(task, key) => {
+        if (key[0] !== 'tasks') return;
+        const day = (at) => [at.getFullYear(), at.getMonth() + 1, at.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+        if (task.title === 'Bread') {
+            task.timer.ends_at = (Date.now() - 1000) * 1000;
+            task.timer_actions = [{kind: 'create_task', text: 'Eat it #closing', days: 0}];
+        }
+        if (task.title === 'Later') task.timer_actions = [{kind: 'create_task', text: 'Clean up #closing', days: 0}];
+        // It is after noon for this browser (`TZ` in `Browser`).
+        if (task.title === 'Pills') Object.assign(task, {due: day(new Date()), remind_at: '11:05'});
+    }""")
+    with t.step("a timer that ran out is ended at the next visit"):
+        b.go(view)
+        b.wait_equal("the popup", ["Time is up: Bread"], ended)
+        b.expect("no time left in the row", f"!{left}", "Bread")
+        b.wait("the other timer runs", left, "Later")
+    with t.step("what its actions did is shown"):
+        b.wait("the new task", "active('Eat it')", timeout=6)
+    with t.step("its actions ran once"):
+        b.reload()
+        b.wait_equal("the popup after a reload", ["Time is up: Bread"], ended)
+        b.expect("one new task", "names(activeRows()).filter((name) => name === 'Eat it').length === 1")
+    with t.step("a reminder of earlier today is shown, and stays closed"):
+        shown = "all('.reminder-popup:not(.timer-popup) .reminder-title').filter(seen).map(text)"
+        b.wait_equal("the reminder", ["Pills"], shown)
+        b.click("×", "document.querySelector('.reminder-popup:not(.timer-popup) [aria-label=\"Close reminder\"]')")
+        b.wait_equal("no reminder", [], shown)
+        b.reload()
+        b.wait("the timer popup", f"{ended}.length")
+        b.settle()
+        b.expect("the reminder is still closed", f"!{shown}.length")
+    with t.step("a timer that runs out while the app is open ends within seconds, and its action is shown"):
+        t.data.end_timers(2)
+        b.reload()
+        b.wait_equal("the popup", ["Time is up: Bread", "Time is up: Later"], f"{ended}.sort()", timeout=15)
+        b.wait("the new task", "active('Clean up')")
+    b.click("×", "all('.timer-popup [aria-label=\"Close timer\"]')[0]")
+    b.wait("one line", f"{ended}.length === 1")
+    b.click("×", "all('.timer-popup [aria-label=\"Close timer\"]')[0]")
+
+
+def failed_save(t):
+    """A change that can't be saved is left out as a whole."""
+    b = t.b
+    t.in_new_tag("filling", "Before the failure")
+    # The second record of a change can't be written: a full disk.
+    b.js("""void (window.__put = IDBObjectStore.prototype.put, window.__count = 0,
+        IDBObjectStore.prototype.put = function (...args) {
+            if (++window.__count > 1) throw new DOMException('full', 'QuotaExceededError');
+            return window.__put.apply(this, args);
+        })""")
+    before = t.records()
+    with t.step("a task with a new tag that can't be saved gives an error, and nothing is stored"):
+        b.type("the create field", "document.getElementById('title')", "Half a task #brand-new")
+        b.wait("the tag list", "options('title-tag-list').length")
+        b.press(ENTER)
+        b.wait_equal("the error", SERVER_ERROR, BANNER)
+        b.expect("a second record was refused", "window.__count > 1")
+        if t.records() != before:
+            raise CheckFailed("the records changed")
+    with t.step("the typed text stays"):
+        b.settle()
+        b.expect("the text is in the field", "value('title') === 'Half a task #brand-new'")
+    with t.step("once there is room again, it can be saved"):
+        b.js("void (IDBObjectStore.prototype.put = window.__put)")
+        t.replace_text("the create field", "title", "Half a task #brand-new")
+        b.wait("the tag list", "options('title-tag-list').length")
+        b.press(ENTER)
+        b.wait("the row", "active('Half a task')")
+        b.wait("the tag", "paneTag('brand-new')")
+
+
+def newer_format(t):
+    """Data of a newer version of the app is neither read nor changed."""
+    b = t.b
+    t.in_new_tag("versions", "From the future")
+    t.away()
+    t.data.put(["format", ""], "2")
+    t.data.put(["newer_table", "x"], '{"unknown": true}')
+    before = t.records()
+    try:
+        with t.step("the page says that something is wrong, and nothing is changed"):
+            b.command("WebDriver:Navigate", {"url": b.base + "/?view=all"})
+            b.wait_equal("the error", SERVER_ERROR, BANNER)
+            b.expect("no task is shown", "!text(document.body).includes('From the future')")
+            # The background work of the app has its turn too: every 5 seconds.
+            time.sleep(5.5)
+            if t.records() != before:
+                raise CheckFailed("the records changed")
+        with t.step("a backup and a restore are refused too"):
+            b.command("WebDriver:Navigate", {"url": b.base + "/settings"})
+            b.click("Download backup", "button('Download backup')")
+            b.wait_equal("the error", SERVER_ERROR, "text(all('.settings-page [role=alert]').find((el) => seen(el) && text(el)))")
+            t.restore(json.dumps({"format": "bocka-backup", "version": 1}))
+            b.wait_path("/settings[?]error=server")
+            if t.records() != before:
+                raise CheckFailed("the records changed")
+            if t.downloads():
+                raise CheckFailed("a file was saved")
+    finally:
+        t.away()
+        t.data.put(["format", ""], "1")
+    with t.step("the version that knows it shows it again; a table it doesn't know stays"):
+        b.go()
+        b.wait("the task", "active('From the future')")
+        t.add_task("Another one")
+        if t.records().get("newer_table x") != before["newer_table x"]:
+            raise CheckFailed("the unknown record is gone")
+
+
+def backup(t):
+    """Backup and restore in the browser, also between it and a server (APP001, APP002)."""
+    b = t.b
+    t.in_new_tag("saving", "In the backup")
+    with t.step("Download backup saves a file with everything"):
+        b.go("/settings")
+        age = "text(document.getElementById('backup-heading').parentElement.querySelector('[role=status]'))"
+        b.wait_equal("no backup yet", "You have no backup yet.", age)
+        first = t.download()
+        b.wait_equal("the age", "Your last backup is from today.", age)
+        file = json.loads(first)
+        shown = b.js(f"{RECORDS}.then((all) => Object.keys(all).filter((key) => key.startsWith('tasks ')).length)")
+        titles = [task["title"] for task in file["tasks"]]
+        if len(titles) != shown or "In the backup" not in titles:
+            raise CheckFailed(f"{len(titles)} of {shown} tasks are in the file")
+    b.go()
+    t.add_task("Not in the backup")
+    before = t.records()
+    with t.step("refused files say why and change nothing"):
+        wrong = json.loads(first)
+        wrong["tasks"][-1]["title"] = "a\u0007b"
+        for content, code, message in (
+            ("not json", "backup_json", "The file is not a readable backup (it must be a JSON file)."),
+            ("", "backup_json", "The file is not a readable backup (it must be a JSON file)."),
+            ('{"format": "other", "version": 1}', "backup_format", "The file is not a Bocka backup."),
+            (json.dumps(file | {"version": 2}), "backup_version",
+             "The file comes from a newer version of the app, or has no version."),
+            (json.dumps(wrong), "[a-z_]+", None),
+            (first + " " * (8 * 1024 * 1024 + 1 - len(first.encode())), "backup_large", "The file is larger than 8 MiB."),
+        ):
+            t.restore(content)
+            b.wait_path(f"/settings[?]error={code}")
+            b.wait("the error", BANNER)
+            if message:
+                b.wait_equal("the error", message, BANNER)
+            if t.records() != before:
+                raise CheckFailed(f"the records changed after {code}")
+    with t.step("a backup of exactly 8 MiB replaces everything with what is in it"):
+        t.restore(first + " " * (8 * 1024 * 1024 - len(first.encode())))
+        b.wait_path("/settings[?]notice=restored&.*")
+        b.wait("the counts", "text(document.querySelector('.notice-banner')).startsWith('Backup restored: ')")
+        b.go()
+        b.wait("the task of the backup", "active('In the backup')")
+        b.expect("the later task is gone", "!active('Not in the backup')")
+        if same_backup(t.new_backup()) != same_backup(first):
+            raise CheckFailed("the backup after the restore is another one")
+    with t.other_server() as server:
+        with t.step("a server restores the file, and its own backup has the same in it"):
+            server.restore(first)
+            if same_backup(server.backup()) != same_backup(first):
+                raise CheckFailed("the backup of the server is another one")
+        with t.step("a backup of the server is restored here, and is the same"):
+            server.app.call("create_task", server.session, title="Made on the server #from-there",
+                            due_date="2031-02-03", start_date="", view="all")
+            theirs = server.backup()
+            t.restore(theirs)
+            b.wait_path("/settings[?]notice=restored&.*")
+            b.go()
+            b.wait("the task of the server", "active('Made on the server')")
+            b.wait("its tag", "paneTag('from-there')")
+            if same_backup(t.new_backup()) != same_backup(theirs):
+                raise CheckFailed("the backup after the restore is another one")
+
+
+def same_backup(text):
+    """What must be equal in two backups of the same data."""
+    file = json.loads(text)
+    # When, by which version and where it was made.
+    for name in ("exported_at", "app_version", "time_zone"):
+        file.pop(name, None)
+    for value in file.values():
+        if isinstance(value, list):
+            value.sort(key=lambda record: record["id"])
+    return file
+
+
+def hostile(t):
+    """HTML in a restored file is shown as text (APP010-A2)."""
+    b = t.b
+    markup = '<img src=x onerror="window.__hit=1">'
+    b.go()
+    t.add_task("Plain #harmless")
+    file = json.loads(t.new_backup())
+    task = next(task for task in file["tasks"] if task["title"] == "Plain")
+    task["title"] = f"{markup} title"
+    task["description"] = f"{markup}\n\n<script>window.__hit=1</script>\n\n[link](javascript:window.__hit=1) end"
+    task["due_date"] = "2031-01-02"
+    tag = next(tag for tag in file["tags"] if tag["id"] in task["tags"])
+    stamp = tag["created_at"]
+    file["views"] = [{"id": secrets_uuid(), "name": f"{markup} view", "match_mode": "any",
+                      "tags": [tag["id"]], "created_at": stamp}]
+    file["events"] = [{"id": secrets_uuid(), "name": f"{markup} event", "tags": [tag["id"]],
+                       "start_date": "2031-01-01", "end_date": "2031-01-05", "created_at": stamp}]
+    with t.step("a tag can't have markup in its name: the file is refused"):
+        name, tag["name"] = tag["name"], "<svg-onload=__hit=1>"
+        t.restore(json.dumps(file))
+        b.wait_path("/settings[?]error=tag_[a-z]+")
+        tag["name"] = name
+    with t.step("with markup in the names and texts it is restored"):
+        t.restore(json.dumps(file))
+        b.wait_path("/settings[?]notice=restored&.*")
+    clean = "!window.__hit && !document.querySelector('img[src=x], [onerror], a[href^=\"javascript:\" i]')"
+    with t.step("the rows and the pane show the markup as text"):
+        b.go()
+        b.wait("the row", "active(a)", task["title"])
+        for name in (file["views"][0]["name"], file["events"][0]["name"]):
+            b.wait(f"{name} in the pane", "paneEvent(a)", name)
+        b.settle()
+        b.expect("nothing of it is markup", clean)
+    with t.step("so do the event, the view and the detail dialog"):
+        for name in (file["views"][0]["name"], file["events"][0]["name"]):
+            b.click(name, "paneEvent(a)", name)
+            b.wait("the row", "active(a)", task["title"])
+            b.expect("nothing of it is markup", clean)
+        t.open_task(task["title"])
+        b.wait("the description", "text(dialog()).includes('end')")
+        b.settle()
+        b.expect("nothing of it is markup", clean)
+        t.close_dialog()
+
+
+def secrets_uuid():
+    """A new random UUID (version 4)."""
+    raw = secrets.token_hex(16)
+    return f"{raw[:8]}-{raw[8:12]}-4{raw[13:16]}-a{raw[17:20]}-{raw[20:]}"
+
+
+def notice(t):
+    """The notice about backups on the home page."""
+    b = t.b
+    banner = "document.querySelector('.backup-notice')"
+    start = "Your tasks are only in this browser. If its data is cleared, they are gone. "
+    day = 24 * 60 * 60
+
+    def visit(backup_days=None, closed_days=None):
+        """Opens the home page as if these things were done so many days ago. A minute more,
+        so the seconds of the test don't matter."""
+        for name, days in (("last_backup", backup_days), ("backup_notice_closed", closed_days)):
+            if days is None:
+                b.js("void localStorage.removeItem(a)", name)
+            else:
+                b.js("void localStorage.setItem(a, String(Math.floor(Date.now() / 1000) - b))", name, int(days * day) + 60)
+        b.go()
+
+    def shows(sentence):
+        b.wait_equal("the notice", start + sentence, f"text({banner}?.querySelector('span'))")
+
+    b.go()
+    with t.step("without a backup it is there, until it is closed; it comes back after 30 days"):
+        visit()
+        shows("You have no backup yet.")
+        b.click("×", f"{banner}.querySelector('[aria-label=\"Close backup notice\"]')")
+        b.wait("it is gone", f"!{banner}")
+        b.reload()
+        b.expect("it is still gone", f"!{banner}")
+        visit(closed_days=29.9)
+        b.expect("not yet", f"!{banner}")
+        visit(closed_days=30)
+        shows("You have no backup yet.")
+    with t.step("a backup also closes it for 30 days; then it says how old that is"):
+        t.data.forget_downloads()
+        b.click("Download backup", "button('Download backup')")
+        b.wait("it is gone", f"!{banner}")
+        t.data.wait_download()
+        b.reload()
+        b.expect("it is still gone", f"!{banner}")
+        visit(backup_days=29.9)
+        b.expect("not yet", f"!{banner}")
+        visit(backup_days=30)
+        shows("Your last backup is 30 days old.")
+        visit(backup_days=100, closed_days=29)
+        b.expect("closed later than the backup", f"!{banner}")
+        visit(backup_days=100, closed_days=31)
+        shows("Your last backup is 100 days old.")
+    with t.step("the settings say the age in words"):
+        age = "text(document.getElementById('backup-heading').parentElement.querySelector('[role=status]'))"
+        for days, sentence in ((0, "is from today"), (0.9, "is from today"), (1, "is 1 day old"), (2, "is 2 days old")):
+            visit(backup_days=days)
+            b.go("/settings")
+            b.wait_equal(f"after {days} days", f"Your last backup {sentence}.", age)
+
+
+def no_connection(t):
+    """The app opens and works while the server is away; later it is brought up to date."""
+    b = t.b
+    t.in_new_tag("flying", "Written before")
+    view = b.js("location.pathname + location.search")
+    with t.step("the worker runs and has stored the files of the app"):
+        b.wait("the worker controls the page", "navigator.serviceWorker.controller?.scriptURL === location.origin + '/sw-local.js'")
+        files = "caches.open('bocka-app-1').then((cache) => cache.keys()).then((keys) => keys.map((key) => new URL(key.url).pathname))"
+        b.wait("the code is stored", f"{files}.then((all) => all.some((path) => path.endsWith('.wasm')))")
+        others = [path for path in b.js(files) if not path.startswith("/pkg/")]
+        expected = ["/", "/icons/apple-touch-icon.png", "/icons/icon.svg", "/manifest.webmanifest", "/offline.css", "/offline.html"]
+        if sorted(others) != expected:
+            raise CheckFailed(f"stored are {others}")
+    with t.app.stopped():
+        with t.step("without the server the app opens on every page, with its style"):
+            for path, wanted in ((view, "active('Written before')"), ("/", "document.getElementById('title')"),
+                                 ("/templates", "button('Settings') || text(document.body).includes('Templates')"),
+                                 ("/settings", "document.getElementById('restore-file')")):
+                b.go(path)
+                b.wait(f"the content of {path}", wanted)
+                b.wait("the stylesheet is used", "[...document.styleSheets].some((sheet) => sheet.cssRules.length > 100)")
+        with t.step("tasks are created and checked, and are there after a reload"):
+            b.go(view)
+            t.add_task("Written on the way")
+            b.click("the checkbox", "boxOf(active('Written before'))")
+            b.wait("it is done", "done('Written before')")
+            t.reload_page()
+            b.wait_equal("the tasks", [["Written on the way"], ["Written before"]], "[names(activeRows()), names(doneRows())]")
+        with t.step("a backup can be made"):
+            if "Written on the way" not in t.new_backup():
+                raise CheckFailed("the task is not in it")
+        with t.step("the guide needs the server, and says so"):
+            b.command("WebDriver:Navigate", {"url": b.base + "/doc/"})
+            b.wait_equal("the heading", "You are offline", "text(document.querySelector('h1'))")
+        b.go(view)
+    with t.step("with the server back, the tasks are the same and a new version of a file is used and stored"):
+        style = t.app.site / "pkg" / "bocka.css"
+        style.write_text(style.read_text() + "\n.new-version-of-the-app{color:red}\n")
+        t.reload_page()
+        b.wait_equal("the tasks", ["Written on the way"], "names(activeRows())")
+        b.wait("the new style is used", "[...document.styleSheets].some((sheet) => [...sheet.cssRules].some((rule) => rule.selectorText === '.new-version-of-the-app'))")
+        b.wait("it is stored", "caches.match('/pkg/bocka.css').then((file) => file.text()).then((text) => text.includes('new-version-of-the-app'))")
+
+
+def days(t):
+    """The days and moments of the browser's time zone, compared with those of the server."""
+    b = t.b
+    b.go()
+    # The function of src/device/calendar.rs, and the table that the server's own is tested with.
+    code = next(path for path in (t.app.site / "pkg" / "snippets").rglob("*.js") if "local_moment" in path.read_text())
+    code = f"/{code.relative_to(t.app.site)}"
+    table = (ROOT / "src/tasks/book/tests/zones.rs").read_text()
+    table = re.findall(r'"([A-Z][A-Za-z_/]+)",\s*"(\d{4}-\d\d-\d\d \d\d:\d\d)",\s*"(\d{4}-\d\d-\d\d \d\d:\d\d)"', table)
+    zones = {}
+    for zone, local, expected in table:
+        zones.setdefault(zone, []).append((local, expected))
+    try:
+        with t.step("a time that the clocks skip is moved on, and of one that comes twice the second counts"):
+            if len(table) < 30 or len(zones) < 8:
+                raise CheckFailed(f"only {len(table)} rows for {len(zones)} zones found in zones.rs")
+            for zone, rows in zones.items():
+                b.set_zone(zone)
+                parts = [[int(part) for part in re.split("[- :]", local)] for local, _ in rows]
+                found = b.js("""import(a).then((code) => b.map((parts) =>
+                    new Date(code.local_moment(...parts)).toISOString().slice(0, 16).replace('T', ' ')))""", code, parts)
+                wrong = [(local, expected, got) for (local, expected), got in zip(rows, found) if got != expected]
+                if wrong:
+                    raise CheckFailed(f"{zone}: (local time, expected, found) {wrong}")
+        with t.step("today is the day of the browser, on both sides of the date line"):
+            seen = set()
+            for zone, hours in (("Pacific/Kiritimati", 14), ("Pacific/Pago_Pago", -11)):
+                b.set_zone(zone)
+                b.reload()
+                today = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=hours)).date().isoformat()
+                b.click("the calendar button", "document.getElementById('date-popover-button')")
+                b.click("the due date field", "document.getElementById('due_date_button')")
+                b.wait_equal(f"today in {zone}", today, "document.querySelector('.calendar-day.today')?.ariaLabel")
+                seen.add(today)
+            if len(seen) != 2:
+                raise CheckFailed("the two zones have the same day")
+    finally:
+        b.set_zone("")
+
+
+# The ordinary scenarios that also run without a server. Left out are those that ask the
+# server something themselves (`login` and `call`), that hold back or break its answers
+# (calendar, description), and what only a server has (offline, guide, password, logout).
+LOCAL_SCENARIOS = [
+    # `page_height` before there is much in the settings.
+    page_height, shell, stored, tabs, closed, failed_save, newer_format, backup, hostile, notice, no_connection,
+    days, create, check, repeat, edit, tags, menu, delay, views, event, completed, rename_tag, subtasks,
+    mobile, theme,
+]
+
+
 # ---- main ---------------------------------------------------------------------
 
 
@@ -3755,18 +4553,20 @@ def arguments():
         description="Browser regression test of the built app (see the top of this file)."
     )
     parser.add_argument("--build", action="store_true", help="run `scripts/docs.sh` and `cargo leptos build` first")
+    parser.add_argument("--local", action="store_true", help="test the app without a server's data")
     parser.add_argument("--only", default="", metavar="NAMES", help="scenarios to run, separated by commas")
     parser.add_argument("--list", action="store_true", help="list the scenarios and exit")
     options = parser.parse_args()
+    scenarios = LOCAL_SCENARIOS if options.local else SCENARIOS
     if options.list:
-        for scenario in SCENARIOS:
-            print(f"{scenario.__name__:<11} {scenario.__doc__.splitlines()[0]}")
+        for scenario in scenarios:
+            print(f"{scenario.__name__:<17} {scenario.__doc__.splitlines()[0]}")
         sys.exit(0)
     wanted = [name for name in options.only.split(",") if name]
-    unknown = set(wanted) - {scenario.__name__ for scenario in SCENARIOS}
+    unknown = set(wanted) - {scenario.__name__ for scenario in scenarios}
     if unknown:
         parser.error(f"unknown scenario: {', '.join(sorted(unknown))} (see --list)")
-    options.scenarios = [s for s in SCENARIOS if not wanted or s.__name__ in wanted]
+    options.scenarios = [s for s in scenarios if not wanted or s.__name__ in wanted]
     return options
 
 
@@ -3788,16 +4588,19 @@ def test(options, undo):
     # Not in /tmp, which is often in memory: a debug build alone is 400 MB.
     work = pathlib.Path(tempfile.mkdtemp(prefix="bocka-browser-test-", dir=ROOT / "target"))
     undo.append(lambda: shutil.rmtree(work, ignore_errors=True))
-    data = Data(work, tool)
-    app = App(work, binary, site, data)
+    data = LocalData(work) if options.local else Data(work, tool)
+    app = App(work, binary, site, None if options.local else data)
     undo.append(app.stop)
     browser = Browser(work, app)
     undo.append(lambda: stop_group(browser.process))
     app.wait_ready()
     browser.connect()
 
-    t = Run(app, browser, data)
-    if t.run("setup", setup):
+    if options.local:
+        t = LocalRun(app, browser, data, (binary, site, tool), undo)
+    else:
+        t = Run(app, browser, data)
+    if options.local or t.run("setup", setup):
         for scenario in options.scenarios:
             t.run(scenario.__name__, scenario)
     else:

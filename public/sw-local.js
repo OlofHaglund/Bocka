@@ -9,11 +9,14 @@ const OFFLINE_PAGE = '/offline.html';
 const FIXED = [
   HOME, OFFLINE_PAGE, '/offline.css', '/manifest.webmanifest', '/icons/icon.svg',
   '/icons/apple-touch-icon.png',
-  // The page adds its stylesheet while it starts, so it may not be in its list yet.
   '/pkg/bocka.css',
 ];
 // How long the server may take to start answering before the stored file is used.
 const PATIENCE = 4000;
+// After that the stored files are used at once for this long: a page loads several
+// files one after the other and would wait for each, and they belong together.
+const BREAK = 60000;
+let breakUntil = 0;
 
 self.addEventListener('install', () => self.skipWaiting());
 
@@ -65,8 +68,18 @@ async function answer(request, name) {
   const cache = await caches.open(CACHE);
   const stored = await cache.match(name, { ignoreVary: true });
   if (!stored) return fetch(request);
-  const late = new Promise((done) => setTimeout(() => done(stored), PATIENCE));
-  return Promise.race([fetch(request).catch(() => stored), late]);
+  if (Date.now() < breakUntil) return stored;
+  let answered = false;
+  const fresh = fetch(request)
+    .catch(() => stored)
+    .finally(() => { answered = true; });
+  const late = new Promise((done) => {
+    setTimeout(() => {
+      if (!answered) breakUntil = Date.now() + BREAK;
+      done(stored);
+    }, PATIENCE);
+  });
+  return Promise.race([fresh, late]);
 }
 
 self.addEventListener('fetch', (event) => {

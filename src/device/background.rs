@@ -40,18 +40,21 @@ pub fn start() {
 /// One pass.
 async fn pass() -> Result<(), TaskError> {
     let is_cleanup = clock::now() - LAST_CLEANUP.get() >= CLEANUP_INTERVAL;
-    super::run(true, move |book| {
+    let has_changed = super::run(true, move |book| {
         let now = super::now();
-        book.end_timers(now)?;
+        let mut changed = book.end_timers(now)?;
         // They are for push notifications, which need a server.
         book.take_notifications(now.at);
         book.purge_deleted(now.at);
         if is_cleanup {
-            book.remove_old_completed(now.at);
+            changed += book.remove_old_completed(now.at);
         }
-        Ok(())
+        Ok(changed > 0)
     })
     .await?;
+    if has_changed {
+        super::tabs::show_here();
+    }
     if is_cleanup {
         LAST_CLEANUP.set(clock::now());
     }
