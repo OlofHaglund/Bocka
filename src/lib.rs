@@ -10,17 +10,17 @@
 
 pub mod app;
 pub mod auth;
+pub mod backup;
+pub mod clock;
 pub mod pages;
+pub(crate) mod random;
 pub mod reminders;
+pub mod storage;
 pub mod tasks;
 pub mod theme;
 
 #[cfg(feature = "ssr")]
 pub mod background;
-#[cfg(feature = "ssr")]
-pub mod backup;
-#[cfg(feature = "ssr")]
-pub mod clock;
 #[cfg(feature = "ssr")]
 pub mod config;
 #[cfg(feature = "ssr")]
@@ -31,8 +31,6 @@ pub mod health;
 pub mod router;
 #[cfg(feature = "ssr")]
 pub mod security_headers;
-#[cfg(feature = "ssr")]
-pub mod storage;
 
 /// Browser entry point: attaches the Leptos runtime to the server-rendered page.
 #[cfg(feature = "hydrate")]

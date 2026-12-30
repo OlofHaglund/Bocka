@@ -6,14 +6,18 @@ use super::{
     Book, Moment,
     records::{Notification, Task},
 };
-use crate::{
-    clock::MINUTE,
-    reminders::{
-        api::DueReminder,
-        delivery::{MAX_PER_RUN, STALE_HOURS},
-        store::{POPUP_HOURS, POPUP_MAX},
-    },
-};
+use crate::{clock::MINUTE, reminders::api::DueReminder};
+
+/// Most reminders, and most notifications of actions, handled in one pass; more are left
+/// for the next pass.
+pub const MAX_PER_RUN: usize = 50;
+/// A reminder whose fire time is older than this many hours is only marked, not sent.
+pub const STALE_HOURS: i32 = 24;
+
+/// How long a fired reminder stays in the popup, in hours.
+pub const POPUP_HOURS: i32 = 12;
+/// Most reminders the popup asks for.
+pub const POPUP_MAX: i64 = 50;
 
 /// One hour.
 const HOUR: i64 = 60 * MINUTE;

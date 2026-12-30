@@ -118,7 +118,6 @@ impl ActionError {
 }
 
 /// A validated action, ready to store or run.
-#[cfg(feature = "ssr")]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Action {
     /// What it does.
@@ -134,7 +133,6 @@ pub struct Action {
 /// task the title with the rules of a template text (`title_*`, `tag_*`) and the days
 /// (`action_days`; empty is none); for a new title the title rules, without `#tag` words
 /// (`action_tag`). A field that the type doesn't have must be empty (`action_invalid`).
-#[cfg(feature = "ssr")]
 pub fn validate_action(
     kind: &str,
     days: &str,
@@ -171,7 +169,6 @@ pub fn validate_action(
 /// Parses the `actions` field of `save_task_actions`: one action per line, each the
 /// type, a tab, the days, a tab and the title. An empty field has no actions. More than
 /// [`MAX_ACTIONS`] lines is `action_limit`.
-#[cfg(feature = "ssr")]
 pub fn parse_actions(raw: &str) -> Result<Vec<Action>, super::error::TaskError> {
     if raw.is_empty() {
         return Ok(Vec::new());

@@ -216,6 +216,7 @@ impl From<crate::storage::StorageError> for TaskError {
     }
 }
 
+#[cfg(feature = "ssr")]
 impl From<crate::auth::error::AuthError> for TaskError {
     /// Origin rejections keep their meaning; anything else is internal.
     fn from(err: crate::auth::error::AuthError) -> Self {

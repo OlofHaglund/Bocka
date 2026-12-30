@@ -204,6 +204,9 @@ pub struct DeletedTask {
     pub tags: Vec<(String, Tag)>,
     /// The handles of the events that paused it.
     pub paused_by: Vec<String>,
+    /// The handles of the event templates that paused it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paused_by_templates: Vec<String>,
 }
 
 /// A notification that waits to be sent.

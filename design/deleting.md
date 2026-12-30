@@ -54,8 +54,8 @@ deleted (with a confirmation dialog); the three default views cannot.
 - An undo token works for 60 seconds (the banner shows 10; the margin covers
   slow networks). The background work removes older ones. The token is a random
   UUID, only in the page's memory (never in a URL or log).
-- Undo does not put the task back in the pause lists of event templates (accepted):
-  add it again in the template's dialog.
+- Undo also puts the task back in the pause lists of the event templates that still exist
+  (owner decision, 2026-12-30).
 - A deleted task's reminder does not fire (the row is gone).
 
 ## Deleting a view or an event (VL003)

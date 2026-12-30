@@ -9,9 +9,10 @@ use std::{fmt, marker::PhantomData};
 
 use serde::{Serialize, de::DeserializeOwned};
 
+#[cfg(feature = "ssr")]
 pub mod file;
 pub mod memory;
-#[cfg(test)]
+#[cfg(all(test, feature = "ssr"))]
 mod tests;
 
 /// A failure of the storage. Never contains a key or a value: they can hold task text

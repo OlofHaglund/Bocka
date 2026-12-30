@@ -12,11 +12,13 @@
 pub mod book;
 pub mod check;
 pub mod format;
+#[cfg(feature = "ssr")]
 pub mod http;
 pub mod instant;
 pub mod v1;
 
+#[cfg(feature = "ssr")]
 pub use http::router;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ssr"))]
 mod tests;

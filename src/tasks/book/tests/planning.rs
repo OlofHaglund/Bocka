@@ -934,6 +934,9 @@ fn undo_after_events_and_templates_changed() {
     owner.done(Change::Undo(0), NOW + 3);
     assert_eq!(owner.task("run").phases.len(), 2);
     assert_eq!(event_of(&owner, "stays").paused.len(), 1);
+    for (_, plan) in owner.book().event_templates.iter() {
+        assert_eq!(plan.paused.len(), 1, "the template pauses it again");
+    }
     owner.check_dialogs(NOW + 3);
 
     // Deleting the tag takes the event along while the task is away.

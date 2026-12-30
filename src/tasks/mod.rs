@@ -28,22 +28,15 @@ pub mod validation;
 pub mod view_api;
 pub mod views;
 
-#[cfg(feature = "ssr")]
 pub mod book;
 pub mod completed_api;
-#[cfg(feature = "ssr")]
 pub mod custom_views;
-#[cfg(feature = "ssr")]
 pub mod delay;
-#[cfg(feature = "ssr")]
 pub mod error;
-#[cfg(feature = "ssr")]
 pub mod events;
 #[cfg(feature = "ssr")]
 pub mod http;
-#[cfg(feature = "ssr")]
 pub mod templates;
-#[cfg(feature = "ssr")]
 pub mod timezone;
 
 #[cfg(all(test, feature = "ssr"))]

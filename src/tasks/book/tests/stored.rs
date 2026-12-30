@@ -178,6 +178,7 @@ fn the_stored_text_never_changes() {
         tasks: vec![("k1".into(), made())],
         tags: vec![("t1".into(), tag)],
         paused_by: vec!["e1".into()],
+        paused_by_templates: Vec::new(),
     };
     assert_stored_as(&DELETED_TASKS, deleted, DELETED);
     let notification = Notification {

@@ -111,6 +111,12 @@ impl Book {
             tasks,
             tags: tags.into_iter().collect(),
             paused_by: self.events.iter().filter_map(pauses).collect(),
+            paused_by_templates: self
+                .event_templates
+                .iter()
+                .filter(|(_, template)| template.paused.contains(&id))
+                .map(|(template, _)| template.to_owned())
+                .collect(),
         };
         let token = new_handle()?;
         leptos::logging::log!(
@@ -124,7 +130,8 @@ impl Book {
     }
 
     /// Brings back the task of an undo token, once and within [`UNDO_SECS`]: with its handle,
-    /// subtasks and tags, and its pauses and phases in the events that still exist. A subtask
+    /// subtasks and tags, and its pauses and phases in the events and
+    /// event templates that still exist. A subtask
     /// deleted alone goes back to its parent if the rules still allow it. The limits on tasks
     /// and tags hold; after such an error the token still works.
     pub fn undo_delete_task(&mut self, token: &str, now: Moment<'_>) -> Result<(), TaskError> {
@@ -174,6 +181,12 @@ impl Book {
             if let Some(event) = self.events.get_mut(event) {
                 event.paused.push(id.clone());
                 event.paused.sort();
+            }
+        }
+        for template in deleted.paused_by_templates.iter().filter(|_| repeats) {
+            if let Some(template) = self.event_templates.get_mut(template) {
+                template.paused.push(id.clone());
+                template.paused.sort();
             }
         }
         leptos::logging::log!("task restored: subtasks={subtasks}");

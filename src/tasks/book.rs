@@ -13,7 +13,9 @@ use super::{
     error::TaskError,
     validation::{CalDate, RemindAt, parse_handle},
 };
-use crate::storage::{Read, StorageError, Table, Write, file::Storage};
+#[cfg(feature = "ssr")]
+use crate::storage::file::Storage;
+use crate::storage::{Read, StorageError, Table, Write};
 use records::{
     CustomView, DELETED_TASKS, DeletedTask, EVENT_TEMPLATES, EVENTS, Event, EventTemplate,
     NOTIFICATIONS, Notification, SETTINGS, SETTINGS_ID, Settings, TAGS, TASK_TEMPLATES, TASKS, Tag,
@@ -40,6 +42,7 @@ mod tests;
 pub mod timers;
 pub mod titles;
 pub mod views;
+#[cfg(feature = "ssr")]
 pub mod zone;
 
 /// The records of one table, by handle, with a note of which ones changed.
@@ -224,6 +227,7 @@ impl Book {
 }
 
 /// Runs `work` on the data as it is now.
+#[cfg(feature = "ssr")]
 pub async fn read<T: Send + 'static>(
     storage: &Storage,
     work: impl FnOnce(&Book) -> Result<T, TaskError> + Send + 'static,
@@ -233,6 +237,7 @@ pub async fn read<T: Send + 'static>(
 
 /// Runs `work` and saves everything it changed, or nothing if it returns an error. One at a
 /// time, so limits and unique names hold.
+#[cfg(feature = "ssr")]
 pub async fn change<T: Send + 'static>(
     storage: &Storage,
     work: impl FnOnce(&mut Book) -> Result<T, TaskError> + Send + 'static,
@@ -282,7 +287,7 @@ impl Moment<'_> {
 /// A new random handle: a UUID (version 4) with 122 random bits.
 pub(crate) fn new_handle() -> Result<String, TaskError> {
     let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(|e| TaskError::Internal(format!("randomness: {e}")))?;
+    crate::random::fill(&mut bytes).map_err(|e| TaskError::Internal(format!("randomness: {e}")))?;
     bytes[6] = bytes[6] & 0x0f | 0x40;
     bytes[8] = bytes[8] & 0x3f | 0x80;
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();

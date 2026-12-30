@@ -13,10 +13,7 @@ use crate::{
 pub const MAX_SUBSCRIPTIONS: usize = 10;
 /// Longest endpoint that can be stored, in characters.
 const MAX_ENDPOINT_CHARS: usize = 1024;
-/// How long a fired reminder stays in the popup, in hours.
-pub const POPUP_HOURS: i32 = 12;
-/// Most reminders the popup asks for.
-pub const POPUP_MAX: i64 = 50;
+pub use crate::tasks::book::reminders::{POPUP_HOURS, POPUP_MAX};
 
 /// The push subscriptions, by endpoint.
 pub(crate) const SUBSCRIPTIONS: Table<Stored> = Table::new("push_subscriptions");

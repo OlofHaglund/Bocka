@@ -682,8 +682,7 @@ fn tidy(book: &mut Book) {
 }
 
 /// Undoes the delete that was just made, in a copy. All is there again as it was `before`, but
-/// other tasks have forgotten what a check of the deleted ones did to them, and event
-/// templates that they paused them.
+/// other tasks have forgotten what a check of the deleted ones did to them.
 fn check_undo(owner: &Steps, before: &Book, now: i64) {
     let mut copy = owner.copy();
     let deleted = owner.book();
@@ -726,7 +725,10 @@ fn check_undo(owner: &Steps, before: &Book, now: i64) {
     }
     for id in ids(before.event_templates.iter().map(|(id, _)| id).collect()) {
         let plan = before.event_templates.get_mut(&id).unwrap();
-        plan.paused.retain(|task| deleted.tasks.get(task).is_some());
+        // Like events, a template doesn't pause a task again whose rule has ended.
+        let repeats = |task: &String| after.tasks.get(task).unwrap().active_repeat().is_some();
+        let stays = |task: &String| deleted.tasks.get(task).is_some() || repeats(task);
+        plan.paused.retain(stays);
     }
     forget_ended_pauses(&mut before, |id| deleted.tasks.get(id).is_none());
     assert_same(&before, &after, "after a delete and its undo");

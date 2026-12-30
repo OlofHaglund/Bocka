@@ -15,11 +15,7 @@ use crate::{
     storage::{StorageError, file::Storage},
 };
 
-/// Most reminders, and most notifications of actions, handled in one pass; more are left
-/// for the next pass.
-pub const MAX_PER_RUN: usize = 50;
-/// A reminder whose fire time is older than this many hours is only marked, not sent.
-pub const STALE_HOURS: i32 = 24;
+pub use crate::tasks::book::reminders::{MAX_PER_RUN, STALE_HOURS};
 
 /// What one pass did (counts only, never titles).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
