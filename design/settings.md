@@ -114,7 +114,7 @@ their subscriptions. The in-app popup is not affected.
   `data-theme` on `<html>`, so the first paint has the right colours. The
   login and setup pages use it too.
 - Colours are CSS custom properties; the dark set keeps WCAG AA contrast
-  (4.5:1 for text) like the light one (login-screen.md "Visual style").
+  (4.5:1 for text) like the light one ([visual-design.md](visual-design.md)).
 - Choosing a value sets the cookie and switches `data-theme` at once, without
   a reload. No server function: it is a browser preference.
 

@@ -48,8 +48,8 @@ impl Theme {
     /// APP008) when the system is light and when it is dark: the page background
     /// (`--bg` in `style/main.css`) of the theme shown then.
     pub fn bar_colours(self) -> (&'static str, &'static str) {
-        const LIGHT: &str = "#f5f5f7";
-        const DARK: &str = "#131316";
+        const LIGHT: &str = "#ffffff";
+        const DARK: &str = "#17191c";
         match self {
             Self::System => (LIGHT, DARK),
             Self::Light => (LIGHT, LIGHT),

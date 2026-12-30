@@ -3848,7 +3848,7 @@ def offline(t):
         b.wait("the code is stored", f"{STORED}.then((all) => Object.keys(all).some((path) => path.endsWith('.wasm')))")
         stored = b.js(STORED)
         others = sorted(path for path in stored if not path.startswith("/pkg/"))
-        expected = ["/", "/icons/apple-touch-icon.png", "/icons/icon.svg", "/manifest.webmanifest", "/offline.css", "/offline.html"]
+        expected = ["/", "/fonts/familjen-grotesk-latin-ext.woff2", "/fonts/familjen-grotesk-latin.woff2", "/icons/apple-touch-icon.png", "/icons/icon.svg", "/manifest.webmanifest", "/offline.css", "/offline.html"]
         if others != expected:
             raise CheckFailed(f"stored are {others}")
         if any("Written before" in text or "travelling" in text for text in stored.values()):
@@ -4204,7 +4204,7 @@ def theme(t):
     b.go("/settings")
     with t.step("the chosen theme is used at once and after a reload"):
         look = "[document.documentElement.dataset.theme, getComputedStyle(document.body).backgroundColor]"
-        for value, colour in (("dark", "rgb(19, 19, 22)"), ("light", "rgb(245, 245, 247)")):
+        for value, colour in (("dark", "rgb(23, 25, 28)"), ("light", "rgb(255, 255, 255)")):
             b.click(f"the choice {value}", "document.querySelector(`input[name=theme][value=${a}]`)", value)
             b.wait_equal("theme and background", [value, colour], look)
             b.reload()
@@ -4881,7 +4881,7 @@ def no_connection(t):
         files = "caches.open('bocka-app-1').then((cache) => cache.keys()).then((keys) => keys.map((key) => new URL(key.url).pathname))"
         b.wait("the code is stored", f"{files}.then((all) => all.some((path) => path.endsWith('.wasm')))")
         others = [path for path in b.js(files) if not path.startswith("/pkg/")]
-        expected = ["/", "/icons/apple-touch-icon.png", "/icons/icon.svg", "/manifest.webmanifest", "/offline.css", "/offline.html"]
+        expected = ["/", "/fonts/familjen-grotesk-latin-ext.woff2", "/fonts/familjen-grotesk-latin.woff2", "/icons/apple-touch-icon.png", "/icons/icon.svg", "/manifest.webmanifest", "/offline.css", "/offline.html"]
         if sorted(others) != expected:
             raise CheckFailed(f"stored are {others}")
     with t.app.stopped():

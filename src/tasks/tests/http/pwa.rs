@@ -21,13 +21,15 @@ use super::{
 use crate::{auth::middleware::page_redirect, theme::Theme};
 
 /// The public files of the installed app with their content types.
-const FILES: [(&str, &str); 8] = [
+const FILES: [(&str, &str); 10] = [
     ("/manifest.webmanifest", "application/manifest+json"),
     ("/icons/icon.svg", "image/svg+xml"),
     ("/icons/icon-192.png", "image/png"),
     ("/icons/icon-512.png", "image/png"),
     ("/icons/maskable-512.png", "image/png"),
     ("/icons/apple-touch-icon.png", "image/png"),
+    ("/fonts/familjen-grotesk-latin.woff2", "font/woff2"),
+    ("/fonts/familjen-grotesk-latin-ext.woff2", "font/woff2"),
     ("/offline.html", "text/html"),
     ("/offline.css", "text/css"),
 ];

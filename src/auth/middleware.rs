@@ -156,7 +156,7 @@ async fn is_set_up(state: &AuthState) -> bool {
 /// Where a page `GET` must be redirected, if anywhere (the route table in
 /// `design/login-screen.md`). Before setup every page goes to `/setup`, except
 /// `/setup` itself, `/healthz`, the static files of the installed app (`/sw.js`, the
-/// manifest, the offline page, `/icons/`; APP008), `/pkg/` and `/api/`. After setup `/setup` and
+/// manifest, the offline page, `/icons/`, `/fonts/`; APP008), `/pkg/` and `/api/`. After setup `/setup` and
 /// `/login` lead away when they are not needed, `/`, `/settings`, `/templates`, `/password` and the user guide under `/doc` need a login,
 /// and `/password` leads on to `/settings` (AU007, APP003).
 pub fn page_redirect(
@@ -179,6 +179,7 @@ pub fn page_redirect(
                 | "/offline.html"
                 | "/offline.css"
         ) || path.starts_with("/icons/")
+            || path.starts_with("/fonts/")
             || path.starts_with("/pkg/")
             || path.starts_with("/api/");
         return (!exempt).then_some("/setup");

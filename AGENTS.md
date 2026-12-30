@@ -40,7 +40,7 @@ Bocka, a self-hosted to-do list web application. Leptos 0.8 (Rust, SSR + hydrati
 - `scripts/smoke-deploy.sh`: DP001 smoke test: builds the image and checks the Kubernetes manifest (`podman kube play`) and `compose.yaml` (skipped without a compose tool). Options `--skip-build` (needs a current image), `--only image|kube|compose`.
 - `scripts/browser-test.py`: browser regression test with headless Firefox (Python standard library only) against the built app and a throwaway data file: creating, checking and editing tasks, the calendar, tag autocomplete, the context menu, dragging, creating and editing views, renaming and deleting tags, the mobile layout, theme and logout. With `--local` it tests Bocka without a server (`LOCAL_ONLY`): the ordinary scenarios that fit, and storage in the browser, two tabs, backup and restore, offline use and time zones. Options `--local`, `--build`, `--only`, `--list`.
 - `examples/edit-test-data.rs`: edits the data file of a running test server, only for `scripts/browser-test.py`.
-- `style/main.css`, `public/`: stylesheet and static assets (`public/sw.js`, the service worker for push and the offline page, served at `/sw.js`; `manifest.webmanifest`, `icons/`, `offline.html` and `offline.css` for the installed app, `design/pwa.md`).
+- `style/main.css`, `public/`: stylesheet and static assets (`public/sw.js`, the service worker for push and the offline page, served at `/sw.js`; `manifest.webmanifest`, `icons/`, `fonts/`, `offline.html` and `offline.css` for the installed app, `design/pwa.md`).
 - `.env.example`: configuration template (copy to `.env`, git-ignored).
 - `Containerfile`, `.containerignore`/`.dockerignore`: the app image (multi-stage, distroless runtime without a shell, non-root UID 10001, no secrets). `compose.yaml`: the app and its volume. `deploy/kubernetes/`: `bocka.yaml` (PVC, Deployment, Service), `ingress.example.yaml`. See `design/deployment.md` and the README "Self-hosting" section.
 - `README.md`: setup, run commands, dependencies, and required configuration.
@@ -49,7 +49,7 @@ Bocka, a self-hosted to-do list web application. Leptos 0.8 (Rust, SSR + hydrati
 - `user-stories/`: user stories with abuse cases and mitigations.
 - `SECURITY.md`: how to report vulnerabilities, scope.
 - `.cargo/audit.toml`: `cargo audit` ignores, each with its reason.
-- `design/`: UI designs (`Home-Screen.md`, `login-screen.md`, `TK001-create-task.md`, `TK002-task.md`, `Left-Pane.md`) and shared specifications (`task-model.md`, `conventions.md`, `views.md`, `tags.md`, `events.md`, `recurrence.md`, `reminders.md`, `settings.md`, `backup-format.md`, `deleting.md`, `templates.md`, `deployment.md`, `release.md`, `pwa.md`, `actions.md`, `timer.md`, `documentation.md`, `storage.md`, `sync.md` and `local-first.md`).
+- `design/`: UI designs (`Home-Screen.md`, `login-screen.md`, `TK001-create-task.md`, `TK002-task.md`, `Left-Pane.md`) and shared specifications (`visual-design.md`, `task-model.md`, `conventions.md`, `views.md`, `tags.md`, `events.md`, `recurrence.md`, `reminders.md`, `settings.md`, `backup-format.md`, `deleting.md`, `templates.md`, `deployment.md`, `release.md`, `pwa.md`, `actions.md`, `timer.md`, `documentation.md`, `storage.md`, `sync.md` and `local-first.md`).
 
 ## Ways of Working
 

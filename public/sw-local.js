@@ -9,6 +9,7 @@ const OFFLINE_PAGE = '/offline.html';
 const FIXED = [
   HOME, OFFLINE_PAGE, '/offline.css', '/manifest.webmanifest', '/icons/icon.svg',
   '/icons/apple-touch-icon.png',
+  '/fonts/familjen-grotesk-latin.woff2', '/fonts/familjen-grotesk-latin-ext.woff2',
   '/pkg/bocka.css',
 ];
 // How long the server may take to start answering before the stored file is used.
