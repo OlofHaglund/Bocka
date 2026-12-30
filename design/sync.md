@@ -71,3 +71,10 @@ At the start, right after a change, when the window gets focus or the connection
 "Log out" first sends what is waiting. If that fails, it asks before anything is lost. Then the session ends, and the device's data and queue are deleted. If the page is closed in between, the login page finishes it. Without a connection it isn't possible to log out: the session could not be ended.
 
 Accepted: a lost device keeps its copy until it next reaches the server, and a copy of the browser's files can't be reached at all (`SECURITY.md`).
+
+## Speed
+
+With 1,900 tasks, 450 of them open, in Firefox on a fast computer (release build, 2026-12-30):
+a new device shows its list 1.3 s after the password was typed, including the first copy. Bocka
+opens in 0.3 s after that, a new task is in the list after 0.2 s, and on another device 0.2 s
+after that one asks. Not measured on a phone.

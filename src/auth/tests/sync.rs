@@ -243,6 +243,28 @@ async fn a_session_ended_elsewhere_deletes_the_data() {
     }
 }
 
+/// "Log out on all other devices" also reaches a device whose session has expired and is still
+/// stored: it has a copy too. The device that asked goes on.
+#[tokio::test]
+async fn log_out_others_ends_an_expired_session_too() {
+    let storage = Storage::in_memory();
+    let router = real(&storage);
+    let own = set_up(&state(storage.clone())).await.token;
+    let lost = new_session(&storage).await.token;
+    expire_session(&storage, &lost).await;
+    let call = Call::post(LogoutOthers::PATH, "endpoint=").session(&own);
+    let reply = send(&router, call).await;
+    assert!(redirects_to(&reply, "/settings?notice=others_logged_out"));
+    let ended = |token: String| {
+        let find = move |tx: &_| session::was_ended(tx, &token);
+        storage.read(find)
+    };
+    assert!(ended(lost.clone()).await.unwrap());
+    assert!(!ended(own.clone()).await.unwrap());
+    assert!(is_ended(&router, &lost).await);
+    exchange(&router, &own, &mut Device::new()).await;
+}
+
 /// A new login on the lost device's browser is a new session: that one syncs.
 #[tokio::test]
 async fn a_new_login_syncs_again() {
