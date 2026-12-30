@@ -153,6 +153,19 @@ pub struct Book {
     settings: Records<Settings>,
 }
 
+/// The names of all tables.
+pub const TABLES: [&str; 9] = [
+    TASKS.name(),
+    TAGS.name(),
+    VIEWS.name(),
+    EVENTS.name(),
+    TASK_TEMPLATES.name(),
+    EVENT_TEMPLATES.name(),
+    DELETED_TASKS.name(),
+    NOTIFICATIONS.name(),
+    SETTINGS.name(),
+];
+
 impl Book {
     /// A book without anything, to fill from a backup.
     pub(crate) fn empty() -> Self {

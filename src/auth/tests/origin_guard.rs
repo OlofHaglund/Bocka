@@ -7,7 +7,7 @@
 use std::path::Path;
 
 /// The server functions that change nothing the caller controls, so they need no
-/// `Origin` check; they must start with [`READ_START`].
+/// `Origin` check; they must start with one of [`READ_STARTS`].
 const READ_ONLY: [&str; 15] = [
     "due_reminders",
     "get_event",
@@ -26,19 +26,34 @@ const READ_ONLY: [&str; 15] = [
     "search_tags",
 ];
 
-/// The first statement of a read-only function.
-const READ_START: &str = "let caller = http::read_caller().await?;";
+/// The first statement of a read-only function. The `ask` functions run a call on data that
+/// it can't change.
+const READ_STARTS: [&str; 3] = [
+    "let caller = http::read_caller().await?;",
+    "crate::tasks::http::ask(",
+    "crate::tasks::http::ask_from_page(",
+];
 
 /// The accepted first statements of a state-changing function. Each one calls
 /// `check_origin` and stops when it fails.
-const GUARD_STARTS: [&str; 3] = [
+const GUARD_STARTS: [&str; 4] = [
     "match http::guard().await { Ok(",
     "let caller = http::begin_api().await?;",
-    "let Some(caller) = http::begin(&view).await else { return Ok(()); };",
+    "crate::tasks::http::change(",
+    "crate::tasks::http::submit(",
 ];
 
-/// The only statement allowed before a guard: it parses the view the guard needs.
-const PARSE_VIEW: &str = "let view = View::parse(&view);";
+/// The start of the functions named in [`GUARD_STARTS`] and [`READ_STARTS`] that run a call.
+const RUNNERS: [(&str, &str); 4] = [
+    ("change", "let caller = begin_api().await?;"),
+    (
+        "submit",
+        "let view = View::parse(call.view()); let Some(caller) = begin::<C>(&view).await else { \
+         return Ok(()); };",
+    ),
+    ("ask", "let caller = read_caller().await?;"),
+    ("ask_from_page", "let caller = read_caller().await?;"),
+];
 
 /// The axum routes that are not a plain `get(handler)`, and the text their handler
 /// has to start with.
@@ -81,16 +96,16 @@ fn server_functions(flat: &str) -> Vec<(&str, &str)> {
 /// What is wrong with the server function, if anything.
 fn problem(name: &str, body: &str) -> Option<String> {
     if READ_ONLY.contains(&name) {
-        return (!body.starts_with(READ_START))
-            .then(|| format!("`{name}` is in READ_ONLY but does not start with `{READ_START}`"));
+        let reads = READ_STARTS.iter().any(|start| body.starts_with(start));
+        return (!reads)
+            .then(|| format!("`{name}` is in READ_ONLY but starts with none of {READ_STARTS:#?}"));
     }
-    let body = body.strip_prefix(PARSE_VIEW).unwrap_or(body).trim_start();
     let guarded = GUARD_STARTS.iter().any(|start| body.starts_with(start));
     (!guarded).then(|| {
         format!(
             "`{name}` has no Origin check. If it changes anything, start it with one of \
-             {GUARD_STARTS:#?} (only `use` lines and `{PARSE_VIEW}` may come before). If it \
-             only reads, start it with `{READ_START}` and add it to READ_ONLY in {}",
+             {GUARD_STARTS:#?} (only `use` lines may come before). If it only reads, start \
+             it with one of {READ_STARTS:#?} and add it to READ_ONLY in {}",
             file!()
         )
     })
@@ -186,6 +201,19 @@ fn every_server_function_checks_the_origin_or_is_read_only() {
     }
 }
 
+/// The functions that run a call check it first.
+#[test]
+fn the_runners_start_with_their_check() {
+    let source = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tasks/http.rs");
+    let source = flatten(&std::fs::read_to_string(source).unwrap());
+    for (name, start) in RUNNERS {
+        let signature = format!("pub async fn {name}<C"); // not the method of `Caller`
+        let (_, rest) = source.split_once(&signature).unwrap();
+        let (_, body) = rest.split_once("{ ").unwrap();
+        assert!(body.starts_with(start), "{name} must start with `{start}`");
+    }
+}
+
 /// Every axum route other than a plain `get(handler)` is listed, and its handler
 /// starts with the `Origin` check.
 #[test]
@@ -227,12 +255,11 @@ fn the_checker_reports_unguarded_functions() {
         assert_eq!(functions[0].0, name);
         problem(functions[0].0, functions[0].1)
     };
-    let begin = "let Some(caller) = http::begin(&view).await else {\n return Ok(());\n };";
     for good in [
         "let caller = http::begin_api().await?;\n store::wipe().await;",
         "match http::guard().await {\n Ok(g) => {} Err(e) => {} }",
-        begin,
-        &format!("let view = View::parse(&view);\n{begin}"),
+        "crate::tasks::http::change(Wipe { id }).await",
+        "crate::tasks::http::submit(Wipe { id }).await",
     ] {
         assert_eq!(check("wipe", good), None, "{good}");
     }
@@ -242,12 +269,22 @@ fn the_checker_reports_unguarded_functions() {
         "let caller = http::read_caller().await?;\n store::wipe().await;",
         "let _ = http::begin_api().await;\n store::wipe().await;",
         "let _ = http::guard().await;",
+        "crate::tasks::http::ask(Wipe { id }).await",
         "",
     ] {
         let message = check("wipe", bad).unwrap_or_else(|| panic!("not reported: {bad}"));
         assert!(message.contains("`wipe` has no Origin check"), "{message}");
     }
-    assert_eq!(check("list_tasks", READ_START), None);
+    for start in READ_STARTS {
+        assert_eq!(check("list_tasks", start), None);
+    }
+    assert!(
+        check(
+            "list_tasks",
+            "crate::tasks::http::change(ListTasks { view })"
+        )
+        .is_some()
+    );
     assert!(check("list_tasks", "list::all().await;").is_some());
 }
 

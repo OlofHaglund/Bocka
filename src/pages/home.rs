@@ -21,11 +21,12 @@
 //! the HTML are random handles: a task's in the hidden field of its checkbox form
 //! (and in an element id), tag and view handles in their links.
 
-use leptos::{form::ActionForm, html, prelude::*};
+use leptos::{html, prelude::*};
 use leptos_router::hooks::use_query_map;
 
 use super::{
     browser,
+    call_form::CallForm,
     connecting::{Connecting, DropZone, MoveNotice, PHASE_TARGET, ParentPicker},
     context_menu::{ContextMenu, MenuRequest, MenuState, MenuTarget},
     date_picker::{DateField, RepeatState, next_day, short_date},
@@ -646,7 +647,7 @@ fn CreateForm(
     let today = Signal::stored(today);
     let template_view = view.clone();
     view! {
-        <ActionForm action=create attr:class="task-form">
+        <CallForm action=create attr:class="task-form">
             <input type="hidden" name="view" value=view/>
             <input type="hidden" name="tags" value=handles/>
             <label class="visually-hidden" for="title">"New task"</label>
@@ -683,7 +684,7 @@ fn CreateForm(
                     on_pick=Callback::new(move |date| draft.start.set(Some(date)))
                     open=draft.start_open/>
             </div>
-        </ActionForm>
+        </CallForm>
     }
 }
 

@@ -3,6 +3,11 @@
 //! and set the HTTP status (see [`crate::tasks::api`]). Responses under `/api/`
 //! are `private, no-store` (middleware).
 
+use crate::tasks::{
+    book::{Book, Moment},
+    calls::Ask,
+    error::TaskError,
+};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -80,12 +85,13 @@ pub async fn push_public_key() -> Result<String, ServerFnError> {
 
 /// The active tasks whose reminder fired in the last 12 hours, earliest first (at
 /// most 50). Read-only; needs a session (401 without).
-#[server]
+#[server(protocol = crate::tasks::calls::Asks)]
 pub async fn due_reminders() -> Result<Vec<DueReminder>, ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::read_caller().await?;
-    caller
-        .read(|book, now| Ok(book.due_reminders(now)))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::ask(DueReminders {}).await
+}
+
+impl Ask<Vec<DueReminder>> for DueReminders {
+    fn ask(self, book: &Book, now: Moment<'_>) -> Result<Vec<DueReminder>, TaskError> {
+        Ok(book.due_reminders(now))
+    }
 }

@@ -14,6 +14,18 @@ use crate::pages::{HomePage, LoginPage, SettingsPage, SetupPage, TemplatesPage};
 /// `<html>` carries `data-theme` (`system`, `light` or `dark`) from the `theme`
 /// cookie on every page, including login and setup (APP007).
 pub fn shell(options: LeptosOptions) -> impl IntoView {
+    document_around(options, false, App())
+}
+
+/// The document of a Bocka that keeps the data on the device (APP010): the server knows no
+/// tasks, so the browser makes the page.
+pub fn local_shell(options: LeptosOptions) -> impl IntoView {
+    let hint = view! { <noscript>"Bocka needs JavaScript."</noscript> };
+    document_around(options, true, hint)
+}
+
+/// The document with `body` in it. `data-local` tells the browser where the data is.
+fn document_around(options: LeptosOptions, is_local: bool, body: impl IntoView) -> impl IntoView {
     let theme = crate::theme::current();
     let (bar_light, bar_dark) = theme.bar_colours();
     let theme = theme.as_str();
@@ -29,7 +41,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
     crate::security_headers::set_page_csp();
     view! {
         <!DOCTYPE html>
-        <html lang="en" data-theme=theme>
+        <html lang="en" data-theme=theme data-local=is_local.then_some("")>
             <head>
                 <meta charset="utf-8"/>
                 <meta name="viewport" content="width=device-width, initial-scale=1"/>
@@ -44,7 +56,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <MetaTags/>
             </head>
             <body>
-                <App/>
+                {body}
             </body>
         </html>
     }

@@ -5,6 +5,11 @@
 //! itself (TA004). `create_task` and
 //! `update_task_title` convert `#word` tokens themselves.
 
+use super::{
+    book::{Book, Moment},
+    calls::{Ask, Change},
+    error::TaskError,
+};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -52,65 +57,75 @@ pub struct TagUsage {
 /// in all) to the task `task`, creating the tag when none exists of that name
 /// (case insensitive), and its missing parents for a sub tag (TA003). A tag the task has already changes nothing.
 /// Returns the task's tags. Runs the `Origin` guard first.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn add_task_tag(task: String, name: String) -> Result<Vec<TagView>, ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::begin_api().await?;
-    caller
-        .change(move |book, now| book.add_task_tag(&task, &name, now.at))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::change(AddTaskTag { task, name }).await
+}
+
+impl Change<Vec<TagView>> for AddTaskTag {
+    fn change(self, book: &mut Book, now: Moment<'_>) -> Result<Vec<TagView>, TaskError> {
+        let Self { task, name } = self;
+        book.add_task_tag(&task, &name, now.at)
+    }
 }
 
 /// Removes the tag with handle `tag` from the task with handle `task`. A tag the
 /// task does not have changes nothing. A tag left with no task and no custom view
 /// is deleted. Returns the task's tags. Runs the `Origin` guard first.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn remove_task_tag(task: String, tag: String) -> Result<Vec<TagView>, ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::begin_api().await?;
-    caller
-        .change(move |book, _| book.remove_task_tag(&task, &tag))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::change(RemoveTaskTag { task, tag }).await
+}
+
+impl Change<Vec<TagView>> for RemoveTaskTag {
+    fn change(self, book: &mut Book, _: Moment<'_>) -> Result<Vec<TagView>, TaskError> {
+        let Self { task, tag } = self;
+        book.remove_task_tag(&task, &tag)
+    }
 }
 
 /// Autocomplete: at most 8 tags whose name starts with `prefix`
 /// (case insensitive, no wildcards). Read-only; no user is status 401.
-#[server]
+#[server(protocol = crate::tasks::calls::Asks)]
 pub async fn search_tags(prefix: String) -> Result<Vec<TagView>, ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::read_caller().await?;
-    caller
-        .read(move |book, _| Ok(book.search_tags(&prefix)))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::ask(SearchTags { prefix }).await
+}
+
+impl Ask<Vec<TagView>> for SearchTags {
+    fn ask(self, book: &Book, _: Moment<'_>) -> Result<Vec<TagView>, TaskError> {
+        let Self { prefix } = self;
+        Ok(book.search_tags(&prefix))
+    }
 }
 
 /// Where the tag `tag` (a handle) and its sub tags are used. An unknown tag is
 /// `tag_gone`. Read-only; needs a session.
-#[server]
+#[server(protocol = crate::tasks::calls::Asks)]
 pub async fn get_tag_usage(tag: String) -> Result<TagUsage, ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::read_caller().await?;
-    caller
-        .read(move |book, _| book.tag_usage(&tag))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::ask(GetTagUsage { tag }).await
+}
+
+impl Ask<TagUsage> for GetTagUsage {
+    fn ask(self, book: &Book, _: Moment<'_>) -> Result<TagUsage, TaskError> {
+        let Self { tag } = self;
+        book.tag_usage(&tag)
+    }
 }
 
 /// Renames the tag `tag` (a handle). `name` is its own part of the name (for a sub
 /// tag, the part after the last `/`). The sub tags and the words in templates
 /// follow. Codes: `tag_name`, `tag_long`, `tag_gone`, `tag_taken`, `tag_template`.
 /// Runs the `Origin` guard first.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn rename_tag(tag: String, name: String) -> Result<(), ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::begin_api().await?;
-    caller
-        .change(move |book, _| book.rename_tag(&tag, &name))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::change(RenameTag { tag, name }).await
+}
+
+impl Change<()> for RenameTag {
+    fn change(self, book: &mut Book, _: Moment<'_>) -> Result<(), TaskError> {
+        let Self { tag, name } = self;
+        book.rename_tag(&tag, &name)
+    }
 }
 
 /// Deletes the tag `tag` (a handle), its sub tags, and the views, events and event
@@ -118,12 +133,14 @@ pub async fn rename_tag(tag: String, name: String) -> Result<(), ServerFnError> 
 /// be in `confirmed` (handles separated by spaces), else `tag_confirm` and nothing
 /// is deleted. Returns the handles of the deleted tags. Runs the `Origin` guard
 /// first.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn delete_tag(tag: String, confirmed: String) -> Result<Vec<String>, ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::begin_api().await?;
-    caller
-        .change(move |book, now| book.delete_tag(&tag, &confirmed, now))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::change(DeleteTag { tag, confirmed }).await
+}
+
+impl Change<Vec<String>> for DeleteTag {
+    fn change(self, book: &mut Book, now: Moment<'_>) -> Result<Vec<String>, TaskError> {
+        let Self { tag, confirmed } = self;
+        book.delete_tag(&tag, &confirmed, now)
+    }
 }

@@ -16,6 +16,7 @@ use crate::auth::{
 
 mod actions;
 pub mod browser;
+mod call_form;
 mod completed;
 mod connecting;
 mod context_menu;

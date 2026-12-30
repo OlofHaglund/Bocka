@@ -8,10 +8,11 @@
 
 use std::time::Duration;
 
-use leptos::{form::ActionForm, prelude::*, web_sys::Element};
+use leptos::{prelude::*, web_sys::Element};
 
 use super::{
     browser,
+    call_form::CallForm,
     connecting::{Connecting, Dragged, PHASE_TARGET, Target},
     context_menu::{DelayOffer, MenuRequest, MenuTarget},
     date_picker::short_date,
@@ -210,7 +211,7 @@ fn TaskRow(
                 on_menu.run(MenuRequest::from_mouse(&ev, mouse_target.clone()));
             }>
             {drag_handle}
-            <ActionForm action=check attr:class="task-check">
+            <CallForm action=check attr:class="task-check">
                 <input type="hidden" name="task" value=id/>
                 <input type="hidden" name="completed" value=(!checked).to_string()/>
                 <input type="hidden" name="view" value=view/>
@@ -236,7 +237,7 @@ fn TaskRow(
                     }>
                     {title}
                 </button>
-            </ActionForm>
+            </CallForm>
             <span class="task-meta">
                 {parent.map(|parent| view! { <ParentNote parent=parent open_task=open_task/> })}
                 {(subtasks_total > 0).then(|| view! {

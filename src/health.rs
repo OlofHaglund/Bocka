@@ -19,3 +19,13 @@ async fn healthz(State(storage): State<Storage>) -> StatusCode {
         Err(_) => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
+
+/// The router of a server without data (APP010): it is ready as soon as it answers.
+pub fn router_without_data() -> Router {
+    Router::new().route("/healthz", get(alive))
+}
+
+/// Answers `ok`.
+async fn alive() -> &'static str {
+    "ok"
+}

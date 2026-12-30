@@ -74,7 +74,7 @@ through `src/background.rs`.
 - **Order:** lists sort by the time of creation. Records created at the same moment get times
   one microsecond apart, because there is no internal number to decide.
 - **Time zones** come from a copy of the time zone data in the program (`jiff`), so they no
-  longer depend on Postgres or the container. A name must match exactly. A device will ask
+  longer depend on Postgres or the container. A name must match exactly. A device asks
   the browser instead, which keeps the data out of the download.
 - **Checked against the SQL version** with random data before the switch: same lists, answers
   and errors. Known differences, all accepted: the zones `CET`, `EET`, `MET` and `WET` now have summer
@@ -113,3 +113,34 @@ through `src/background.rs`.
 - **Time zone:** that of the request, else the one the owner was in last, else UTC. Before, a
   request without a zone was in UTC, so the first page on a new device could show the wrong
   day.
+
+## Calls
+
+Chosen by the team (2026-12-30), so that the pages work the same with and without a server.
+
+- **What a call does is written once,** next to its server function, as an `Ask` (only reads),
+  a `Change` or a `Submit` (a form of the home page) from `src/tasks/calls.rs`. The server
+  runs it after the checks of the `Origin` and the session (`src/tasks/http.rs`).
+- **The protocol of the server function decides where it is answered:** in the browser,
+  `Asks`, `Changes` and `Submits` run the call on the device when the page was made for that,
+  and send it to the server otherwise. A call without a version for the device doesn't
+  compile.
+- An error is only its code in both cases, so the pages show the same texts.
+- The functions for push notifications have no version for the device: they need a server.
+
+## On a device
+
+`src/device/`, in use with `LOCAL_ONLY=true` (**not finished:** background work, backup,
+settings and starting without a connection are missing).
+
+- **One IndexedDB store** (`records` in the database `bocka`) has the text of every record
+  under `[table, key]`, the same text as on the server. A new table needs no new version of
+  the database, which old tabs could hold up.
+- **One transaction per call:** read everything, run the rules, save what changed, without
+  waiting in between. Two tabs therefore never work on the same data at once. An error or a
+  crash of the code ends the transaction without saving.
+- **The version of the records** is stored with the first change. Data of a newer version is
+  refused, not changed.
+- **Days and time zones** come from the browser, so the time zone data isn't in the download.
+- **The page is made in the browser.** The server sends the same empty document, marked with
+  `data-local`, for every page and has no data, no login and no server functions.

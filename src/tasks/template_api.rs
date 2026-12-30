@@ -12,6 +12,11 @@
 // The task template function carries the repeat and reminder fields as form fields.
 #![allow(clippy::too_many_arguments)]
 
+use super::{
+    book::{Book, Moment},
+    calls::{Ask, Change, Submit},
+    error::TaskError,
+};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -104,26 +109,28 @@ pub struct TaskChoice {
 /// Returns the active tasks (subtasks included), newest first, that can be copied
 /// into the task lines of an event template. Read-only, so no `Origin` check;
 /// without a session this is status 401 and nothing is read.
-#[server]
+#[server(protocol = crate::tasks::calls::Asks)]
 pub async fn list_task_choices() -> Result<Vec<TaskChoice>, ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::read_caller().await?;
-    caller
-        .read(|book, _| Ok(book.task_choices()))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::ask(ListTaskChoices {}).await
+}
+
+impl Ask<Vec<TaskChoice>> for ListTaskChoices {
+    fn ask(self, book: &Book, _: Moment<'_>) -> Result<Vec<TaskChoice>, TaskError> {
+        Ok(book.task_choices())
+    }
 }
 
 /// Returns all templates. Read-only, so no `Origin` check; without a session this
 /// is status 401 and nothing is read.
-#[server]
+#[server(protocol = crate::tasks::calls::Asks)]
 pub async fn list_templates() -> Result<TemplateList, ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::read_caller().await?;
-    caller
-        .read(|book, _| Ok(book.templates()))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::ask(ListTemplates {}).await
+}
+
+impl Ask<TemplateList> for ListTemplates {
+    fn ask(self, book: &Book, _: Moment<'_>) -> Result<TemplateList, TaskError> {
+        Ok(book.templates())
+    }
 }
 
 /// Creates a task from the task template `template` (a handle), with its dates
@@ -133,24 +140,27 @@ pub async fn list_templates() -> Result<TemplateList, ServerFnError> {
 /// `&error=<code>` (`template_gone` for a malformed or unknown handle). Runs the
 /// `Origin` guard first; without a valid session it writes nothing and redirects to
 /// `/login`.
-#[server]
+#[server(protocol = crate::tasks::calls::Submits)]
 pub async fn create_task_from_template(
     template: String,
     view: String,
 ) -> Result<(), ServerFnError> {
-    use crate::tasks::{http, views::View};
-    let view = View::parse(&view);
-    let Some(caller) = http::begin(&view).await else {
-        return Ok(());
-    };
-    let created = caller
-        .change(move |book, now| book.create_task_from_template(&template, now))
-        .await;
-    match created {
-        Ok(_) => leptos_axum::redirect(&format!("/?view={}&notice=from_template", view.to_value())),
-        Err(e) => http::fail(&e, &view),
+    crate::tasks::http::submit(CreateTaskFromTemplate { template, view }).await
+}
+
+impl Change<()> for CreateTaskFromTemplate {
+    fn change(self, book: &mut Book, now: Moment<'_>) -> Result<(), TaskError> {
+        let Self { template, .. } = self;
+        book.create_task_from_template(&template, now).map(drop)
     }
-    Ok(())
+}
+
+impl Submit for CreateTaskFromTemplate {
+    const NOTICE: &'static str = "&notice=from_template";
+
+    fn view(&self) -> &str {
+        &self.view
+    }
 }
 
 /// Saves a task template: a new one when `id` is empty, otherwise the template
@@ -161,7 +171,7 @@ pub async fn create_task_from_template(
 /// time, as in `create_task`, and `subtasks` the subtask texts, one per line (TK015).
 /// Returns the saved template. Runs the `Origin` guard
 /// first.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn save_task_template(
     id: String,
     text: String,
@@ -177,33 +187,63 @@ pub async fn save_task_template(
     remind_at: Option<String>,
     subtasks: Option<String>,
 ) -> Result<TaskTemplate, ServerFnError> {
-    use crate::tasks::{http, recurrence::RecurText, templates::TaskTemplateForm};
-    let caller = http::begin_api().await?;
-    let recur = RecurText::from_request(
+    crate::tasks::http::change(SaveTaskTemplate {
+        id,
+        text,
+        description,
+        due_offset,
+        start_offset,
         recur,
         recur_n,
         recur_unit,
         recur_weekday,
         recur_month,
         recur_day,
-        // A template has no last day: its dates are relative.
-        None,
-    );
-    caller
-        .change(move |book, now| {
-            let form = TaskTemplateForm {
-                text: &text,
-                description: &description,
-                due_offset: &due_offset,
-                start_offset: &start_offset,
-                recur: recur.as_fields(),
-                remind: remind_at.as_deref().unwrap_or_default(),
-                subtasks: subtasks.as_deref().unwrap_or_default(),
-            };
-            book.save_task_template(&id, &form, now.at)
-        })
-        .await
-        .map_err(http::reject)
+        remind_at,
+        subtasks,
+    })
+    .await
+}
+
+impl Change<TaskTemplate> for SaveTaskTemplate {
+    fn change(self, book: &mut Book, now: Moment<'_>) -> Result<TaskTemplate, TaskError> {
+        use crate::tasks::{recurrence::RecurText, templates::TaskTemplateForm};
+        let Self {
+            id,
+            text,
+            description,
+            due_offset,
+            start_offset,
+            recur,
+            recur_n,
+            recur_unit,
+            recur_weekday,
+            recur_month,
+            recur_day,
+            remind_at,
+            subtasks,
+        } = self;
+        let recur = RecurText::from_request(
+            recur,
+            recur_n,
+            recur_unit,
+            recur_weekday,
+            recur_month,
+            recur_day,
+            // A template has no last day: its dates are relative.
+            None,
+        );
+        let form = TaskTemplateForm {
+            text: &text,
+            description: &description,
+            due_offset: &due_offset,
+            start_offset: &start_offset,
+            recur: recur.as_fields(),
+            remind: remind_at.as_deref().unwrap_or_default(),
+            subtasks: subtasks.as_deref().unwrap_or_default(),
+        };
+        book.save_task_template(&id, &form, now.at)
+    }
 }
 
 /// Saves an event template: a new one when `id` is empty, otherwise the template
@@ -216,7 +256,7 @@ pub async fn save_task_template(
 /// with `#tag` words (design/templates.md). The phase `sub` with empty days makes a
 /// subtask of the task line before it (TK015). Returns the saved
 /// template. Runs the `Origin` guard first.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn save_event_template(
     id: String,
     name: String,
@@ -225,21 +265,37 @@ pub async fn save_event_template(
     pauses: String,
     tasks: String,
 ) -> Result<EventTemplate, ServerFnError> {
-    use crate::tasks::{http, templates::EventTemplateForm};
-    let caller = http::begin_api().await?;
-    caller
-        .change(move |book, now| {
-            let form = EventTemplateForm {
-                name: &name,
-                length: &length_days,
-                tags: &tags,
-                pauses: &pauses,
-                tasks: &tasks,
-            };
-            book.save_event_template(&id, &form, now.at)
-        })
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::change(SaveEventTemplate {
+        id,
+        name,
+        length_days,
+        tags,
+        pauses,
+        tasks,
+    })
+    .await
+}
+
+impl Change<EventTemplate> for SaveEventTemplate {
+    fn change(self, book: &mut Book, now: Moment<'_>) -> Result<EventTemplate, TaskError> {
+        use crate::tasks::templates::EventTemplateForm;
+        let Self {
+            id,
+            name,
+            length_days,
+            tags,
+            pauses,
+            tasks,
+        } = self;
+        let form = EventTemplateForm {
+            name: &name,
+            length: &length_days,
+            tags: &tags,
+            pauses: &pauses,
+            tasks: &tasks,
+        };
+        book.save_event_template(&id, &form, now.at)
+    }
 }
 
 /// Saves the current state of the task `task` (a handle) as a new task template:
@@ -247,39 +303,45 @@ pub async fn save_event_template(
 /// in the owner's zone, the active repeat rule and the reminder. The task is not
 /// changed. A malformed or unknown handle is `task_gone`; a text over 200
 /// characters is `template_text_long`. Runs the `Origin` guard first.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn save_task_as_template(task: String) -> Result<TaskTemplate, ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::begin_api().await?;
-    caller
-        .change(move |book, now| book.save_task_as_template(&task, now))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::change(SaveTaskAsTemplate { task }).await
+}
+
+impl Change<TaskTemplate> for SaveTaskAsTemplate {
+    fn change(self, book: &mut Book, now: Moment<'_>) -> Result<TaskTemplate, TaskError> {
+        let Self { task } = self;
+        book.save_task_as_template(&task, now)
+    }
 }
 
 /// Saves the event `event` (a handle) as a new event template: its name, length,
 /// tags, paused tasks and one task line per active task that is part of it. A
 /// malformed or unknown handle is `view_gone`; a name used by an event template is
 /// `template_name_taken`. Runs the `Origin` guard first.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn save_event_as_template(event: String) -> Result<EventTemplate, ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::begin_api().await?;
-    caller
-        .change(move |book, now| book.save_event_as_template(&event, now.at))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::change(SaveEventAsTemplate { event }).await
+}
+
+impl Change<EventTemplate> for SaveEventAsTemplate {
+    fn change(self, book: &mut Book, now: Moment<'_>) -> Result<EventTemplate, TaskError> {
+        let Self { event } = self;
+        book.save_event_as_template(&event, now.at)
+    }
 }
 
 /// Deletes the template `id` (a handle of either kind), for good. Unknown or
 /// malformed is `template_gone` and deletes nothing. Runs the `Origin` guard
 /// first.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn delete_template(id: String) -> Result<(), ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::begin_api().await?;
-    caller
-        .change(move |book, _| book.delete_template(&id))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::change(DeleteTemplate { id }).await
+}
+
+impl Change<()> for DeleteTemplate {
+    fn change(self, book: &mut Book, _: Moment<'_>) -> Result<(), TaskError> {
+        let Self { id } = self;
+        book.delete_template(&id)
+    }
 }

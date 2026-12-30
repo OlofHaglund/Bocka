@@ -1,5 +1,5 @@
 //! Delaying a task (TK011, `design/task-model.md` "Delaying"): the rule for the
-//! new dates. Server-only.
+//! new dates.
 
 use super::{
     error::TaskError,

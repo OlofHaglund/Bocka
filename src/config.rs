@@ -44,6 +44,12 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// `LOCAL_ONLY=true` (APP010): the server only hands out the app, and the data of each visitor
+/// is in their browser. It then needs no other setting.
+pub fn is_local_only() -> Result<bool, ConfigError> {
+    optional_bool(&|key: &str| std::env::var(key).ok(), "LOCAL_ONLY")
+}
+
 impl Config {
     /// Loads the configuration from the process environment.
     pub fn from_env() -> Result<Self, ConfigError> {

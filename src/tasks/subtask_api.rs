@@ -7,6 +7,11 @@
 //! carries only an error code and sets a matching HTTP status
 //! ([`super::http::reject`]).
 
+use super::{
+    book::{Book, Moment},
+    calls::{Ask, Change},
+    error::TaskError,
+};
 use leptos::prelude::*;
 
 use super::api::{SubtaskItem, TaskRef};
@@ -19,14 +24,16 @@ use super::api::{SubtaskItem, TaskRef};
 /// and tag rules, and the task and tag limits (`task_total`, `task_limit`,
 /// `task_rate`, `tag_limit`, ...). Runs the `Origin` guard first, then requires a
 /// session; on any error nothing is written.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn create_subtask(parent: String, title: String) -> Result<SubtaskItem, ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::begin_api().await?;
-    caller
-        .change(move |book, now| book.create_subtask(&parent, &title, now.at))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::change(CreateSubtask { parent, title }).await
+}
+
+impl Change<SubtaskItem> for CreateSubtask {
+    fn change(self, book: &mut Book, now: Moment<'_>) -> Result<SubtaskItem, TaskError> {
+        let Self { parent, title } = self;
+        book.create_subtask(&parent, &title, now.at)
+    }
 }
 
 /// Makes the task `task` (a handle) a subtask of the task `parent` (a handle), or a
@@ -39,17 +46,19 @@ pub async fn create_subtask(parent: String, title: String) -> Result<SubtaskItem
 /// subtasks. Runs the `Origin` guard first, then requires a session; the rules are
 /// checked in the same change, and on any error nothing is
 /// written.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn set_task_parent(
     task: String,
     parent: String,
 ) -> Result<Option<String>, ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::begin_api().await?;
-    caller
-        .change(move |book, _| book.set_parent(&task, &parent))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::change(SetTaskParent { task, parent }).await
+}
+
+impl Change<Option<String>> for SetTaskParent {
+    fn change(self, book: &mut Book, _: Moment<'_>) -> Result<Option<String>, TaskError> {
+        let Self { task, parent } = self;
+        book.set_parent(&task, &parent)
+    }
 }
 
 /// Returns the tasks the task `task` (a handle) could become a subtask of, newest
@@ -59,12 +68,14 @@ pub async fn set_task_parent(
 /// `subtask_recur`, a malformed, unknown or deleted handle `task_gone` (404).
 /// Read-only, so no `Origin` check; without a session this is status 401 and
 /// nothing is read.
-#[server]
+#[server(protocol = crate::tasks::calls::Asks)]
 pub async fn list_parent_candidates(task: String) -> Result<Vec<TaskRef>, ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::read_caller().await?;
-    caller
-        .read(move |book, _| book.parent_candidates(&task))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::ask(ListParentCandidates { task }).await
+}
+
+impl Ask<Vec<TaskRef>> for ListParentCandidates {
+    fn ask(self, book: &Book, _: Moment<'_>) -> Result<Vec<TaskRef>, TaskError> {
+        let Self { task } = self;
+        book.parent_candidates(&task)
+    }
 }

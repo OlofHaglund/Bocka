@@ -24,6 +24,10 @@ serde = { version = "1", features = ["derive"] }
 # Markdown descriptions (TK005): the parser only; the HTML is built as Leptos elements.
 pulldown-cmark = { version = "0.13", default-features = false }
 wasm-bindgen = { version = "0.2", optional = true }
+# The device's own data (APP010): waiting for IndexedDB, in futures that Leptos wants `Send`.
+wasm-bindgen-futures = { version = "0.4", optional = true }
+send_wrapper = { version = "0.6", features = ["futures"], optional = true }
+js-sys = { version = "0.3", optional = true }
 console_error_panic_hook = { version = "0.1", optional = true }
 argon2 = { version = "0.6.0", optional = true }
 sha2 = { version = "0.11.1", optional = true }
@@ -31,6 +35,8 @@ base64 = { version = "0.23.1", optional = true }
 getrandom = { version = "0.3", optional = true }
 # Web Push (TK006): encryption and VAPID signing build the request, reqwest sends it.
 serde_json = "1.0.157"
+# The type of a request method, in the protocols of `src/tasks/calls.rs`.
+http = "1"
 web-push-native = { version = "=0.6.0", optional = true }
 # The user guide at /doc (DOC001): its files, built by Jekyll, are served as they are.
 tower-http = { version = "0.6", features = ["fs"], optional = true }
@@ -38,7 +44,14 @@ reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-
 
 [features]
 # Browser build (WebAssembly): hydrates the server-rendered page.
-hydrate = ["leptos/hydrate", "dep:console_error_panic_hook", "dep:wasm-bindgen"]
+hydrate = [
+    "leptos/hydrate",
+    "dep:console_error_panic_hook",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:send_wrapper",
+    "dep:js-sys",
+]
 # Server build: axum and the storage.
 ssr = [
     "dep:axum",

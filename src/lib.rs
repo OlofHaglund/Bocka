@@ -12,6 +12,8 @@ pub mod app;
 pub mod auth;
 pub mod backup;
 pub mod clock;
+#[cfg(feature = "hydrate")]
+pub mod device;
 pub mod pages;
 pub(crate) mod random;
 pub mod reminders;
@@ -38,6 +40,10 @@ pub mod security_headers;
 pub fn hydrate() {
     use crate::app::App;
     console_error_panic_hook::set_once();
-    leptos::mount::hydrate_body(App);
+    if device::is_local() {
+        leptos::mount::mount_to_body(App);
+    } else {
+        leptos::mount::hydrate_body(App);
+    }
     pages::browser::register_worker();
 }

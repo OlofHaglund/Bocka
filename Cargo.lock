@@ -310,7 +310,9 @@ dependencies = [
  "console_error_panic_hook",
  "dotenvy",
  "getrandom 0.3.4",
+ "http",
  "jiff",
+ "js-sys",
  "leptos",
  "leptos_axum",
  "leptos_meta",
@@ -318,6 +320,7 @@ dependencies = [
  "pulldown-cmark",
  "redb",
  "reqwest",
+ "send_wrapper",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -325,6 +328,7 @@ dependencies = [
  "tower",
  "tower-http",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-push-native",
 ]
 

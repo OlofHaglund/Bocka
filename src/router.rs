@@ -11,7 +11,7 @@ use leptos_axum::{AxumRouteListing, LeptosRoutes, generate_route_list};
 use std::sync::LazyLock;
 
 use crate::{
-    app::{App, shell},
+    app::{App, local_shell, shell},
     auth::{
         middleware::{BODY_LIMIT_BYTES, session_layer},
         service::AuthState,
@@ -23,6 +23,28 @@ use crate::{
 /// stops data loading in the whole process, and a page rendered at that moment never
 /// completes (`design/conventions.md`, "Generating the route list").
 static ROUTES: LazyLock<Vec<AxumRouteListing>> = LazyLock::new(|| generate_route_list(App));
+
+/// Builds the router of a server without data (APP010): the same page for every path of the
+/// app, the static files, the user guide and `/healthz`. There are no server functions, no
+/// login and nothing is stored.
+pub fn build_local(leptos_options: LeptosOptions) -> Router {
+    let site_root = leptos_options.site_root.clone();
+    Router::new()
+        .leptos_routes(&leptos_options, ROUTES.clone(), {
+            let leptos_options = leptos_options.clone();
+            move || local_shell(leptos_options.clone())
+        })
+        .route_service(
+            &leptos_axum::site_pkg_dir_service_route_path(&leptos_options),
+            leptos_axum::site_pkg_dir_service(&leptos_options),
+        )
+        .fallback(leptos_axum::file_and_error_handler(local_shell))
+        .with_state(leptos_options)
+        .layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES))
+        .merge(docs::router(&site_root))
+        .merge(health::router_without_data())
+        .layer(from_fn(security_headers::layer))
+}
 
 /// Builds the router: pages, server functions, static files, backup and restore, the
 /// user guide and `/healthz`, with the session layer, the body limit and the security headers.

@@ -3,8 +3,8 @@
 //! The modules named `*_api` and [`api`] hold the server functions the pages call, and
 //! compile for the server and the browser, like the input rules ([`validation`], [`tags`],
 //! [`recurrence`], [`phases`], [`actions`], [`timers`], [`subtasks`]), the [`views`] and the
-//! texts of error codes ([`messages`]). The rest is server-only: [`mod@book`] has the data
-//! and what can be done with it, [`custom_views`], [`events`], [`templates`] and [`delay`]
+//! texts of error codes ([`messages`]). [`mod@book`] has the data
+//! and what can be done with it, [`calls`] what each server function does, [`custom_views`], [`events`], [`templates`] and [`delay`]
 //! more rules, and [`http`] the way from a request to the book.
 
 pub mod action_api;
@@ -29,6 +29,7 @@ pub mod view_api;
 pub mod views;
 
 pub mod book;
+pub mod calls;
 pub mod completed_api;
 pub mod custom_views;
 pub mod delay;

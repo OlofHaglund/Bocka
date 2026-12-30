@@ -5,6 +5,11 @@
 //! `list_completed` is read-only; the others run the `Origin` guard and check the
 //! session before they read or write anything.
 
+use super::{
+    book::{Book, Moment},
+    calls::{Ask, Change},
+    error::TaskError,
+};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -44,36 +49,41 @@ pub struct CompletedList {
 
 /// Returns the completed tasks for the settings. Read-only, so no `Origin` check;
 /// without a session this is status 401 and nothing is read.
-#[server]
+#[server(protocol = crate::tasks::calls::Asks)]
 pub async fn list_completed() -> Result<CompletedList, ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::read_caller().await?;
-    caller
-        .read(|book, now| Ok(book.completed_list(now)))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::ask(ListCompleted {}).await
+}
+
+impl Ask<CompletedList> for ListCompleted {
+    fn ask(self, book: &Book, now: Moment<'_>) -> Result<CompletedList, TaskError> {
+        Ok(book.completed_list(now))
+    }
 }
 
 /// Sets how long completed tasks are kept: `month` or `never` (else `keep_invalid`).
 /// Choosing `month` holds the removal back 24 hours. Runs the `Origin` guard first.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn set_keep_completed(keep: String) -> Result<(), ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::begin_api().await?;
-    caller
-        .change(move |book, now| book.set_keep_completed(&keep, now.at))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::change(SetKeepCompleted { keep }).await
+}
+
+impl Change<()> for SetKeepCompleted {
+    fn change(self, book: &mut Book, now: Moment<'_>) -> Result<(), TaskError> {
+        let Self { keep } = self;
+        book.set_keep_completed(&keep, now.at)
+    }
 }
 
 /// Unchecks the task `task` from the list, with the rules of the checkbox (the limit
 /// of open tasks, a repeating task's undo). Runs the `Origin` guard first.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn reopen_task(task: String) -> Result<(), ServerFnError> {
-    use crate::tasks::http;
-    let caller = http::begin_api().await?;
-    caller
-        .change(move |book, now| book.uncheck_task(&task, now))
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::change(ReopenTask { task }).await
+}
+
+impl Change<()> for ReopenTask {
+    fn change(self, book: &mut Book, now: Moment<'_>) -> Result<(), TaskError> {
+        let Self { task } = self;
+        book.uncheck_task(&task, now)
+    }
 }

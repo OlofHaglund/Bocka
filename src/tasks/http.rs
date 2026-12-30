@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, header};
 
 use super::{
     book::{self, Book, Moment, zone::Zone},
+    calls::{Ask, Change, Submit, target},
     error::TaskError,
     timezone,
     views::View,
@@ -108,7 +109,7 @@ pub async fn caller() -> Result<Caller, TaskError> {
 /// Starts a state-changing form action (see [`caller`]). On failure the redirect
 /// is already set (`?error=origin`, or `/login` without a valid session) and
 /// nothing may be written, so the function just returns.
-pub async fn begin(view: &View) -> Option<Caller> {
+async fn begin<C: Submit>(view: &View) -> Option<Caller> {
     match caller().await {
         Ok(caller) => Some(caller),
         Err(TaskError::Unauthenticated) => {
@@ -116,7 +117,7 @@ pub async fn begin(view: &View) -> Option<Caller> {
             None
         }
         Err(e) => {
-            fail(&e, view);
+            finish::<C>(view, Some(e));
             None
         }
     }
@@ -187,17 +188,55 @@ async fn request_zone() -> Option<Zone> {
     cookie_zone(&headers)
 }
 
-/// Redirects back to the view: `/?view=<canonical>`.
-pub fn done(view: &View) {
-    leptos_axum::redirect(&format!("/?view={}", view.to_value()));
+/// Answers a call that only reads.
+pub async fn ask<C, O>(call: C) -> Result<O, ServerFnError>
+where
+    C: Ask<O> + Send + 'static,
+    O: Send + 'static,
+{
+    let caller = read_caller().await?;
+    let answer = caller.read(move |book, now| call.ask(book, now)).await;
+    answer.map_err(reject)
 }
 
-/// Redirects to `/?view=<canonical>&error=<code>`; internal details are logged
-/// only. Request values (title, dates, handle, the raw view) are never part of
-/// the URL.
-pub fn fail(err: &TaskError, view: &View) {
-    if let TaskError::Internal(detail) = err {
+/// [`ask`], and remembers the time zone of the page ([`Caller::remember_zone`]).
+pub async fn ask_from_page<C, O>(call: C) -> Result<O, ServerFnError>
+where
+    C: Ask<O> + Send + 'static,
+    O: Send + 'static,
+{
+    let caller = read_caller().await?;
+    caller.remember_zone().await;
+    let answer = caller.read(move |book, now| call.ask(book, now)).await;
+    answer.map_err(reject)
+}
+
+/// Runs a call that changes something, after the checks of [`caller`].
+pub async fn change<C, O>(call: C) -> Result<O, ServerFnError>
+where
+    C: Change<O> + Send + 'static,
+    O: Send + 'static,
+{
+    let caller = begin_api().await?;
+    let answer = caller.change(move |book, now| call.change(book, now)).await;
+    answer.map_err(reject)
+}
+
+/// Runs a call of a form on the home page and redirects to its view, also after an error.
+pub async fn submit<C: Submit + Send + 'static>(call: C) -> Result<(), ServerFnError> {
+    let view = View::parse(call.view());
+    let Some(caller) = begin::<C>(&view).await else {
+        return Ok(());
+    };
+    let result = caller.change(move |book, now| call.change(book, now)).await;
+    finish::<C>(&view, result.err());
+    Ok(())
+}
+
+/// Redirects after a form; internal details of an error are logged only.
+fn finish<C: Submit>(view: &View, error: Option<TaskError>) {
+    if let Some(TaskError::Internal(detail)) = &error {
         warn!("task internal error: {detail}");
     }
-    leptos_axum::redirect(&format!("/?view={}&error={}", view.to_value(), err.code()));
+    leptos_axum::redirect(&target::<C>(view, error.as_ref()));
 }

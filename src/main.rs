@@ -26,13 +26,27 @@ fn main() {
 #[cfg(feature = "ssr")]
 async fn serve() {
     use bocka::auth::service::AuthState;
-    use bocka::{background, config::Config, reminders, storage::file::Storage};
+    use bocka::{
+        background,
+        config::{self, Config},
+        reminders,
+        storage::file::Storage,
+    };
     use leptos::logging::log;
     use leptos::prelude::*;
-    use std::net::SocketAddr;
 
     // A missing .env is fine: in Kubernetes the variables come from Secrets.
     let _ = dotenvy::dotenv();
+    let is_local =
+        config::is_local_only().unwrap_or_else(|err| panic!("configuration error: {err}"));
+    if is_local && std::env::args().len() < 2 {
+        let options = get_configuration(None).expect("invalid Leptos configuration");
+        let options = options.leptos_options;
+        let addr = options.site_addr;
+        log!("without data: tasks stay in the browser of each visitor");
+        listen(addr, bocka::router::build_local(options)).await;
+        return;
+    }
     let config = Config::from_env().unwrap_or_else(|err| panic!("configuration error: {err}"));
 
     // Subcommands (AU008) work on the existing data and never start the server.
@@ -62,6 +76,14 @@ async fn serve() {
         .unwrap_or_else(|err| panic!("cannot prepare authentication: {err}"));
     let app = bocka::router::build(auth_state, leptos_options);
 
+    listen(addr, app).await;
+}
+
+/// Serves `app` at `addr` until the server is told to stop.
+#[cfg(feature = "ssr")]
+async fn listen(addr: std::net::SocketAddr, app: axum::Router) {
+    use leptos::logging::log;
+    use std::net::SocketAddr;
     log!("listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
