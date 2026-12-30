@@ -81,31 +81,18 @@ the gear icon; `/password` redirects to `/settings`.
 
 ## Visual style
 
-Uses the system font and no images or external resources.
-
-| Token | Value | Use |
-|---|---|---|
-| Background | `#f5f5f7` | page |
-| Surface | `#ffffff`, 1px `#d0d0d7` border, 8px radius | card |
-| Text | `#1d1d1f` | body |
-| Muted | `#5f5f6a` | hints, footer |
-| Primary | `#2457c5`, hover `#1b4399`, white text | button, links |
-| Error | `#b3261e` on `#fdecea` | error banner |
-| Focus | 2px `#2457c5` outline, 2px offset | all controls |
-
-Spacing is in steps of 0.5rem. Inputs and the button are at least 2.75rem
-high (touch target).
+See [visual-design.md](visual-design.md). One card on the grey of the left pane, with the app's name and the tick. No external resources.
 
 ## Accessibility
 
 - Every input has a visible `<label for>`; hints are linked with
   `aria-describedby`.
 - The error banner has `role="alert"`, so screen readers announce it.
-- Contrast meets WCAG AA (all text colours above are at least 4.5:1 on their
+- Contrast meets WCAG AA (all text colours are at least 4.5:1 on their
   background).
 - Fully usable by keyboard; the focus outline is never removed.
 
 ## Details
 
 - Change password checks the session, the rules for the new password, the throttle and then the current password. Only a wrong current password, a wrong login and a refused setup count as failures.
-- If the server can't look up whether setup is done, it acts as if it is, so a storage error never opens `/setup`. Before setup only `/setup`, `/healthz`, `/pkg/` and `/api/` can be reached.
+- If the server can't look up whether setup is done, it acts as if it is, so a storage error never opens `/setup`. Before setup only `/setup`, `/healthz`, `/pkg/`, `/api/` and the files of the installed app ([pwa.md](pwa.md)) can be reached.

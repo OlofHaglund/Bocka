@@ -160,7 +160,7 @@ export function set_theme(value) {
   const bars = document.querySelectorAll('meta[name="theme-color"]');
   bars.forEach((bar, i) => {
     const dark = value === 'dark' || (value === 'system' && i === 1);
-    bar.setAttribute('content', dark ? '#131316' : '#f5f5f7');
+    bar.setAttribute('content', dark ? '#17191c' : '#ffffff');
   });
 }
 export function document_theme() {

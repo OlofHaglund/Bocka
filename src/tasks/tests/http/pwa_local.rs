@@ -26,10 +26,12 @@ fn the_fixed_files_are_the_apps_own() {
         "'/manifest.webmanifest'",
         "'/icons/icon.svg'",
         "'/icons/apple-touch-icon.png'",
+        "'/fonts/familjen-grotesk-latin.woff2'",
+        "'/fonts/familjen-grotesk-latin-ext.woff2'",
         "'/pkg/bocka.css'",
     ];
     assert_eq!(files, expected);
-    for file in &expected[2..6] {
+    for file in &expected[2..8] {
         assert!(!public(file.trim_matches('\'')).is_empty(), "{file}");
     }
 }

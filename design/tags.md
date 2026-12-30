@@ -63,7 +63,7 @@ The rest was chosen by the team:
 
 - `#` stays where text is typed: a chosen suggestion completes the field to `#` + name, and the fields of templates and actions show the text as typed.
 - Texts with tag words that are only listed (task templates, the create form's template menu, "Choose tasks", the tasks of a template in the create-event dialog) show the title followed by the tags. The question before a template is deleted shows only the title.
-- A tag next to other text has a thin outline (`.task-tag`), so it can be told from the title. So does a pinned tag in the pane, because views and events are pinned in the same list.
+- A tag next to other text is a grey pill (`.task-tag`), so it can be told from the title. So does a pinned tag in the pane, because views and events are pinned in the same list.
 
 ## Sub tags (TA003)
 
