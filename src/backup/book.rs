@@ -10,6 +10,7 @@ use super::{
     instant, v1,
 };
 use crate::{
+    clock::DAY,
     storage::Write,
     tasks::{
         actions::{Action, Trigger},
@@ -17,8 +18,8 @@ use crate::{
             Book, Moment, new_handle,
             records::{
                 CustomView, DELETED_TASKS, EVENT_TEMPLATES, EVENTS, Event, EventTemplate,
-                NOTIFICATIONS, Repeat, TAGS, TASK_TEMPLATES, TASKS, Tag, Task, TaskTemplate, Timer,
-                VIEWS,
+                NOTIFICATIONS, Repeat, SETTINGS, SETTINGS_ID, TAGS, TASK_TEMPLATES, TASKS, Tag,
+                Task, TaskTemplate, Timer, VIEWS,
             },
         },
         error::TaskError,
@@ -306,8 +307,9 @@ fn time(text: Option<&String>) -> Option<i64> {
 
 /// Replaces all tasks, tags, views, events and templates with those of a checked file, and
 /// forgets the deleted tasks and waiting notifications. The password, logins, push
-/// subscriptions and settings stay. The old records are not read, so this also helps when one
-/// is damaged. Reminders that have passed are not sent. Returns the counts before and after.
+/// subscriptions and settings stay, but no completed task is removed for a day. The old
+/// records are not read, except the settings, so this also helps when one is damaged.
+/// Reminders that have passed are not sent. Returns the counts before and after.
 pub fn restore(
     tx: &mut impl Write,
     checked: &Checked,
@@ -329,6 +331,11 @@ pub fn restore(
     insert_views_and_events(&mut book, checked, now.at);
     insert_templates(&mut book, checked, now.at);
     book.save(tx)?;
+    // The file doesn't say whether completed tasks were to be kept: leave time to choose
+    // that before the old ones in it are removed for good (TK016).
+    let mut settings = tx.get(&SETTINGS, SETTINGS_ID)?.unwrap_or_default();
+    settings.cleanup_after = settings.cleanup_after.max(Some(now.at + DAY));
+    tx.put(&SETTINGS, SETTINGS_ID, &settings)?;
     Ok((before, Counts::of(checked)))
 }
 

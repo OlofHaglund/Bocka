@@ -50,6 +50,8 @@ Open Bocka and choose a password at once: until you do, anyone who can reach it 
 
 Check that your tasks are there.
 
+**Did you keep all completed tasks in the old version?** Choose **Never remove** under **Settings → Keep completed tasks** again within 24 hours. After that, tasks you completed more than a month ago are removed.
+
 ## 5. Remove the old database
 
 When everything has worked for a while, delete the old volume. This can't be undone.

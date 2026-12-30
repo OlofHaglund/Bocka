@@ -19,7 +19,7 @@ use crate::{
         format::parse,
         instant::parse_exact,
     },
-    clock::SECOND,
+    clock::{DAY, SECOND},
     storage::{
         Read, ReadText, StorageError, Write, WriteText,
         file::{Reading, Storage, Writing},
@@ -254,6 +254,13 @@ const KEPT: [(&str, &str, &str); 5] = [
 const SETTINGS_TEXT: &str =
     r#"{"time_zone":"Europe/Stockholm","keep_completed":true,"cleanup_after":77}"#;
 
+/// [`SETTINGS_TEXT`] after a restore at [`NOW`]: only the wait for the removal of old
+/// completed tasks is another one, until a day later.
+fn settings_after() -> String {
+    let after = format!("\"cleanup_after\":{}", NOW * SECOND + DAY);
+    SETTINGS_TEXT.replace("\"cleanup_after\":77", &after)
+}
+
 /// Adds [`KEPT`] and [`SETTINGS_TEXT`].
 fn put_kept(tx: &mut impl Write) {
     for (table, key, text) in KEPT {
@@ -263,14 +270,14 @@ fn put_kept(tx: &mut impl Write) {
         .unwrap();
 }
 
-/// Checks that [`KEPT`] and [`SETTINGS_TEXT`] are there as they were.
-fn assert_kept(tx: &impl Read) {
+/// Checks that [`KEPT`] is there as it was, and that the settings are exactly `settings`.
+fn assert_kept(tx: &impl Read, settings: &str) {
     for (table, key, text) in KEPT {
         let expected = [(key.to_owned(), text.to_owned())];
         assert_eq!(tx.all_texts(table).unwrap(), expected, "{table}");
     }
-    let settings = tx.get_text(SETTINGS.name(), "settings").unwrap();
-    assert_eq!(settings.as_deref(), Some(SETTINGS_TEXT));
+    let found = tx.all_texts(SETTINGS.name()).unwrap();
+    assert_eq!(found, [("settings".to_owned(), settings.to_owned())]);
 }
 
 /// No secret, address, device, running timer, waiting notification or deleted task is in the
@@ -359,7 +366,7 @@ async fn damaged() -> Storage {
 }
 
 /// A restore replaces everything, also what can't be read, and keeps the password, logins,
-/// devices, keys and settings.
+/// devices, keys and settings, except for the wait before old completed tasks are removed.
 #[tokio::test]
 async fn a_restore_replaces_the_data_and_nothing_else() {
     let storage = damaged().await;
@@ -372,7 +379,7 @@ async fn a_restore_replaces_the_data_and_nothing_else() {
     assert_eq!(before, [1; 4]);
     assert_eq!((after.tasks, after.tags, after.views), (4, 3, 2));
     let look = |tx: &Reading| {
-        assert_kept(tx);
+        assert_kept(tx, &settings_after());
         for table in REPLACED {
             let left = tx.get_text(table, "old").unwrap();
             assert_eq!(left, None, "{table}");
@@ -419,10 +426,12 @@ impl WriteText for Failing<'_> {
     }
 }
 
-/// When writing fails at any record, the restore says so and the old data stays.
+/// When writing fails at any record, the restore says so and the old data stays, with the
+/// settings.
 #[tokio::test]
 async fn a_failed_restore_changes_nothing() {
-    let records = 4 + 3 + 2 + 1 + 1 + 1;
+    // Those of the file, and the settings.
+    let records = 4 + 3 + 2 + 1 + 1 + 1 + 1;
     for left in 0..=records {
         let storage = damaged().await;
         let work = move |tx: &mut Writing| {
@@ -437,7 +446,8 @@ async fn a_failed_restore_changes_nothing() {
             assert!(matches!(error, TaskError::Internal(_)));
         }
         let look = move |tx: &Reading| {
-            assert_kept(tx);
+            let after = settings_after();
+            assert_kept(tx, if is_saved { &after } else { SETTINGS_TEXT });
             for table in REPLACED {
                 let old = tx.get_text(table, "old").unwrap();
                 assert_eq!(old.is_none(), is_saved, "{table} after {left} records");
@@ -446,6 +456,74 @@ async fn a_failed_restore_changes_nothing() {
         };
         storage.read(look).await.unwrap();
     }
+}
+
+/// A file with a task and its subtask that were completed long ago, and an open task.
+fn file_with_old() -> Value {
+    let task = |n: u32, title: &str, fields: Value| {
+        let mut task = json!({"id": id(n), "title": title});
+        let all = task.as_object_mut().unwrap();
+        all.extend(fields.as_object().unwrap().clone());
+        task
+    };
+    let old = "2026-01-02T10:00:00Z";
+    file(json!({"tasks": [
+        task(1, "old", json!({"completed_at": old})),
+        task(2, "old part", json!({"completed_at": old, "parent": id(1)})),
+        task(3, "open", json!({})),
+    ]}))
+}
+
+/// Seconds in a day, as the times of [`Steps`] are in seconds.
+const DAY_SECONDS: i64 = DAY / SECOND;
+
+/// The old completed tasks of a file are not removed during the first 24 hours (TK016): the
+/// file doesn't say whether the owner wanted to keep them. Then they go. This is also so where
+/// nothing was ever set, and each restore starts the wait again.
+#[test]
+fn old_completed_tasks_of_a_file_stay_for_a_day() {
+    let mut owner = Steps::new();
+    assert_eq!(owner.book().settings().cleanup_after, None);
+    for restored_at in [NOW, NOW + 10 * DAY_SECONDS] {
+        owner.restore(&checked(&file_with_old()), restored_at);
+        let end = restored_at + DAY_SECONDS;
+        assert_eq!(owner.book().settings().cleanup_after, Some(end * SECOND));
+        assert!(!owner.book().settings().keep_completed);
+        for at in [restored_at, restored_at + 3600, end - 1] {
+            assert_eq!(owner.done(Change::RemoveOld, at), "0", "{}", end - at);
+        }
+        assert_eq!(owner.book().tasks.len(), 3);
+        assert_eq!(owner.done(Change::RemoveOld, end), "2");
+        assert_eq!(owner.task("open").title, "open");
+        assert_eq!(owner.book().tasks.len(), 1);
+    }
+}
+
+/// "Never remove", chosen within that day, keeps them for good.
+#[test]
+fn never_remove_within_the_day_keeps_the_tasks_of_a_file() {
+    let mut owner = Steps::new();
+    owner.restore(&checked(&file_with_old()), NOW);
+    let end = NOW + DAY_SECONDS;
+    owner.done(Change::Keep("never"), end - 1);
+    for at in [end - 1, end, end + 400 * DAY_SECONDS] {
+        assert_eq!(owner.done(Change::RemoveOld, at), "0");
+    }
+    assert_eq!(owner.book().tasks.len(), 3);
+}
+
+/// A wait that ends later than a day after the restore is not made shorter.
+#[test]
+fn a_restore_does_not_shorten_a_longer_wait() {
+    let mut owner = Steps::new();
+    // The clock of the server was an hour ahead when "One month" was chosen again.
+    owner.done(Change::Keep("never"), NOW + 3600);
+    owner.done(Change::Keep("month"), NOW + 3600);
+    owner.restore(&checked(&file_with_old()), NOW);
+    let end = NOW + 3600 + DAY_SECONDS;
+    assert_eq!(owner.book().settings().cleanup_after, Some(end * SECOND));
+    assert_eq!(owner.done(Change::RemoveOld, end - 1), "0");
+    assert_eq!(owner.done(Change::RemoveOld, end), "2");
 }
 
 /// Parents of tags that the file doesn't have are made once, spelled as in the first tag that

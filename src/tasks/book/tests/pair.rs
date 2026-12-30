@@ -30,6 +30,7 @@ use super::{
 };
 use crate::{
     backup::{self, check::Checked},
+    clock,
     storage::memory::Memory,
 };
 
@@ -620,6 +621,12 @@ impl Steps {
             before.notifications.remove(&id);
         }
         forget_ended_pauses(&mut before, |_| true);
+        // No old completed task is removed for a day; a longer wait stays.
+        let mut settings = before.settings();
+        settings.cleanup_after = settings
+            .cleanup_after
+            .max(Some(now * clock::SECOND + clock::DAY));
+        before.set_settings(settings);
         assert_same(&before, &self.book(), "after a restore");
         let text = |json: &[u8]| String::from_utf8(json.to_owned()).unwrap();
         assert_eq!(text(&self.export(now)), text(&file));

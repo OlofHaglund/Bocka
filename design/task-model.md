@@ -131,7 +131,9 @@ the team:
   backup or change the setting. A new instance has nothing old.
 - The setting is in the settings record (`Settings::keep_completed`) and not in the backup: a restore keeps
   the setting of the instance it is restored into, and old completed tasks in the file
-  are removed at the next run.
+  are removed at the first run a day later. The wait (since 0.5.0) is there because
+  everyone moves from 0.4.0 with a backup, and the new instance doesn't know about a
+  "Never remove" of the old one.
 - The list follows the rule, not what is stored: during the 24-hour wait, tasks older
   than a month are still stored but not listed, and old completed subtasks kept by
   their parent are not listed either. The month is counted in UTC; the day shown

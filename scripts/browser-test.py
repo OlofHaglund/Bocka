@@ -4330,6 +4330,28 @@ def backup(t):
             b.wait("its tag", "paneTag('from-there')")
             if same_backup(t.new_backup()) != same_backup(theirs):
                 raise CheckFailed("the backup after the restore is another one")
+    with t.step("an old completed task of a restored file stays for a day, so Never remove can be chosen (TK016)"):
+        file = json.loads(first)
+        file["tasks"].append(file["tasks"][0] | {"id": secrets_uuid(), "title": "Done long ago",
+                                                 "completed_at": "2020-01-02T10:00:00Z"})
+        t.restore(json.dumps(file))
+        b.wait_path("/settings[?]notice=restored&.*")
+
+        def after_cleanup():
+            """The records after the background work of a new visit. Its first pass removes
+            old completed tasks and, in the same transaction, waiting notifications."""
+            t.away()
+            t.data.put(["notifications", "x"], '{"title": "x", "body": "", "created_at": 1}')
+            b.go()
+            b.wait("the background work", f"{RECORDS}.then((all) => !all['notifications x'])")
+            return "".join(t.records().values())
+
+        if "Done long ago" not in after_cleanup():
+            raise CheckFailed("the task was removed at once")
+        # The same with the day over: so the pass above was one that removes.
+        t.data.change("(record, key) => { if (key[0] === 'settings') record.cleanup_after = 1; }")
+        if "Done long ago" in after_cleanup():
+            raise CheckFailed("the task is still there after the wait")
 
 
 def same_backup(text):
