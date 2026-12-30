@@ -125,6 +125,9 @@ impl Book {
         now: i64,
     ) -> Result<Vec<String>, TaskError> {
         let spellings: Vec<&str> = names.iter().map(String::as_str).collect();
+        if self.is_merging {
+            self.note_aliases(&spellings)?;
+        }
         let missing = self.missing_tags(&spellings);
         if !missing.is_empty() {
             self.check_new_tags(missing.len(), now)?;
@@ -136,10 +139,28 @@ impl Book {
                 created_at,
                 pinned_at: None,
             };
-            self.tags.insert(&new_handle()?, tag);
+            self.tags.insert(&new_handle("tag", &name_key(name))?, tag);
         }
         let ids = names.iter().map(|name| self.tag_by_key(&name_key(name)));
         Ok(ids.flatten().map(str::to_owned).collect())
+    }
+
+    /// Notes for each tag of `names` that exists, parents included, the handle it would have
+    /// got as a new one: a device that didn't have it gave it that (`design/sync.md`).
+    fn note_aliases(&mut self, names: &[&str]) -> Result<(), TaskError> {
+        let mut keys: Vec<String> = names
+            .iter()
+            .flat_map(|name| ancestor_names(name).into_iter().chain([*name]))
+            .map(name_key)
+            .collect();
+        keys.sort();
+        keys.dedup();
+        for key in keys {
+            if let Some(id) = self.tag_by_key(&key).map(str::to_owned) {
+                self.tag_aliases.push((new_handle("tag", &key)?, id));
+            }
+        }
+        Ok(())
     }
 
     /// The tags to create so that all of `names` exist, parents included and before their sub
@@ -164,13 +185,13 @@ impl Book {
 
     /// Checks that `count` more tags may be created now.
     fn check_new_tags(&self, count: usize, now: i64) -> Result<(), TaskError> {
-        if self.tags.len() + count > MAX_TAGS as usize {
+        if self.counted(self.tags.len() + count) > MAX_TAGS as usize {
             leptos::logging::warn!("tag limit reached");
             return Err(TagError::Limit.into());
         }
         let since = now - TAG_RATE_WINDOW_SECS * SECOND;
         let recent = self.tags.iter().filter(|(_, tag)| tag.created_at > since);
-        if recent.count() + count > MAX_NEW_TAGS_PER_WINDOW as usize {
+        if !self.is_merging && recent.count() + count > MAX_NEW_TAGS_PER_WINDOW as usize {
             leptos::logging::warn!("tag rate limit hit");
             return Err(TagError::Rate.into());
         }
@@ -187,7 +208,12 @@ impl Book {
         names: &[String],
         now: i64,
     ) -> Result<(), TaskError> {
-        let mut wanted: BTreeSet<String> = self.find_tags(handles)?.into_iter().collect();
+        // A tag that was deleted meanwhile must not cost the task of another device.
+        let is_kept = |handle: &&String| {
+            !self.is_merging || parse_handle(handle).is_some_and(|id| self.tags.get(&id).is_some())
+        };
+        let handles: Vec<String> = handles.iter().filter(is_kept).cloned().collect();
+        let mut wanted: BTreeSet<String> = self.find_tags(&handles)?.into_iter().collect();
         let current = self.tasks.get(id).ok_or(TaskError::Gone)?;
         wanted.extend(current.tags.iter().cloned());
         // Counted before anything is created, so this error comes before the tag limits.
@@ -203,7 +229,7 @@ impl Book {
                 }
             }
         }
-        if wanted.len() + new_keys.len() > TAGS_PER_TASK {
+        if self.counted(wanted.len() + new_keys.len()) > TAGS_PER_TASK {
             return Err(TagError::Count.into());
         }
         wanted.extend(self.find_or_create_tags(names, now)?);

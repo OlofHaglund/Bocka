@@ -37,7 +37,7 @@ pub(super) async fn seed_tags(storage: &Storage, n: i64, prefix: &str) {
                 created_at: hour_ago,
                 pinned_at: None,
             };
-            book.tags.insert(&new_handle().unwrap(), tag);
+            book.tags.insert(&new_handle("test", "").unwrap(), tag);
         }
     })
     .await;

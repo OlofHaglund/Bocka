@@ -1,5 +1,5 @@
-// Service worker of a Bocka without a server (LOCAL_ONLY, APP010): the app opens
-// without a connection. It stores the app's own files, never a task: those are in
+// Stores the app's files so that it opens without a connection (APP010). The service
+// worker of a Bocka without a server (LOCAL_ONLY); with one, sw.js includes it. It stores the app's own files, never a task: those are in
 // IndexedDB, which this file does not touch.
 'use strict';
 
@@ -32,7 +32,7 @@ self.addEventListener('activate', (event) => {
 });
 
 // A page that runs sends the addresses of the files it runs with. All are fetched
-// again and stored at once or not at all (`addAll`), so the stored files always
+// again and stored only when all have arrived, so the stored files always
 // belong to the same version.
 self.addEventListener('message', (event) => {
   if (!Array.isArray(event.data)) return;
@@ -44,7 +44,13 @@ self.addEventListener('message', (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE);
-      await cache.addAll([...files].map((path) => new Request(path, { cache: 'no-cache' })));
+      const fresh = await Promise.all([...files].map(async (path) => {
+        const answer = await fetch(new Request(path, { cache: 'no-cache' }));
+        // Without a session the home page leads to the login page.
+        if (!answer.ok || answer.redirected) throw new Error(path);
+        return [path, answer];
+      }));
+      for (const [path, answer] of fresh) await cache.put(path, answer);
       for (const stored of await cache.keys()) {
         if (!files.has(new URL(stored.url).pathname)) await cache.delete(stored);
       }
@@ -58,6 +64,7 @@ function storedName(request) {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return null;
   if (request.mode !== 'navigate') return url.pathname;
+  if (url.pathname === '/settings/backup.json') return null; // a download
   const isGuide = url.pathname === '/doc' || url.pathname.startsWith('/doc/');
   return isGuide ? OFFLINE_PAGE : HOME;
 }

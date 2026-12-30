@@ -26,13 +26,14 @@ use super::{
     notifications::NotificationsSection,
     old_events::OldEventsSection,
     pinning::{PinError, Pinning},
+    sync_notice::{LogoutForm, SyncNotice, SyncSection},
     tag_dialogs::{TagDialog, TagDialogState},
     template_menu::{TemplateSavedBanner, TemplateSaving},
     view_dialog::{ViewDialog, ViewDialogState},
 };
 use crate::{
     auth::{
-        api::{ChangePassword, Logout, LogoutOthers},
+        api::{ChangePassword, LogoutOthers},
         messages::notice_message,
     },
     tasks::{api::list_tasks, messages::task_error_message},
@@ -94,21 +95,6 @@ fn ErrorNotice() -> impl IntoView {
         query.read().get("error").map(|code| {
             view! { <p class="error-banner" role="alert">{task_error_message(&code)}</p> }
         })
-    }
-}
-
-/// Backup (APP001): a link that downloads `/settings/backup.json`. `download` and
-/// `rel="external"` keep the client-side router from handling the click.
-#[component]
-fn BackupSection() -> impl IntoView {
-    view! {
-        <section aria-labelledby="backup-heading">
-            <h2 id="backup-heading">"Backup"</h2>
-            <p>"Download all tasks, tags, views and events as a JSON file."</p>
-            <a class="button-link" href="/settings/backup.json" download rel="external">
-                "Download backup"
-            </a>
-        </section>
     }
 }
 
@@ -201,13 +187,11 @@ fn ThemeSection() -> impl IntoView {
     }
 }
 
-/// Log out (APP004): the `logout` function behind a button, which ends only this
-/// device's session, and "Log out on all other devices" (`logout_others`). The
-/// forms carry this browser's push address: the first removes its subscription, the
-/// second keeps only that one.
+/// Log out (APP004): this device ([`LogoutForm`]), and "Log out on all other devices"
+/// (`logout_others`). Both send this browser's push address: the first removes its
+/// subscription, the second keeps only that one.
 #[component]
 fn LogoutSection() -> impl IntoView {
-    let action = ServerAction::<Logout>::new();
     let others = ServerAction::<LogoutOthers>::new();
     let endpoint = RwSignal::new(String::new());
     Effect::new(move |_| {
@@ -220,13 +204,9 @@ fn LogoutSection() -> impl IntoView {
     view! {
         <section aria-labelledby="logout-heading">
             <h2 id="logout-heading">"Log out"</h2>
-            <ActionForm action=action>
-                <p>"Log out on this device. Its notifications stop until you log in again."</p>
-                <input type="hidden" name="endpoint" prop:value=move || endpoint.get()/>
-                <button type="submit" disabled=move || action.pending().get()>"Log out"</button>
-            </ActionForm>
+            <LogoutForm endpoint=endpoint/>
             <ActionForm action=others>
-                <p>"Lost a device? Log out everywhere except here. The other devices also stop getting notifications."</p>
+                <p>"Lost a device? Log out everywhere except here. The other devices also stop getting notifications, and delete their copy of your tasks the next time they reach the server."</p>
                 <input type="hidden" name="endpoint" prop:value=move || endpoint.get()/>
                 <button type="submit" class="secondary" disabled=move || others.pending().get()>
                     "Log out on all other devices"
@@ -287,6 +267,7 @@ pub fn SettingsPage() -> impl IntoView {
             </Transition>
             <div class="task-page settings-page">
                 <div class="pane-bar"><MenuButton menu_open=menu_open/></div>
+                <SyncNotice/>
                 <Notice/>
                 <ErrorNotice/>
                 <h1>"Settings"</h1>
@@ -294,7 +275,8 @@ pub fn SettingsPage() -> impl IntoView {
                     view! { <PlaceSection/><LocalBackupSection/><LocalRestoreSection/> }.into_any()
                 } else {
                     view! {
-                        <BackupSection/>
+                        <SyncSection/>
+                        <LocalBackupSection/>
                         <RestoreSection/>
                         <PasswordSection/>
                         <NotificationsSection/>

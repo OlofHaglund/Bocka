@@ -37,8 +37,12 @@ pub fn start() {
     set_interval(pass, INTERVAL);
 }
 
-/// One pass.
+/// One pass. With a server, that one ends the timers and removes what is old
+/// (`design/sync.md` "When a device syncs").
 async fn pass() -> Result<(), TaskError> {
+    if !super::is_local() {
+        return super::sync::if_due().await;
+    }
     let is_cleanup = clock::now() - LAST_CLEANUP.get() >= CLEANUP_INTERVAL;
     let has_changed = super::run(true, move |book| {
         let now = super::now();

@@ -33,6 +33,14 @@ const EXTEND_AFTER: i64 = DAY;
 /// The sessions, by [`key`].
 pub(crate) const SESSIONS: Table<Session> = Table::new("sessions");
 
+/// The sessions that were ended from elsewhere, by [`key`], with the time. A device with one
+/// deletes its copy of the tasks (`design/sync.md` "Logging out").
+const ENDED: Table<i64> = Table::new("ended_sessions");
+
+/// How long an ended session is remembered. A device that comes back later only has to log in
+/// again; its cookie is gone long before.
+const REMEMBER_ENDED: i64 = 2 * ABSOLUTE_LIMIT;
+
 /// A stored session. The times are those of [`crate::clock`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Session {
@@ -208,20 +216,43 @@ pub fn delete(tx: &mut impl Write, token: &str) -> Result<bool, StorageError> {
     tx.remove(&SESSIONS, &key(token))
 }
 
-/// Deletes every session, also unreadable ones, so that the reset always works; returns how
-/// many.
-pub fn delete_all(tx: &mut impl Write) -> Result<usize, StorageError> {
+/// Ends every session, also unreadable ones, so that the reset always works; returns how
+/// many. `own` is the token of the device that asked: it goes on with a new session, so its
+/// old one is not remembered as ended.
+pub fn delete_all(tx: &mut impl Write, own: Option<&str>, now: i64) -> Result<usize, StorageError> {
+    let own = own.map(key);
+    for (key, _) in tx.all_texts(SESSIONS.name())? {
+        if Some(&key) != own.as_ref() {
+            tx.put(&ENDED, &key, &now)?;
+        }
+    }
     tx.clear(&SESSIONS)
 }
 
+/// True when the session of `token` was ended from elsewhere.
+pub fn was_ended(tx: &impl Read, token: &str) -> Result<bool, StorageError> {
+    Ok(tx.get(&ENDED, &key(token))?.is_some())
+}
+
 /// Deletes every session except the one for `token`; returns how many.
-pub fn delete_others(tx: &mut impl Write, token: &str) -> Result<usize, StorageError> {
+pub fn delete_others(tx: &mut impl Write, token: &str, now: i64) -> Result<usize, StorageError> {
     let keep = key(token);
+    for (key, session) in tx.all(&SESSIONS)? {
+        if key != keep && session.is_live(now) {
+            tx.put(&ENDED, &key, &now)?;
+        }
+    }
     delete_where(tx, |key, _| key != keep)
 }
 
-/// Deletes every expired session; returns how many.
+/// Deletes every expired session, and forgets those that were ended long ago; returns how
+/// many expired.
 pub fn purge_expired(tx: &mut impl Write, now: i64) -> Result<usize, StorageError> {
+    for (key, ended_at) in tx.all(&ENDED)? {
+        if ended_at < now - REMEMBER_ENDED {
+            tx.remove(&ENDED, &key)?;
+        }
+    }
     delete_where(tx, |_, session| !session.is_live(now))
 }
 

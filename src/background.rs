@@ -17,6 +17,7 @@ use crate::{
         store,
     },
     storage::file::Storage,
+    sync,
     tasks::{
         book::{self, Book, Moment},
         error::TaskError,
@@ -151,6 +152,12 @@ pub async fn remove_old_completed(storage: &Storage, now: i64) -> Result<usize, 
     book::change(storage, move |book| Ok(book.remove_old_completed(now))).await
 }
 
+/// Forgets removed records and devices that no device needs any more (`design/sync.md`).
+pub async fn forget_old(storage: &Storage, now: i64) -> Result<(), TaskError> {
+    let work = move |tx: &mut _| Ok(sync::server::cleanup(tx, now)?);
+    storage.write(work).await
+}
+
 /// Logs a pass that failed; the loop goes on.
 fn log_failure<T>(what: &str, result: Result<T, TaskError>) {
     if let Err(e) = result {
@@ -191,6 +198,10 @@ pub fn spawn<S: PushSender + 'static>(storage: Storage, sender: Arc<S>) {
                 auth::service::cleanup(&storage).await;
                 let removed = remove_old_completed(&storage, clock::now());
                 log_failure("removing old completed tasks", removed.await);
+                log_failure(
+                    "forgetting old changes",
+                    forget_old(&storage, clock::now()).await,
+                );
                 last_cleanup = Some(Instant::now());
             }
             let sent = send_reminders(&storage, sender.as_ref(), clock::now());

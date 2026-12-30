@@ -357,7 +357,7 @@ fn insert_tags(book: &mut Book, checked: &Checked, now: i64) -> Result<(), TaskE
             created_at: times.next(None),
             pinned_at: None,
         };
-        book.tags.insert(&new_handle()?, tag);
+        book.tags.insert(&new_handle("tag", name)?, tag);
     }
     Ok(())
 }

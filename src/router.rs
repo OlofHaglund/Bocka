@@ -13,12 +13,12 @@ use leptos_axum::{AxumRouteListing, LeptosRoutes, generate_route_list};
 use std::sync::LazyLock;
 
 use crate::{
-    app::{App, local_shell, shell},
+    app::{App, local_shell, sync_shell},
     auth::{
         middleware::{BODY_LIMIT_BYTES, session_layer},
         service::AuthState,
     },
-    backup, docs, health, security_headers,
+    backup, docs, health, security_headers, sync,
 };
 
 /// The app's pages. Generated once per process: while Leptos generates the list, it
@@ -69,6 +69,26 @@ pub fn build_local(leptos_options: LeptosOptions) -> Router {
 /// Builds the router: pages, server functions, static files, backup and restore, the
 /// user guide and `/healthz`, with the session layer, the body limit and the security headers.
 pub fn build(auth_state: AuthState, leptos_options: LeptosOptions) -> Router {
+    build_with(auth_state, leptos_options, |options| {
+        sync_shell(options).into_any()
+    })
+}
+
+/// [`build`], but with every page made by the server, as the browser makes it: for the tests
+/// of the markup.
+#[cfg(test)]
+pub(crate) fn build_rendered(auth_state: AuthState, leptos_options: LeptosOptions) -> Router {
+    build_with(auth_state, leptos_options, |options| {
+        crate::app::shell(options).into_any()
+    })
+}
+
+/// The router with the documents of `shell`.
+fn build_with(
+    auth_state: AuthState,
+    leptos_options: LeptosOptions,
+    shell: fn(LeptosOptions) -> AnyView,
+) -> Router {
     let health = health::router(auth_state.storage.clone());
     let site_root = leptos_options.site_root.clone();
     // Server functions get the storage, hashing service and proxy setting as context.
@@ -95,6 +115,7 @@ pub fn build(auth_state: AuthState, leptos_options: LeptosOptions) -> Router {
         // Backup download and restore upload (APP001, APP002): merged after the
         // 128 KB limit so only the restore route has its own, larger one.
         .merge(backup::router(auth_state.clone()))
+        .merge(sync::http::router(auth_state.clone()))
         // The user guide of this version (DOC001).
         .merge(docs::router(&site_root))
         .layer(from_fn_with_state(auth_state, session_layer))

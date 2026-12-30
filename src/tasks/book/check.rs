@@ -139,7 +139,9 @@ impl Book {
             .filter(|(_, task)| task.completed_at.is_some())
             .map(|(id, _)| id.to_owned())
             .collect();
-        if !done.is_empty() && self.active_tasks() + done.len() > MAX_ACTIVE_TASKS as usize {
+        if !done.is_empty()
+            && self.counted(self.active_tasks() + done.len()) > MAX_ACTIVE_TASKS as usize
+        {
             leptos::logging::warn!("task limit reached on reopening subtasks");
             return Err(TaskError::LimitReached);
         }
@@ -166,7 +168,7 @@ impl Book {
         // First, so the tasks it removes make room under the limit.
         self.undo_created(&id);
         self.undo_titles(&id);
-        if is_completed && self.active_tasks() >= MAX_ACTIVE_TASKS as usize {
+        if is_completed && self.counted(self.active_tasks()) >= MAX_ACTIVE_TASKS as usize {
             leptos::logging::warn!("task limit reached on uncheck");
             return Err(TaskError::LimitReached);
         }

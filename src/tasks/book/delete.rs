@@ -118,7 +118,7 @@ impl Book {
                 .map(|(template, _)| template.to_owned())
                 .collect(),
         };
-        let token = new_handle()?;
+        let token = new_handle("undo", &id)?;
         leptos::logging::log!(
             "task deleted: tags={} subtasks={}",
             deleted.tags.len(),
@@ -195,12 +195,12 @@ impl Book {
 
     /// Checks the limits for tasks that come back.
     fn check_room(&self, tasks: &[(String, Task)]) -> Result<(), TaskError> {
-        if self.tasks.len() + tasks.len() > MAX_TOTAL_TASKS as usize {
+        if self.counted(self.tasks.len() + tasks.len()) > MAX_TOTAL_TASKS as usize {
             return Err(undo_failed(TaskError::TotalReached));
         }
         let open = tasks.iter().filter(|(_, task)| task.completed_at.is_none());
         let open = open.count();
-        if open > 0 && self.active_tasks() + open > MAX_ACTIVE_TASKS as usize {
+        if open > 0 && self.counted(self.active_tasks() + open) > MAX_ACTIVE_TASKS as usize {
             return Err(undo_failed(TaskError::LimitReached));
         }
         Ok(())
@@ -227,7 +227,7 @@ impl Book {
             .into_iter()
             .map(str::to_owned)
             .collect();
-        if !new.is_empty() && self.tags.len() + new.len() > MAX_TAGS as usize {
+        if !new.is_empty() && self.counted(self.tags.len() + new.len()) > MAX_TAGS as usize {
             return Err(undo_failed(TagError::Limit.into()));
         }
         for name in new {
@@ -236,7 +236,7 @@ impl Book {
             let (id, tag) = match old {
                 Some((id, tag)) => (id.clone(), tag.clone()),
                 None => (
-                    new_handle()?,
+                    new_handle("tag", &name_key(&name))?,
                     Tag {
                         name,
                         created_at: now,

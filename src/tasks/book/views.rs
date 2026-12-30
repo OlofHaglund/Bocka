@@ -4,7 +4,7 @@
 use super::{
     super::{
         api::{ViewDetail, ViewLink},
-        custom_views::{NewView, ViewError, ViewForm, validate_view},
+        custom_views::{NAME_MAX, NewView, ViewError, ViewForm, validate_view},
         error::TaskError,
         tags::name_key,
         validation::{CalDate, parse_handle},
@@ -62,6 +62,13 @@ fn record(new: &NewView, created_at: i64, pinned_at: Option<i64>) -> CustomView 
     }
 }
 
+/// `name` with a number after it, cut to the longest name allowed.
+pub(super) fn numbered(name: &str, number: u32) -> String {
+    let number = format!(" ({number})");
+    let cut: String = name.chars().take(NAME_MAX - number.len()).collect();
+    cut + &number
+}
+
 impl Book {
     /// Checks that one more view or event may be created now: each kind has its own limit,
     /// and the number per minute counts both.
@@ -70,7 +77,7 @@ impl Book {
             Creating::View => (self.views.len(), MAX_VIEWS, ViewError::Limit),
             Creating::Event => (self.events.len(), MAX_EVENTS, ViewError::EventLimit),
         };
-        if total >= most as usize {
+        if self.counted(total) >= most as usize {
             leptos::logging::warn!("{} reached", error.code());
             return Err(error.into());
         }
@@ -78,31 +85,33 @@ impl Book {
         let views = self.views.iter().map(|(_, view)| view.created_at);
         let events = self.events.iter().map(|(_, event)| event.created_at);
         let recent = views.chain(events).filter(|at| *at > since).count();
-        if recent >= MAX_VIEWS_PER_WINDOW as usize {
+        if !self.is_merging && recent >= MAX_VIEWS_PER_WINDOW as usize {
             leptos::logging::warn!("view rate limit hit");
             return Err(ViewError::Rate.into());
         }
         Ok(())
     }
 
-    /// Checks that no view or event is called `name`, ignoring case, except the one that has
-    /// the name `own` now.
-    pub(super) fn check_name_is_free(
-        &self,
-        name: &str,
-        own: Option<&str>,
-    ) -> Result<(), TaskError> {
-        let key = name_key(name);
-        if own.is_some_and(|own| name_key(own) == key) {
-            return Ok(());
+    /// `name`, if no view or event is called that, ignoring case, except the one that has the
+    /// name `own` now. While merging, a name that is taken gets a number instead.
+    pub(super) fn free_name(&self, name: String, own: Option<&str>) -> Result<String, TaskError> {
+        let is_taken = |name: &str| {
+            let key = name_key(name);
+            let views = self.views.iter().map(|(_, view)| &view.name);
+            let mut names = views.chain(self.events.iter().map(|(_, event)| &event.name));
+            own.is_none_or(|own| name_key(own) != key) && names.any(|n| name_key(n) == key)
+        };
+        if !is_taken(&name) {
+            return Ok(name);
         }
-        let views = self.views.iter().map(|(_, view)| &view.name);
-        let events = self.events.iter().map(|(_, event)| &event.name);
-        if views.chain(events).any(|other| name_key(other) == key) {
-            leptos::logging::warn!("view name taken");
-            return Err(ViewError::NameTaken.into());
+        if self.is_merging {
+            let numbered = (2..100).map(|n| numbered(&name, n));
+            if let Some(free) = numbered.into_iter().find(|name| !is_taken(name)) {
+                return Ok(free);
+            }
         }
-        Ok(())
+        leptos::logging::warn!("view name taken");
+        Err(ViewError::NameTaken.into())
     }
 
     /// The handle of a view from a request, as stored.
@@ -114,15 +123,15 @@ impl Book {
 
     /// Creates a custom view.
     pub fn create_view(&mut self, form: &ViewForm<'_>, now: i64) -> Result<ViewLink, TaskError> {
-        let new = validate_view(form).inspect_err(|e| {
+        let mut new = validate_view(form).inspect_err(|e| {
             let length = form.name.chars().count();
             leptos::logging::warn!("view rejected: code={} name_length={length}", e.code());
         })?;
         self.find_tags(&new.tags)?;
         self.check_new_view(Creating::View, now)?;
-        self.check_name_is_free(&new.name, None)?;
+        let id = new_handle("view", &new.name)?;
+        new.name = self.free_name(new.name, None)?;
         let created_at = free_moment(now, self.views.iter().map(|(_, view)| view.created_at));
-        let id = new_handle()?;
         self.views.insert(&id, record(&new, created_at, None));
         leptos::logging::log!(
             "view created: name_length={} tags={}",
@@ -161,7 +170,7 @@ impl Book {
         handle: &str,
         form: &ViewForm<'_>,
     ) -> Result<ViewLink, TaskError> {
-        let new = validate_view(form).inspect_err(|e| {
+        let mut new = validate_view(form).inspect_err(|e| {
             let length = form.name.chars().count();
             leptos::logging::warn!(
                 "view change rejected: code={} name_length={length}",
@@ -171,7 +180,7 @@ impl Book {
         let id = self.find_view(handle)?;
         self.find_tags(&new.tags)?;
         let old = self.views.get(&id).cloned().ok_or_else(view_gone)?;
-        self.check_name_is_free(&new.name, Some(&old.name))?;
+        new.name = self.free_name(new.name, Some(&old.name))?;
         self.views
             .insert(&id, record(&new, old.created_at, old.pinned_at));
         self.delete_unused_tags(&old.tags);

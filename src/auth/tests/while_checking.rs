@@ -100,7 +100,7 @@ async fn a_login_fails_when_the_password_is_reset_meanwhile() {
     set_up(&s).await;
     let reset = |tx: &mut Writing| {
         instance::clear_hash(tx)?;
-        session::delete_all(tx).map(drop)
+        session::delete_all(tx, None, 0).map(drop)
     };
     let result = meanwhile(&s, 1, reset, login(&s, PASSWORD)).await;
     assert_eq!(code(result), "invalid");

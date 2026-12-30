@@ -299,7 +299,7 @@ impl Names {
 }
 
 /// The records of one kind as text, the handle and what it has.
-fn records<R: Debug + Serialize + DeserializeOwned>(
+fn records<R: Clone + Debug + Serialize + DeserializeOwned>(
     records: &Records<R>,
     what: &str,
 ) -> Vec<String> {
@@ -432,7 +432,7 @@ pub fn forget_ended_pauses(book: &mut Book, is_named: impl Fn(&str) -> bool) {
 }
 
 /// Counts every record as changed.
-fn mark_changed<R: Serialize + DeserializeOwned>(records: &mut Records<R>) {
+fn mark_changed<R: Clone + Serialize + DeserializeOwned>(records: &mut Records<R>) {
     let ids: Vec<String> = records.iter().map(|(id, _)| id.to_owned()).collect();
     for id in ids {
         records.get_mut(&id);

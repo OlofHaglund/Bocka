@@ -22,6 +22,7 @@ use super::{
     error::TaskError,
     views::View,
 };
+use crate::sync::op::Op;
 
 /// A call that only reads, with the answer `O`.
 pub trait Ask<O> {
@@ -30,7 +31,9 @@ pub trait Ask<O> {
 }
 
 /// A call that changes something, with the answer `O`. After an error nothing is saved.
-pub trait Change<O> {
+///
+/// It can be stored as an [`Op`], to be made again on the server (`design/sync.md`).
+pub trait Change<O>: Into<Op> + Clone {
     /// Makes the change and returns the answer.
     fn change(self, book: &mut Book, now: Moment<'_>) -> Result<O, TaskError>;
 }
@@ -88,7 +91,7 @@ macro_rules! protocol {
 
             async fn run_client(path: &str, input: I) -> Result<O, E> {
                 #[cfg(feature = "hydrate")]
-                if crate::device::is_local() {
+                if crate::device::is_here() {
                     return crate::device::$here(input).await.map(O::from);
                 }
                 <ToServer as Protocol<I, O, C, S, E>>::run_client(path, input).await

@@ -15,8 +15,12 @@ use wasm_bindgen::{JsCast, JsValue, prelude::*};
 use wasm_bindgen_futures::JsFuture;
 
 use crate::{
-    storage::{StorageError, memory::Memory},
-    tasks::error::TaskError,
+    storage::{
+        StorageError,
+        memory::{Change, Memory},
+    },
+    sync::copy::DEVICE_TABLES,
+    tasks::{book::TABLES, error::TaskError},
 };
 
 /// The version of the stored records. A higher one was written by a newer app.
@@ -65,8 +69,20 @@ export async function transaction(writes, work) {
     };
   });
 }
+// Deletes everything that is stored.
+export async function clear() {
+  const db = await open();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite', { durability: 'strict' });
+    tx.objectStore(STORE).clear();
+    tx.oncomplete = () => resolve();
+    tx.onabort = () => reject(tx.error);
+  });
+}
 "#)]
 extern "C" {
+    #[wasm_bindgen(catch)]
+    async fn clear() -> Result<(), JsValue>;
     #[wasm_bindgen(catch)]
     fn transaction(writes: bool, work: &JsValue) -> Result<js_sys::Promise, JsValue>;
 }
@@ -80,7 +96,8 @@ fn failed(error: &JsValue) -> TaskError {
 
 /// The names of the tables a [`Memory`] is filled with.
 fn table(name: &str) -> Option<&'static str> {
-    crate::tasks::book::TABLES.into_iter().find(|t| *t == name)
+    let mut tables = TABLES.into_iter().chain(DEVICE_TABLES);
+    tables.find(|t| *t == name)
 }
 
 /// Fills a [`Memory`]; tables that this version doesn't know are left alone.
@@ -110,6 +127,7 @@ pub async fn run<O: 'static>(
 ) -> Result<O, TaskError> {
     let answer = Rc::new(RefCell::new(None));
     let into = answer.clone();
+    // The other tabs show the tasks, not the state of the sync.
     let has_changes = Rc::new(Cell::new(false));
     let saves = has_changes.clone();
     let work = Closure::once(move |keys: Array, texts: Array| -> JsValue {
@@ -119,13 +137,15 @@ pub async fn run<O: 'static>(
             .map_err(TaskError::from)
             .and_then(|mut memory| {
                 let answer = work(&mut memory)?;
-                changes = memory.into_changes().into_iter().map(entry).collect();
+                let changed = memory.into_changes();
+                let is_shown = |((table, _), _): &Change| TABLES.contains(table);
+                saves.set(writes && changed.iter().any(is_shown));
+                changes = changed.into_iter().map(entry).collect();
                 Ok(answer)
             });
         if result.is_ok() && is_new && changes.length() > 0 {
             changes.push(&entry((("format", String::new()), Some(FORMAT.into()))));
         }
-        saves.set(writes && changes.length() > 0);
         *into.borrow_mut() = Some(result);
         if writes {
             changes.into()
@@ -145,8 +165,13 @@ pub async fn run<O: 'static>(
     answer.unwrap_or_else(|| Err(StorageError::Failed("no answer".into()).into()))
 }
 
+/// Deletes everything on this device.
+pub async fn erase() -> Result<(), TaskError> {
+    clear().await.map_err(|e| failed(&e))
+}
+
 /// A change as JavaScript takes it: `[[table, key], text or null]`.
-fn entry(((table, key), text): crate::storage::memory::Change) -> JsValue {
+fn entry(((table, key), text): Change) -> JsValue {
     let place = Array::of2(&table.into(), &key.into());
     let text = text.map_or(JsValue::NULL, JsValue::from);
     Array::of2(&place, &text).into()

@@ -120,6 +120,7 @@ pub fn is_private(path: &str) -> bool {
             | "/templates"
             | "/settings/backup.json"
             | "/settings/restore"
+            | "/sync"
     ) || path.starts_with("/api/")
         || is_documentation(path)
 }
@@ -173,6 +174,7 @@ pub fn page_redirect(
             "/setup"
                 | "/healthz"
                 | "/sw.js"
+                | "/sw-local.js"
                 | "/manifest.webmanifest"
                 | "/offline.html"
                 | "/offline.css"

@@ -8,7 +8,10 @@ use redb::{
     TableDefinition, TableError, WriteTransaction,
 };
 
+use serde::{Deserialize, Serialize};
+
 use super::{Read, ReadText, StorageError, Table, Write, WriteText};
+use crate::{clock, tasks::book::SYNCED};
 
 /// The version of the stored data. A later version of the app converts older data when it
 /// opens the file, and refuses newer data.
@@ -20,6 +23,52 @@ const META: Table<u32> = Table::new("meta");
 /// The key of the format version in [`META`].
 const FORMAT_KEY: &str = "format";
 
+/// The random id of the file, under [`FILE_KEY`]. A device compares it with that of the file
+/// its copy is from (`design/sync.md`).
+const FILE: Table<String> = Table::new("file");
+
+/// The key of the only record of [`FILE`].
+const FILE_KEY: &str = "id";
+
+/// The latest change of each synced record, also of a removed one, by [`version_key`].
+const VERSIONS: Table<Version> = Table::new("versions");
+
+/// The state of the counting of changes, under [`COUNT_KEY`].
+const COUNT: Table<Count> = Table::new("changes");
+
+/// The key of the only record of [`COUNT`].
+const COUNT_KEY: &str = "count";
+
+/// The latest change of a record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Version {
+    /// The number of the transaction that changed it.
+    number: u64,
+    /// When it was removed.
+    removed_at: Option<i64>,
+}
+
+/// The state of the counting of changes.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+struct Count {
+    /// The number of the last transaction that changed a synced record.
+    last: u64,
+    /// The highest number that was forgotten: a device that has less needs everything.
+    forgotten: u64,
+}
+
+/// The key of a record in [`VERSIONS`].
+fn version_key(table: &str, key: &str) -> String {
+    format!("{table}/{key}")
+}
+
+/// 16 random bytes as text.
+fn random_id() -> Result<String, StorageError> {
+    let mut bytes = [0; 16];
+    crate::random::fill(&mut bytes).map_err(StorageError::Failed)?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
 /// Memory for caching the file. The library's default is 1 GiB.
 const CACHE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -27,6 +76,9 @@ const CACHE_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Clone)]
 pub struct Storage {
     database: Arc<Database>,
+    /// A random id of this opening of the file. The numbers of the changes only mean
+    /// something within it: the file may have been replaced by an older copy before.
+    run: Arc<str>,
 }
 
 impl std::fmt::Debug for Storage {
@@ -78,12 +130,19 @@ impl Storage {
     fn prepare(database: Database) -> Result<Self, StorageError> {
         let storage = Self {
             database: Arc::new(database),
+            run: random_id()?.into(),
         };
-        storage.write_now(|tx| match tx.get(&META, FORMAT_KEY)? {
-            None => tx.put(&META, FORMAT_KEY, &FORMAT),
-            Some(FORMAT) => Ok(()),
-            Some(version) if version > FORMAT => Err(StorageError::NewerFormat),
-            Some(_) => Err(StorageError::Corrupt(META.name())),
+        storage.write_now(|tx| {
+            match tx.get(&META, FORMAT_KEY)? {
+                None => tx.put(&META, FORMAT_KEY, &FORMAT)?,
+                Some(FORMAT) => {}
+                Some(version) if version > FORMAT => return Err(StorageError::NewerFormat),
+                Some(_) => return Err(StorageError::Corrupt(META.name())),
+            }
+            if tx.get(&FILE, FILE_KEY)?.is_none() {
+                tx.put(&FILE, FILE_KEY, &random_id()?)?;
+            }
+            Ok::<_, StorageError>(())
         })?;
         Ok(storage)
     }
@@ -129,6 +188,8 @@ impl Storage {
         let mut tx = Writing {
             tx: self.database.begin_write().map_err(failed)?,
             has_changes: false,
+            number: None,
+            run: self.run.clone(),
         };
         // Leaving early drops the transaction, which undoes it.
         let value = work(&mut tx)?;
@@ -240,6 +301,109 @@ pub struct Writing {
     tx: WriteTransaction,
     /// Something was written, so there is something to save.
     has_changes: bool,
+    /// The number of this transaction, once it changed a synced record.
+    number: Option<u64>,
+    /// [`Storage::run`].
+    run: Arc<str>,
+}
+
+/// What changed in the synced records.
+pub struct Changes {
+    /// The number of the last change.
+    pub number: u64,
+    /// These are all records, because it is not known what the device lacks.
+    pub is_full: bool,
+    /// The table, the key and the text of each record; `None` if it was removed.
+    pub records: Vec<(&'static str, String, Option<String>)>,
+}
+
+impl Writing {
+    /// The id of this opening of the file.
+    pub fn run(&self) -> &str {
+        &self.run
+    }
+
+    /// The id of the file.
+    pub fn file(&self) -> Result<String, StorageError> {
+        self.get(&FILE, FILE_KEY)?
+            .ok_or(StorageError::Corrupt(FILE.name()))
+    }
+
+    /// The synced records that changed after the change `after`, those of this transaction
+    /// included; all of them without `after`, or when too much was forgotten.
+    pub fn changes(&self, after: Option<u64>) -> Result<Changes, StorageError> {
+        let count = self.get(&COUNT, COUNT_KEY)?.unwrap_or_default();
+        let known = after.filter(|after| (count.forgotten..=count.last).contains(after));
+        let mut records = Vec::new();
+        let versions = match known {
+            Some(after) if after == count.last => Vec::new(),
+            Some(_) => self.all(&VERSIONS)?,
+            None => Vec::new(),
+        };
+        for table in SYNCED {
+            let Some(after) = known else {
+                let all = self.all_texts(table)?.into_iter();
+                records.extend(all.map(|(key, text)| (table, key, Some(text))));
+                continue;
+            };
+            let changed = versions
+                .iter()
+                .filter(|(_, version)| version.number > after);
+            let keys =
+                changed.filter_map(|(place, _)| place.strip_prefix(table)?.strip_prefix('/'));
+            for key in keys {
+                records.push((table, key.to_owned(), self.get_text(table, key)?));
+            }
+        }
+        Ok(Changes {
+            number: count.last,
+            is_full: known.is_none(),
+            records,
+        })
+    }
+
+    /// Forgets the records that were removed before the time `before`.
+    pub fn forget_removed(&mut self, before: i64) -> Result<(), StorageError> {
+        let mut count = self.get(&COUNT, COUNT_KEY)?.unwrap_or_default();
+        let mut has_forgotten = false;
+        for (place, version) in self.all(&VERSIONS)? {
+            if version.removed_at.is_some_and(|at| at < before) {
+                self.remove(&VERSIONS, &place)?;
+                count.forgotten = count.forgotten.max(version.number);
+                has_forgotten = true;
+            }
+        }
+        if has_forgotten {
+            self.put(&COUNT, COUNT_KEY, &count)?;
+        }
+        Ok(())
+    }
+
+    /// Notes that a record changed, if the devices have a copy of it.
+    fn note(
+        &mut self,
+        table: &'static str,
+        key: &str,
+        is_removed: bool,
+    ) -> Result<(), StorageError> {
+        if !SYNCED.contains(&table) {
+            return Ok(());
+        }
+        let number = match self.number {
+            Some(number) => number,
+            None => {
+                let mut count = self.get(&COUNT, COUNT_KEY)?.unwrap_or_default();
+                count.last += 1;
+                self.put(&COUNT, COUNT_KEY, &count)?;
+                *self.number.insert(count.last)
+            }
+        };
+        let version = Version {
+            number,
+            removed_at: is_removed.then(clock::now),
+        };
+        self.put(&VERSIONS, &version_key(table, key), &version)
+    }
 }
 
 impl ReadText for Writing {
@@ -254,16 +418,27 @@ impl ReadText for Writing {
 
 impl WriteText for Writing {
     fn put_text(&mut self, table: &'static str, key: &str, text: &str) -> Result<(), StorageError> {
-        let mut table = self.tx.open_table(definition(table)).map_err(failed)?;
-        table.insert(key, text).map_err(failed)?;
+        let is_changed = {
+            let mut table = self.tx.open_table(definition(table)).map_err(failed)?;
+            let old = table.insert(key, text).map_err(failed)?;
+            old.is_none_or(|old| old.value() != text)
+        };
         self.has_changes = true;
+        if is_changed {
+            self.note(table, key, false)?;
+        }
         Ok(())
     }
 
     fn remove_key(&mut self, table: &'static str, key: &str) -> Result<bool, StorageError> {
-        let mut table = self.tx.open_table(definition(table)).map_err(failed)?;
-        let removed = table.remove(key).map_err(failed)?.is_some();
+        let removed = {
+            let mut table = self.tx.open_table(definition(table)).map_err(failed)?;
+            table.remove(key).map_err(failed)?.is_some()
+        };
         self.has_changes |= removed;
+        if removed {
+            self.note(table, key, true)?;
+        }
         Ok(removed)
     }
 }

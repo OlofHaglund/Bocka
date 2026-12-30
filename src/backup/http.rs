@@ -32,12 +32,14 @@ use crate::{
         session::Authenticated,
     },
     storage::Read,
+    sync,
     tasks::{
         book::{
             self,
             records::{SETTINGS, SETTINGS_ID},
             zone::Zone,
         },
+        error::TaskError,
         http::cookie_zone,
     },
 };
@@ -243,7 +245,10 @@ async fn run_restore(state: &AuthState, bytes: &[u8]) -> Result<Counts, &'static
         // The settings stay, and with them the zone, also when a task can't be read.
         let settings = tx.get(&SETTINGS, SETTINGS_ID)?.unwrap_or_default();
         let zone = Zone::or_utc(settings.time_zone.as_deref());
-        super::book::restore(tx, &checked, zone.now())
+        let now = zone.now();
+        let counts = super::book::restore(tx, &checked, now)?;
+        sync::server::note_restore(tx, now.at)?;
+        Ok::<_, TaskError>(counts)
     });
     match restored.await {
         Ok((before, after)) => {

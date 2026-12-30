@@ -30,7 +30,7 @@ pub fn is_local() -> bool {
 /// Raises `refresh` when another tab has changed something, so the page fetches again.
 pub fn follow_other_tabs(refresh: RwSignal<u32>) {
     #[cfg(feature = "hydrate")]
-    if is_local() {
+    if crate::device::is_here() {
         crate::device::tabs::on_change(move || {
             // The page may be gone.
             let _ = refresh.try_update(|n| *n += 1);
@@ -41,7 +41,7 @@ pub fn follow_other_tabs(refresh: RwSignal<u32>) {
 }
 
 /// Downloads a backup. `error` gets the text of a failure; `made` is called after a success.
-fn download(error: RwSignal<String>, made: impl Fn() + 'static) {
+pub(super) fn download(error: RwSignal<String>, made: impl Fn() + 'static) {
     error.set(String::new());
     spawn_local(async move {
         #[cfg(feature = "hydrate")]
@@ -145,7 +145,10 @@ pub fn LocalBackupSection() -> impl IntoView {
             <button type="button" on:click=move |_| {
                 download(error, move || last.set(browser::remembered_time(LAST_BACKUP)));
             }>"Download backup"</button>
-            <p class="muted" role="status">{move || backup_age(last.get(), browser::now_seconds())}</p>
+            // With a server the tasks are not only here, and other devices make backups too.
+            <Show when=is_local>
+                <p class="muted" role="status">{move || backup_age(last.get(), browser::now_seconds())}</p>
+            </Show>
             <p class="field-error" role="alert" hidden=move || error.with(String::is_empty)>
                 {move || error.get()}
             </p>

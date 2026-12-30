@@ -44,7 +44,8 @@ impl Book {
                 .is_some_and(|task| task.parent.is_some()),
             child_has_subtasks: child.is_some_and(|id| !self.subtasks_of(id).is_empty()),
             child_recurring: task.is_some_and(|task| task.repeat.is_some()),
-            parent_subtasks: siblings.iter().filter(|(id, _)| Some(*id) != child).count(),
+            parent_subtasks: self
+                .counted(siblings.iter().filter(|(id, _)| Some(*id) != child).count()),
         }
     }
 

@@ -61,13 +61,14 @@ impl Reply {
     }
 }
 
-/// The server's own router ([`crate::router::build`]) on the given storage.
+/// The server's router on the given storage, which also makes the pages that otherwise the
+/// browser makes ([`crate::router::build_rendered`]), so that tests can look at them.
 pub(crate) fn app(storage: &Storage) -> Router {
     let options = LeptosOptions::builder()
         .output_name("bocka")
         .site_root("target/site")
         .build();
-    crate::router::build(state_of(storage), options)
+    crate::router::build_rendered(state_of(storage), options)
 }
 
 /// How a test request is built.
@@ -275,7 +276,7 @@ pub(crate) fn app_at(storage: &Storage, root: &std::path::Path) -> Router {
         .output_name("bocka")
         .site_root(root.to_str().unwrap())
         .build();
-    crate::router::build(state_of(storage), options)
+    crate::router::build_rendered(state_of(storage), options)
 }
 
 /// A text that is in every file of the fixture guide, to tell that an answer has

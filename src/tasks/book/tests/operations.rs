@@ -902,7 +902,7 @@ pub fn add_tasks(owner: &mut Steps, count: i64, prefix: &str, completed: bool, h
                 completed_at: completed.then_some((NOW - 1800) * SECOND),
                 ..Task::default()
             };
-            book.tasks.insert(&new_handle().unwrap(), task);
+            book.tasks.insert(&new_handle("test", "").unwrap(), task);
         }
     });
 }
@@ -916,7 +916,7 @@ pub fn add_tags(owner: &mut Steps, count: i64, prefix: &str, ago: i64) {
                 created_at: (NOW - ago) * SECOND - count + i,
                 pinned_at: None,
             };
-            book.tags.insert(&new_handle().unwrap(), tag);
+            book.tags.insert(&new_handle("test", "").unwrap(), tag);
         }
     });
 }

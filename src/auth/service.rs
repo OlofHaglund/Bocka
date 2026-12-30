@@ -246,7 +246,7 @@ async fn try_change_password(
                 return Err(AuthError::Unauthenticated);
             }
             instance::set_hash(tx, &hash, now)?;
-            let ended = session::delete_all(tx)?;
+            let ended = session::delete_all(tx, Some(&token), now)?;
             // A device that was logged in with the old password must stop receiving task
             // titles through push (TK006-A2).
             let push_ended = reminders::store::delete_all(tx)?;
@@ -318,10 +318,11 @@ pub async fn logout_others(
         .storage
         .write(move |tx| {
             // It may have been ended by another device meanwhile.
-            if !session::is_live(tx, &token, clock::now())? {
+            let now = clock::now();
+            if !session::is_live(tx, &token, now)? {
                 return Err(AuthError::Unauthenticated);
             }
-            let ended = session::delete_others(tx, &token)?;
+            let ended = session::delete_others(tx, &token, now)?;
             let push_ended = reminders::store::delete_others(tx, &keep_endpoint)?;
             Ok((ended, push_ended))
         })

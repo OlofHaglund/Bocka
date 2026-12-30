@@ -30,8 +30,13 @@ export function local_moment(year, month, day, hour, minute) {
   }
   return first;
 }
+export function zone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { return ''; }
+}
 "#)]
 extern "C" {
+    /// The name of the time zone; empty when the browser doesn't tell.
+    pub fn zone() -> String;
     fn local_day(ms: f64) -> Vec<i32>;
     fn local_moment(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> f64;
 }

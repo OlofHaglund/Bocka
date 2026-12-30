@@ -173,11 +173,11 @@ impl Book {
         check_rate: bool,
         now: i64,
     ) -> Result<String, TaskError> {
-        if self.tasks.len() >= MAX_TOTAL_TASKS as usize {
+        if self.counted(self.tasks.len()) >= MAX_TOTAL_TASKS as usize {
             leptos::logging::warn!("task total limit reached");
             return Err(TaskError::TotalReached);
         }
-        if self.active_tasks() >= MAX_ACTIVE_TASKS as usize {
+        if self.counted(self.active_tasks()) >= MAX_ACTIVE_TASKS as usize {
             leptos::logging::warn!("task limit reached");
             return Err(TaskError::LimitReached);
         }
@@ -187,7 +187,7 @@ impl Book {
             .iter()
             .filter(|(_, t)| t.created_at > since)
             .count();
-        if check_rate && recent >= MAX_CREATES_PER_WINDOW as usize {
+        if check_rate && !self.is_merging && recent >= MAX_CREATES_PER_WINDOW as usize {
             leptos::logging::warn!("task rate limit hit");
             return Err(TaskError::RateLimited);
         }
@@ -202,7 +202,7 @@ impl Book {
             repeat: repeat.map(|(rule, due)| Repeat::new(rule, valid.until, due)),
             ..Task::default()
         };
-        let id = new_handle()?;
+        let id = new_handle("task", &valid.title)?;
         self.tasks.insert(&id, task);
         self.add_tags(&id, &valid.handles, &valid.tag_names, now)?;
         leptos::logging::log!(
