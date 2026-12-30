@@ -2,17 +2,25 @@
 //! `timer_ended` actions survive a round trip, a running timer does not, and hostile
 //! values are refused while nothing changes (TK013-A3).
 
+use crate::storage::file::Storage;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::*;
-use crate::tasks::timer_store::{run_due, start, status};
+use crate::background::end_timers;
 
 /// [`small`] with the field `key` on its task.
 fn with(key: &str, value: Value) -> Value {
     let mut file = small();
     set(&mut file["tasks"][0], key, value);
     file
+}
+
+/// Starts the timer of the task of [`small`] at `now`.
+async fn start(storage: &Storage, minutes: &str, now: i64) {
+    data::change_at(storage, now, |book, now| {
+        book.start_timer(&id(101), minutes, now.at).unwrap();
+    })
+    .await;
 }
 
 /// `n` actions for `trigger`, titled `<trigger> 0` and so on.
@@ -39,9 +47,10 @@ async fn restore_ok(router: &Router, token: &str, file: &Value) {
 
 /// TK013: the length and 10 actions for each trigger come back, also from a file that
 /// mixes them. Whether the timer runs is not in the file: after a restore it is stopped.
-#[sqlx::test]
-async fn timers_survive_a_round_trip_stopped(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn timers_survive_a_round_trip_stopped() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let (checked, ended) = (actions("completed", 10), actions("timer_ended", 10));
     let mixed: Vec<Value> = ended
         .iter()
@@ -59,17 +68,20 @@ async fn timers_survive_a_round_trip_stopped(pool: PgPool) {
     );
 
     let now = 1_794_139_200;
-    start(&pool, &id(101), "1440", Some(now)).await.unwrap();
+    start(&storage, "1440", now).await;
     assert_eq!(exported(&router, &token).await, first, "running");
     restore_ok(&router, &token, &first).await;
     assert_eq!(exported(&router, &token).await, first);
-    assert_eq!(run_due(&pool, Some(now + 90_000)).await.unwrap(), 0);
-    let shown = status(&pool, Some(now + 90_000)).await.unwrap();
+    assert_eq!(
+        end_timers(&storage, (now + 90_000) * SECOND).await.unwrap(),
+        0
+    );
+    let shown = data::look(&storage, move |book| book.timers((now + 90_000) * SECOND)).await;
     assert!(shown.running.is_empty() && shown.ended.is_empty());
 
     // It works after the restore: the timer's ten actions, not the others.
-    start(&pool, &id(101), "1", Some(now)).await.unwrap();
-    assert_eq!(run_due(&pool, Some(now + 60)).await.unwrap(), 1);
+    start(&storage, "1", now).await;
+    assert_eq!(end_timers(&storage, (now + 60) * SECOND).await.unwrap(), 1);
     let after = exported(&router, &token).await;
     let made = &after["tasks"].as_array().unwrap()[1..];
     assert_eq!(made.len(), 10);
@@ -80,9 +92,10 @@ async fn timers_survive_a_round_trip_stopped(pool: PgPool) {
 }
 
 /// TK013: a file without a length (or with `null`) restores without a timer.
-#[sqlx::test]
-async fn files_without_a_length_restore(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn files_without_a_length_restore() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     for (file, want) in [
         (with("timer_minutes", json!(1)), Some(1)),
         (small(), None),
@@ -90,19 +103,20 @@ async fn files_without_a_length_restore(pool: PgPool) {
         (with("timer_minutes", Value::Null), None),
     ] {
         restore_ok(&router, &token, &file).await;
-        let stored: Option<i32> = sqlx::query_scalar("SELECT minutes FROM task_timers")
-            .fetch_optional(&pool)
+        let stored = data::task(&storage, id(101))
             .await
-            .unwrap();
+            .timer
+            .map(|timer| timer.minutes);
         assert_eq!(stored, want);
     }
 }
 
 /// TK013-A3: hostile lengths and an 11th action for the timer are refused with the codes
 /// of the dialog, and the data stays as it was.
-#[sqlx::test]
-async fn hostile_timers_are_refused(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn hostile_timers_are_refused() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     restore_ok(&router, &token, &with("timer_minutes", json!(5))).await;
     let before = exported(&router, &token).await;
     for minutes in [0, -1, 1441, i64::MIN, i64::MAX] {

@@ -81,4 +81,4 @@ jobs:
         run: cargo leptos build
 
       - name: Tests
-        run: scripts/db.sh test --locked
+        run: cargo test --features ssr --locked

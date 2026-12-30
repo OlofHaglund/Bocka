@@ -91,7 +91,7 @@ impl WebPushSender {
 
 impl PushSender for WebPushSender {
     async fn send(&self, subscription: &Subscription, payload: &str) -> Result<u16, SendError> {
-        // The endpoint is checked again here, so a row changed in the database
+        // The endpoint is checked again here, so a record changed in the storage
         // still never makes the server call an address outside the allow-list.
         validate_endpoint(&subscription.endpoint).map_err(|_| SendError::Refused)?;
         let uri: Uri = subscription

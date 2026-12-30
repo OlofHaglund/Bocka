@@ -3,6 +3,11 @@
 //! and set the HTTP status (see [`crate::tasks::api`]). Responses under `/api/`
 //! are `private, no-store` (middleware).
 
+use crate::tasks::{
+    book::{Book, Moment},
+    calls::Ask,
+    error::TaskError,
+};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -34,23 +39,32 @@ pub async fn save_push_subscription(
 ) -> Result<(), ServerFnError> {
     use crate::{reminders::store, tasks::http};
     let caller = http::begin_api().await?;
-    store::save(&caller.state.pool, &endpoint, &p256dh, &auth)
+    store::save(&caller.state.storage, &endpoint, &p256dh, &auth)
         .await
         .map_err(http::reject)
 }
 
 /// Removes this browser's push subscription from the server (APP005): deletes the
-/// row whose endpoint equals `endpoint` exactly; other devices keep theirs. An
+/// one whose endpoint equals `endpoint` exactly; other devices keep theirs. An
 /// unknown, empty or malformed endpoint deletes nothing and is not an error. Runs
 /// the `Origin` guard first; needs a session.
 #[server]
 pub async fn remove_push_subscription(endpoint: String) -> Result<(), ServerFnError> {
-    use crate::{reminders::store, tasks::http};
+    use crate::{
+        reminders::store,
+        tasks::{error::TaskError, http},
+    };
     let caller = http::begin_api().await?;
-    store::remove(&caller.state.pool, &endpoint)
+    caller
+        .state
+        .storage
+        .write(move |tx| {
+            store::remove(tx, &endpoint)
+                .map(drop)
+                .map_err(TaskError::from)
+        })
         .await
-        .map(|_| ())
-        .map_err(|e| http::reject(e.into()))
+        .map_err(http::reject)
 }
 
 /// The instance's public VAPID key (base64url), which the browser needs to
@@ -63,7 +77,7 @@ pub async fn push_public_key() -> Result<String, ServerFnError> {
         tasks::{error::TaskError, http},
     };
     let caller = http::read_caller().await?;
-    keys::load_or_create(&caller.state.pool)
+    keys::load_or_create(&caller.state.storage)
         .await
         .map(|keys| keys.public)
         .map_err(|e| http::reject(TaskError::from(e)))
@@ -71,11 +85,13 @@ pub async fn push_public_key() -> Result<String, ServerFnError> {
 
 /// The active tasks whose reminder fired in the last 12 hours, earliest first (at
 /// most 50). Read-only; needs a session (401 without).
-#[server]
+#[server(protocol = crate::tasks::calls::Asks)]
 pub async fn due_reminders() -> Result<Vec<DueReminder>, ServerFnError> {
-    use crate::{reminders::store, tasks::http};
-    let caller = http::read_caller().await?;
-    store::due_reminders(&caller.state.pool, None)
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::ask(DueReminders {}).await
+}
+
+impl Ask<Vec<DueReminder>> for DueReminders {
+    fn ask(self, book: &Book, now: Moment<'_>) -> Result<Vec<DueReminder>, TaskError> {
+        Ok(book.due_reminders(now))
+    }
 }

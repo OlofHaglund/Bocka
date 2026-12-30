@@ -1,5 +1,8 @@
 # Installed app (PWA)
 
+This is about an instance with a server. Without one (`LOCAL_ONLY`) another service worker
+is used: [local-first.md](local-first.md), "Local only, as built".
+
 Bocka can be installed from the browser and then opens from its own icon in its
 own window (APP008). Owner decisions: an offline page when the server cannot be
 reached, **no task text stored on the device**, and a check mark as icon.

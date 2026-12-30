@@ -5,9 +5,12 @@
 //! Origin checks are run for the tag and view functions here, so that every
 //! state-changing dialog function is covered in one place.
 
+use crate::auth::tests::data::{
+    UNKNOWN, add, complete_at, count, edit_task, insert_tag, link, task,
+};
+use crate::storage::file::Storage;
 use axum::http::{StatusCode, header};
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
 use super::{
     BAD_ORIGINS, Call, MALFORMED, api, enc, invalid_cookies, login,
@@ -17,7 +20,6 @@ use super::{
 use crate::tasks::{
     api::{GetTaskDetail, UpdateTaskDates, UpdateTaskDescription, UpdateTaskTitle},
     tag_api::{AddTaskTag, RemoveTaskTag, SearchTags},
-    tests::{UNKNOWN, add, complete_at, insert_tag, link, snapshot},
     view_api::CreateView,
 };
 
@@ -48,11 +50,18 @@ fn writes(h: &str, tag: &str) -> Vec<(&'static str, String)> {
 
 /// TK004: `get_task_detail` returns the task as JSON with all fields, the answer is
 /// `private, no-store`, and the saved values come back trimmed and normalised.
-#[sqlx::test]
-async fn detail_and_saved_values_are_returned_as_json(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "plain title", Some("2031-02-01"), Some("2031-01-01")).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn detail_and_saved_values_are_returned_as_json() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(
+        &storage,
+        "plain title",
+        Some("2031-02-01"),
+        Some("2031-01-01"),
+    )
+    .await;
+    let router = super::app(&storage);
     let r = send(
         &router,
         api(GetTaskDetail::PATH, format!("task={h}"), &token),
@@ -124,8 +133,8 @@ async fn detail_and_saved_values_are_returned_as_json(pool: PgPool) {
         r.body
     );
     // The task is the user's own: a completed one reports it.
-    let (id, done) = add(&pool, "done", None, None).await;
-    complete_at(&pool, id, "now").await;
+    let done = add(&storage, "done", None, None).await;
+    complete_at(&storage, &done, "now").await;
     let r = send(
         &router,
         api(GetTaskDetail::PATH, format!("task={done}"), &token),
@@ -136,12 +145,13 @@ async fn detail_and_saved_values_are_returned_as_json(pool: PgPool) {
 
 /// TK004-A3, TK005-A3, TA001-A8: without a valid session (no cookie, garbage,
 /// replayed after logout, expired) the read functions answer 401 with no data.
-#[sqlx::test]
-async fn read_functions_without_a_session_are_401_with_no_data(pool: PgPool) {
-    let (_, h) = add(&pool, "TOPSECRET-TITLE", None, None).await;
-    insert_tag(&pool, "TOPSECRET-TAG").await;
-    let cookies = invalid_cookies(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn read_functions_without_a_session_are_401_with_no_data() {
+    let storage = Storage::in_memory();
+    let h = add(&storage, "TOPSECRET-TITLE", None, None).await;
+    insert_tag(&storage, "TOPSECRET-TAG").await;
+    let cookies = invalid_cookies(&storage).await;
+    let router = super::app(&storage);
     for cookie in cookies {
         for (path, body) in [
             (GetTaskDetail::PATH, format!("task={h}")),
@@ -162,14 +172,15 @@ async fn read_functions_without_a_session_are_401_with_no_data(pool: PgPool) {
 
 /// TK004-A3, TK005-A3, TA001-A8, VL002-A3: without a valid session every writing
 /// dialog function answers 401 `unauthenticated` and changes nothing.
-#[sqlx::test]
-async fn writes_without_a_session_change_nothing(pool: PgPool) {
-    let (id, h) = add(&pool, "original", None, None).await;
-    let (tag_id, tag) = insert_tag(&pool, "T").await;
-    link(&pool, id, tag_id).await;
-    let cookies = invalid_cookies(&pool).await;
-    let before = world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn writes_without_a_session_change_nothing() {
+    let storage = Storage::in_memory();
+    let h = add(&storage, "original", None, None).await;
+    let tag = insert_tag(&storage, "T").await;
+    link(&storage, &h, &tag).await;
+    let cookies = invalid_cookies(&storage).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     for cookie in cookies {
         for (path, body) in writes(&h, &tag) {
             let mut call = Call::post(path, body).json();
@@ -181,19 +192,20 @@ async fn writes_without_a_session_change_nothing(pool: PgPool) {
             assert_eq!(r.body, "ServerError|unauthenticated", "{path} {cookie:?}");
         }
     }
-    assert_eq!(world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK004-A2, TK005-A2, TA001-A7, VL002-A2: a foreign, `null` or missing `Origin`
 /// gives status 403 `origin` on every writing dialog function and changes nothing.
-#[sqlx::test]
-async fn foreign_or_missing_origin_is_rejected(pool: PgPool) {
-    let token = login(&pool).await;
-    let (id, h) = add(&pool, "original", None, None).await;
-    let (tag_id, tag) = insert_tag(&pool, "T").await;
-    link(&pool, id, tag_id).await;
-    let before = world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn foreign_or_missing_origin_is_rejected() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "original", None, None).await;
+    let tag = insert_tag(&storage, "T").await;
+    link(&storage, &h, &tag).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     for origin in BAD_ORIGINS {
         for (path, body) in writes(&h, &tag) {
             let r = send(&router, api(path, body, &token).origin(origin)).await;
@@ -201,7 +213,7 @@ async fn foreign_or_missing_origin_is_rejected(pool: PgPool) {
             assert_eq!(r.body, "ServerError|origin", "{path} {origin:?}");
         }
     }
-    assert_eq!(world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
     // The matching origin is accepted.
     let r = send(
         &router,
@@ -214,16 +226,18 @@ async fn foreign_or_missing_origin_is_rejected(pool: PgPool) {
 /// TK004, TK005: every task function with a valid UUID that no task has, also with
 /// an extra `user_id` field, answers 404 `task_gone` with nothing returned, the
 /// stored task is unchanged, and the answer equals that for a malformed handle.
-#[sqlx::test]
-async fn unknown_handle_is_404_task_gone_like_a_malformed_one(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "A-SECRET-TITLE", Some("2026-11-20"), None).await;
-    crate::tasks::edit::update_description(&pool, &h, "A-SECRET-DESCRIPTION")
-        .await
-        .unwrap();
-    let row = snapshot(&pool, &h).await;
-    let before = world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn unknown_handle_is_404_task_gone_like_a_malformed_one() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "A-SECRET-TITLE", Some("2026-11-20"), None).await;
+    edit_task(&storage, &h, |task| {
+        task.description = Some("A-SECRET-DESCRIPTION".into())
+    })
+    .await;
+    let row = task(&storage, &h).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     let calls = |task: &str, extra: &str| {
         vec![
             (GetTaskDetail::PATH, format!("task={task}{extra}")),
@@ -258,23 +272,23 @@ async fn unknown_handle_is_404_task_gone_like_a_malformed_one(pool: PgPool) {
             assert!(!u.body.contains("SECRET"));
         }
     }
-    assert_eq!(world(&pool).await, before);
-    assert_eq!(snapshot(&pool, &h).await, row);
+    assert_eq!(world(&storage).await, before);
+    assert_eq!(task(&storage, &h).await, row);
 }
 
-/// TK004-A8, TK005-A1: numbers, database ids and malformed handles are 404
+/// TK004-A8, TK005-A1: numbers and malformed handles are 404
 /// `task_gone` on every task function with no 500 and no write; an uppercase own
 /// handle works; an extra `user_id` field on an own task is ignored.
-#[sqlx::test]
-async fn database_ids_and_malformed_handles_are_404(pool: PgPool) {
-    let token = login(&pool).await;
-    let (id, h) = add(&pool, "mine", None, None).await;
-    let before = world(&pool).await;
-    let router = super::app(&pool);
-    let db_id = id.to_string();
+#[tokio::test]
+async fn numbers_and_malformed_handles_are_404() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "mine", None, None).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     for raw in [
         "1",
-        db_id.as_str(),
+        &h[1..],
         "",
         "x",
         "'; DROP TABLE tasks;--",
@@ -300,12 +314,9 @@ async fn database_ids_and_malformed_handles_are_404(pool: PgPool) {
             assert_eq!(r.body, "ServerError|task_gone", "{path} {:?}", raw.len());
         }
     }
-    assert_eq!(world(&pool).await, before);
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 1, "the table survived");
+    assert_eq!(world(&storage).await, before);
+
+    assert_eq!(count(&storage).await, 1, "the task survived");
     let upper = h.to_uppercase();
     let r = send(
         &router,
@@ -317,20 +328,19 @@ async fn database_ids_and_malformed_handles_are_404(pool: PgPool) {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert_eq!(snapshot(&pool, &h).await.title, "renamed");
+    assert_eq!(task(&storage, &h).await.title, "renamed");
 }
 
 /// TK004-A5: invalid values give status 400 with the documented code and change
 /// nothing; no 500.
-#[sqlx::test]
-async fn invalid_values_are_400_with_a_code_and_change_nothing(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "original", Some("2026-11-20"), Some("2026-11-10")).await;
-    crate::tasks::edit::update_description(&pool, &h, "kept")
-        .await
-        .unwrap();
-    let before = world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn invalid_values_are_400_with_a_code_and_change_nothing() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "original", Some("2026-11-20"), Some("2026-11-10")).await;
+    edit_task(&storage, &h, |task| task.description = Some("kept".into())).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     let long_title = "x".repeat(201);
     let long_text = "x".repeat(2001);
     let cases: Vec<(&str, String, &str)> = vec![
@@ -433,16 +443,17 @@ async fn invalid_values_are_400_with_a_code_and_change_nothing(pool: PgPool) {
         );
         assert_eq!(r.body, format!("ServerError|{code}"), "{path}");
     }
-    assert_eq!(world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK005-A6: an error answer carries only the code, never the submitted text, and
 /// no answer or redirect puts a description in a URL.
-#[sqlx::test]
-async fn error_answers_never_echo_the_text(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "t", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn error_answers_never_echo_the_text() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "t", None, None).await;
+    let router = super::app(&storage);
     let secret = "PRIVATE-NOTE";
     let r = send(
         &router,
@@ -470,12 +481,13 @@ async fn error_answers_never_echo_the_text(pool: PgPool) {
 
 /// TK005-A5, TK004-A8: a body over the limit (a 1 MB description, a 1 MB handle) is
 /// a 400 with the fixed text and writes nothing.
-#[sqlx::test]
-async fn oversized_bodies_are_not_a_server_error(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "t", None, None).await;
-    let before = world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn oversized_bodies_are_not_a_server_error() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "t", None, None).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     let big = "x".repeat(1 << 20);
     for (path, body) in [
         (
@@ -490,16 +502,17 @@ async fn oversized_bodies_are_not_a_server_error(pool: PgPool) {
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{path}");
         assert_eq!(r.body, MALFORMED, "{path}");
     }
-    assert_eq!(world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK005-A5: the same oversized bodies write nothing.
-#[sqlx::test]
-async fn oversized_bodies_write_nothing(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "t", None, None).await;
-    let before = world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn oversized_bodies_write_nothing() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "t", None, None).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     let big = "x".repeat(1 << 20);
     for (path, body) in [
         (
@@ -511,7 +524,7 @@ async fn oversized_bodies_write_nothing(pool: PgPool) {
     ] {
         let _ = send(&router, api(path, body, &token)).await;
     }
-    assert_eq!(world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
     // Within the limit, a too-long description is a 400 with its code.
     let r = send(
         &router,
@@ -528,22 +541,18 @@ async fn oversized_bodies_write_nothing(pool: PgPool) {
 /// TK005-A5: the longest description in emoji (2000 characters, 24000 bytes when
 /// percent-encoded) is saved unchanged; one character more is the function's own
 /// error, not the body limit's.
-#[sqlx::test]
-async fn the_longest_emoji_description_is_saved(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "t", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn the_longest_emoji_description_is_saved() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "t", None, None).await;
+    let router = super::app(&storage);
     let text = "\u{1F600}".repeat(2000);
     let body = format!("task={h}&description={}", enc(&text));
     assert!(body.len() > 24_000, "{}", body.len());
     let r = send(&router, api(UpdateTaskDescription::PATH, body, &token)).await;
     assert_eq!(r.status, StatusCode::OK, "{:.200}", r.body);
-    let stored: Option<String> =
-        sqlx::query_scalar("SELECT description FROM tasks WHERE public_id = $1::uuid")
-            .bind(&h)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let stored = task(&storage, &h).await.description;
     assert!(stored.as_deref() == Some(text.as_str()), "text changed");
     let r = send(
         &router,
@@ -560,11 +569,12 @@ async fn the_longest_emoji_description_is_saved(pool: PgPool) {
 
 /// TK004-A7: the edit functions are not rate limited: 40 saves in a row all
 /// succeed.
-#[sqlx::test]
-async fn edits_are_not_rate_limited(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "t", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn edits_are_not_rate_limited() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "t", None, None).await;
+    let router = super::app(&storage);
     for i in 0..40 {
         let r = send(
             &router,
@@ -577,17 +587,18 @@ async fn edits_are_not_rate_limited(pool: PgPool) {
         .await;
         assert_eq!(r.status, StatusCode::OK, "{i}: {}", r.body);
     }
-    assert_eq!(snapshot(&pool, &h).await.title, "title 39");
+    assert_eq!(task(&storage, &h).await.title, "title 39");
 }
 
 /// TK005-A4, A6: description payloads are saved and returned as JSON strings; the
 /// server-rendered page of any view contains no description text at all, so none
 /// can become an element, an attribute or a link.
-#[sqlx::test]
-async fn description_text_is_never_in_the_page_html(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "task with description", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn description_text_is_never_in_the_page_html() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "task with description", None, None).await;
+    let router = super::app(&storage);
     let payloads = [
         "</textarea><script>alert(1)</script>",
         "<img src=x onerror=alert(1)>",
@@ -643,9 +654,10 @@ async fn description_text_is_never_in_the_page_html(pool: PgPool) {
 /// TK004-A4: rows have the title as the text of a `<button type="button">`; the
 /// checkbox's `aria-labelledby` is that button's id; the button and the row are in
 /// no `<label>`; no title is in any attribute.
-#[sqlx::test]
-async fn rows_have_a_title_button_named_by_the_checkbox(pool: PgPool) {
-    let token = login(&pool).await;
+#[tokio::test]
+async fn rows_have_a_title_button_named_by_the_checkbox() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
     let titles = [
         "plain",
         "<script>alert(1)</script>",
@@ -654,12 +666,16 @@ async fn rows_have_a_title_button_named_by_the_checkbox(pool: PgPool) {
     ];
     let mut handles = Vec::new();
     for t in titles {
-        handles.push(add(&pool, t, None, None).await.1);
+        handles.push(add(&storage, t, None, None).await);
     }
-    let (id, done) = add(&pool, "done row", None, None).await;
-    complete_at(&pool, id, "now").await;
+    let done = add(&storage, "done row", None, None).await;
+    complete_at(&storage, &done, "now").await;
     handles.push(done);
-    let page = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
+    let page = send(
+        &super::app(&storage),
+        Call::get("/?view=all").session(&token),
+    )
+    .await;
     let html = markup(&page.body);
     let list_start = html.find("<ol class=\"task-list\"").expect("task list");
     // Both lists; the dialogs come after them.
@@ -699,11 +715,16 @@ async fn rows_have_a_title_button_named_by_the_checkbox(pool: PgPool) {
 /// TK004: the detail dialog is in the page markup with a close button and no Save
 /// or Cancel button; no task handle is in the dialog or in any link; the dialog's
 /// state is not in the URL (no handle in any `href`).
-#[sqlx::test]
-async fn dialog_has_no_save_or_cancel_and_no_handle(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "row", None, None).await;
-    let page = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
+#[tokio::test]
+async fn dialog_has_no_save_or_cancel_and_no_handle() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h = add(&storage, "row", None, None).await;
+    let page = send(
+        &super::app(&storage),
+        Call::get("/?view=all").session(&token),
+    )
+    .await;
     let html = markup(&page.body);
     let start = html
         .find("<dialog aria-label=\"Task details\"")
@@ -727,12 +748,13 @@ async fn dialog_has_no_save_or_cancel_and_no_handle(pool: PgPool) {
 
 /// TK005, TK002: the `list_tasks` answer has no description field and does not
 /// change with the description's length.
-#[sqlx::test]
-async fn list_tasks_answer_does_not_depend_on_the_description(pool: PgPool) {
+#[tokio::test]
+async fn list_tasks_answer_does_not_depend_on_the_description() {
+    let storage = Storage::in_memory();
     use crate::tasks::api::ListTasks;
-    let token = login(&pool).await;
-    let (_, h) = add(&pool, "row", None, None).await;
-    let router = super::app(&pool);
+    let token = login(&storage).await;
+    let h = add(&storage, "row", None, None).await;
+    let router = super::app(&storage);
     let ask = || async {
         let mut call = Call::post(ListTasks::PATH, "view=all")
             .json()

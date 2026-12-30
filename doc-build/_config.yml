@@ -1,0 +1,27 @@
+# Settings for the guide at /doc in the app (DOC001), read after docs/_config.yml.
+# GitHub Pages builds docs/ with docs/_config.yml alone. The footer with the version
+# is added by doc-build/build.sh.
+baseurl: /doc
+url: ""
+theme: just-the-docs
+plugins:
+  - jekyll-relative-links
+  - jekyll-seo-tag
+  - jekyll-include-cache
+relative_links:
+  enabled: true
+aux_links:
+  Back to Bocka:
+    - /
+aux_links_new_tab: false
+# GitHub Pages gives every page the default layout by itself (jekyll-default-layout).
+defaults:
+  - scope:
+      path: ""
+    values:
+      layout: default
+exclude:
+  - CNAME
+sass:
+  quiet_deps: true
+  sourcemap: never

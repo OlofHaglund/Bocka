@@ -1,16 +1,10 @@
 //! Pure tests of the subtask rules (TK009, `design/subtasks.md` "Model",
-//! `src/tasks/subtasks.rs`) and of the list arrangement
-//! (`subtask_store::nest`, "Showing subtasks in lists"): rule order, the 50 limit,
-//! the completion question, error codes and texts, one level, no row twice, the
-//! cap counting subtasks.
-
-use std::collections::HashMap;
+//! `src/tasks/subtasks.rs`): rule order, the 50 limit, the completion question, error codes
+//! and texts. The arrangement of the lists is in `subtasks.rs`.
 
 use crate::tasks::{
-    api::{TaskRef, TaskView},
     error::TaskError,
     messages::task_error_message,
-    subtask_store::nest,
     subtasks::{LinkFacts, MAX_SUBTASKS, SubtaskError, check_completion, check_link, check_rule},
 };
 
@@ -113,95 +107,4 @@ fn codes_and_messages() {
         assert_ne!(text, fallback, "{code}");
         assert!(!text.contains('<'), "{code}");
     }
-}
-
-/// A bare row with this handle and title.
-fn row(id: &str) -> TaskView {
-    TaskView {
-        id: id.to_owned(),
-        title: format!("T-{id}"),
-        due_date: None,
-        start_date: None,
-        remind_at: None,
-        tags: Vec::new(),
-        recurrence: None,
-        phase: None,
-        parent: None,
-        subtasks: Vec::new(),
-        subtasks_done: 0,
-        subtasks_total: 0,
-    }
-}
-
-/// A parent reference.
-fn parent(id: &str) -> TaskRef {
-    TaskRef {
-        id: id.to_owned(),
-        title: format!("T-{id}"),
-    }
-}
-
-/// Every handle of the arranged list, rows and subtasks, in order.
-fn flat(rows: &[TaskView]) -> Vec<String> {
-    rows.iter()
-        .flat_map(|r| std::iter::once(r.id.clone()).chain(r.subtasks.iter().map(|s| s.id.clone())))
-        .collect()
-}
-
-/// TK009: a subtask whose parent is a row goes under the parent (not at the top
-/// level), also when the subtask is a row of its own before its parent; a
-/// subtask whose parent is not a row keeps its place with the "in:" parent; the
-/// parent gets its counts; nothing is listed twice; one level only.
-#[test]
-fn nest_places_each_task_once() {
-    // View rows: s1 (subtask of p, also matching), p, s9 (subtask of q, q not shown).
-    let rows = vec![row("s1"), row("p"), row("s9")];
-    let children = vec![("p".to_owned(), row("s1")), ("p".to_owned(), row("s2"))];
-    let parents = HashMap::from([
-        ("s1".to_owned(), parent("p")),
-        ("s2".to_owned(), parent("p")),
-        ("s9".to_owned(), parent("q")),
-    ]);
-    let counts = HashMap::from([("p".to_owned(), (1, 3))]);
-    let out = nest(rows, children, &parents, &counts, 500);
-    assert_eq!(flat(&out), ["p", "s1", "s2", "s9"]);
-    assert_eq!(out.len(), 2);
-    let p = &out[0];
-    assert_eq!((p.subtasks_done, p.subtasks_total), (1, 3));
-    assert_eq!(p.parent, None);
-    assert!(
-        p.subtasks
-            .iter()
-            .all(|s| s.subtasks.is_empty() && s.parent.is_none())
-    );
-    assert_eq!(out[1].parent, Some(parent("q")));
-    assert!(out[1].subtasks.is_empty());
-    // Duplicate rows and duplicate children are dropped.
-    let rows = vec![row("p"), row("p"), row("x")];
-    let children = vec![("p".to_owned(), row("s1")), ("p".to_owned(), row("s1"))];
-    let out = nest(rows, children, &parents, &counts, 500);
-    assert_eq!(flat(&out), ["p", "s1", "x"]);
-}
-
-/// TK009-A3: the cap counts every row shown, subtasks included, in the order
-/// shown: 3 parents with 2 subtasks each and cap 5 give p1, its 2, p2, 1 of its.
-#[test]
-fn nest_cap_counts_subtasks() {
-    let rows = vec![row("p1"), row("p2"), row("p3")];
-    let mut children = Vec::new();
-    for p in ["p1", "p2", "p3"] {
-        for i in 1..=2 {
-            children.push((p.to_owned(), row(&format!("{p}s{i}"))));
-        }
-    }
-    let out = nest(rows, children, &HashMap::new(), &HashMap::new(), 5);
-    assert_eq!(flat(&out), ["p1", "p1s1", "p1s2", "p2", "p2s1"]);
-    let out = nest(
-        vec![row("a"), row("b")],
-        Vec::new(),
-        &HashMap::new(),
-        &HashMap::new(),
-        0,
-    );
-    assert!(out.is_empty());
 }

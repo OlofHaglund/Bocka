@@ -45,6 +45,8 @@ The same task moves on (owner decision); no row is added.
    (for `after_done`: the day after the end).
 3. If the task has a start date, the new start date keeps the same number of
    days before the new due date.
+   It is never before 2000-01-01, the first accepted date: a rule that counts from the
+   day of the check can move a task to an earlier due date.
 4. Store the previous due and start dates and the completion time
    (`last_completed_at`), and set the new dates, in one statement inside the
    instance lock. `completed_at` stays null: the task stays active.

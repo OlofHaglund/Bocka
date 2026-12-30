@@ -3,9 +3,12 @@
 //! and the create-view dialog. The session and Origin checks of `create_view` are
 //! in `edit.rs`.
 
+use crate::auth::tests::data::{
+    UNKNOWN, add, create_view, date_in, day, insert_tag, look, seed_views,
+};
+use crate::storage::file::Storage;
 use axum::http::{StatusCode, header};
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
 use super::{
     Call, api, enc, invalid_cookies, login,
@@ -14,10 +17,8 @@ use super::{
 };
 use crate::tasks::{
     api::{CreateTask, ListTasks, SetTaskCompleted},
-    custom_views::ViewForm,
-    tests::{UNKNOWN, add, insert_tag},
+    custom_views::{MatchMode, ViewForm, WindowBasis},
     view_api::CreateView,
-    view_store::create_view,
 };
 
 /// A read-only call (no `Origin` needed) asking for JSON.
@@ -51,7 +52,7 @@ fn body(
 }
 
 /// Creates a view directly (no HTTP) with a due-from condition and returns its handle.
-async fn direct_view(pool: &PgPool, name: &str, k: i64) -> String {
+async fn direct_view(storage: &Storage, name: &str, k: i64) -> String {
     let form = ViewForm {
         name,
         match_mode: "all",
@@ -63,19 +64,17 @@ async fn direct_view(pool: &PgPool, name: &str, k: i64) -> String {
         window_basis: "",
         window_days: "",
     };
-    create_view(pool, &form, Some(1_700_000_000 + k * 100))
-        .await
-        .unwrap()
-        .id
+    create_view(storage, &form, 1_700_000_000 + k * 100).await
 }
 
 /// VL002: `create_view` returns `{ id, name }` as JSON, the view is stored with its
 /// conditions, and the new view's page works.
-#[sqlx::test]
-async fn create_view_returns_the_handle_and_name(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, tag) = insert_tag(&pool, "Work").await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn create_view_returns_the_handle_and_name() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "Work").await;
+    let router = super::app(&storage);
     let r = send(
         &router,
         api(
@@ -98,44 +97,22 @@ async fn create_view_returns_the_handle_and_name(pool: PgPool) {
     assert_eq!(r.headers[header::CACHE_CONTROL], "private, no-store");
     assert!(r.body.contains("\"name\":\"My view\""), "{}", r.body);
     assert!(!r.body.contains("user_id"));
-    let (mode, due_from, due_to, basis, days, links): (
-        String,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-        Option<i32>,
-        i64,
-    ) = sqlx::query_as(
-        "SELECT match_mode, due_from::text, due_to::text, window_basis, window_days,
-                    (SELECT count(*) FROM view_tags)
-               FROM views",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        (
-            mode.as_str(),
-            due_from.as_deref(),
-            due_to.as_deref(),
-            basis.as_deref(),
-            days,
-            links
-        ),
-        (
-            "any",
-            Some("2026-11-01"),
-            Some("2026-11-30"),
-            Some("due"),
-            Some(14),
-            1
-        )
-    );
-    let handle: String = sqlx::query_scalar("SELECT public_id::text FROM views")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(r.body.contains(&handle));
+    let views = look(&storage, |book| {
+        let views = book.views.iter();
+        views
+            .map(|(id, view)| (id.to_owned(), view.clone()))
+            .collect::<Vec<_>>()
+    })
+    .await;
+    let [(handle, view)] = &views[..] else {
+        panic!("one view");
+    };
+    assert_eq!(view.mode, MatchMode::Any);
+    let due = (view.due.from, view.due.to);
+    assert_eq!(due, (Some(day("2026-11-01")), Some(day("2026-11-30"))));
+    assert_eq!(view.window, Some((WindowBasis::Due, 14)));
+    assert_eq!(view.tags.len(), 1);
+    assert!(r.body.contains(handle));
     let page = send(
         &router,
         Call::get(&format!("/?view=custom:{handle}")).session(&token),
@@ -152,12 +129,13 @@ async fn create_view_returns_the_handle_and_name(pool: PgPool) {
 
 /// VL002-A4, A9: hostile and invalid values are 400 with their code (404 for a tag
 /// handle) and write nothing; the name is never echoed in an error.
-#[sqlx::test]
-async fn invalid_views_are_rejected_with_codes_and_write_nothing(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, own) = insert_tag(&pool, "Own").await;
-    let before = world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn invalid_views_are_rejected_with_codes_and_write_nothing() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let own = insert_tag(&storage, "Own").await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     let long = "n".repeat(51);
     let eleven: String = (1..=11)
         .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
@@ -295,7 +273,7 @@ async fn invalid_views_are_rejected_with_codes_and_write_nothing(pool: PgPool) {
         assert_eq!(r.status, status, "{code}: {}", r.body);
         assert_eq!(r.body, format!("ServerError|{code}"));
     }
-    assert_eq!(world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
     // A taken name is 400 `view_name_taken`, in any case, and writes nothing more.
     let r = send(
         &router,
@@ -307,7 +285,7 @@ async fn invalid_views_are_rejected_with_codes_and_write_nothing(pool: PgPool) {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let after = world(&pool).await;
+    let after = world(&storage).await;
     for name in ["Work", "work", "WORK"] {
         let r = send(
             &router,
@@ -324,14 +302,15 @@ async fn invalid_views_are_rejected_with_codes_and_write_nothing(pool: PgPool) {
             "{name}"
         );
     }
-    assert_eq!(world(&pool).await, after);
+    assert_eq!(world(&storage).await, after);
 }
 
 /// VL002: 21st view is 400 `view_limit`, the 6th within a minute 400 `view_rate`.
-#[sqlx::test]
-async fn limits_over_http(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn limits_over_http() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     for i in 0..5 {
         let r = send(
             &router,
@@ -357,14 +336,7 @@ async fn limits_over_http(pool: PgPool) {
         (r.status, r.body.as_str()),
         (StatusCode::BAD_REQUEST, "ServerError|view_rate")
     );
-    sqlx::query(
-        "INSERT INTO views (name, name_key, match_mode, due_from, created_at)
-         SELECT 'old' || g, 'old' || g, 'all', DATE '2026-01-01', now() - interval '1 hour'
-           FROM generate_series(1, 20) g",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+    seed_views(&storage, 20).await;
     let r = send(
         &router,
         api(
@@ -384,12 +356,13 @@ async fn limits_over_http(pool: PgPool) {
 /// (oldest first), each as `<a href="/?view=custom:<uuid>">` with the name as a
 /// text node, and `aria-current="page"` on the current one; the "Create new View"
 /// button is an enabled button in no form; nothing is pinned, so there is no Pinned Views.
-#[sqlx::test]
-async fn pane_lists_custom_views_after_the_defaults(pool: PgPool) {
-    let token = login(&pool).await;
-    let first = direct_view(&pool, "First view", 1).await;
-    let second = direct_view(&pool, "Second view", 2).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn pane_lists_custom_views_after_the_defaults() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let first = direct_view(&storage, "First view", 1).await;
+    let second = direct_view(&storage, "Second view", 2).await;
+    let router = super::app(&storage);
     for (path, current) in [
         ("/".to_owned(), "/?view=today".to_owned()),
         ("/?view=all".to_owned(), "/?view=all".to_owned()),
@@ -457,10 +430,11 @@ async fn pane_lists_custom_views_after_the_defaults(pool: PgPool) {
 /// Create button, a name, tag select, two date fields per range, window basis and
 /// days, and Match all/any. (Creating a view with a name and a tag in the browser is
 /// covered by `scripts/browser-test.py`; the dates, window and Match any are not.)
-#[sqlx::test]
-async fn create_view_dialog_has_its_controls(pool: PgPool) {
-    let token = login(&pool).await;
-    let page = send(&super::app(&pool), Call::get("/").session(&token)).await;
+#[tokio::test]
+async fn create_view_dialog_has_its_controls() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let page = send(&super::app(&storage), Call::get("/").session(&token)).await;
     let html = markup(&page.body);
     let start = html
         .find("<dialog aria-label=\"Custom view\"")
@@ -492,9 +466,10 @@ async fn create_view_dialog_has_its_controls(pool: PgPool) {
 
 /// VL002-A5, A6: hostile view names are escaped text in the pane of every page: in no
 /// attribute, `href`, `id`, URL or the page title.
-#[sqlx::test]
-async fn hostile_view_names_are_escaped_text_only(pool: PgPool) {
-    let token = login(&pool).await;
+#[tokio::test]
+async fn hostile_view_names_are_escaped_text_only() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
     let names = [
         "<script>alert(1)</script>",
         "\" onmouseover=x x=\"",
@@ -504,9 +479,9 @@ async fn hostile_view_names_are_escaped_text_only(pool: PgPool) {
     ];
     let mut handles = Vec::new();
     for (i, name) in names.iter().enumerate() {
-        handles.push(direct_view(&pool, name, i as i64).await);
+        handles.push(direct_view(&storage, name, i as i64).await);
     }
-    let router = super::app(&pool);
+    let router = super::app(&storage);
     let mut paths = vec!["/".to_owned(), "/?view=all".to_owned()];
     paths.extend(handles.iter().map(|h| format!("/?view=custom:{h}")));
     for path in paths {
@@ -554,13 +529,14 @@ async fn hostile_view_names_are_escaped_text_only(pool: PgPool) {
 /// VL002-A1, A3: the custom view page: `private, no-store`, `Referrer-Policy:
 /// same-origin`, the view's tasks; logged out it redirects to `/login` and
 /// `list_tasks` is 401 with no rows (no cookie, garbage, replayed, expired).
-#[sqlx::test]
-async fn custom_view_page_headers_and_no_session(pool: PgPool) {
-    let token = login(&pool).await;
-    add(&pool, "OLD-DUE-ROW", Some("2026-01-02"), None).await;
-    add(&pool, "NO-DATE-ROW", None, None).await;
-    let h = direct_view(&pool, "Dated", 1).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn custom_view_page_headers_and_no_session() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    add(&storage, "OLD-DUE-ROW", Some("2026-01-02"), None).await;
+    add(&storage, "NO-DATE-ROW", None, None).await;
+    let h = direct_view(&storage, "Dated", 1).await;
+    let router = super::app(&storage);
     let path = format!("/?view=custom:{h}");
     let page = send(&router, Call::get(&path).session(&token)).await;
     assert_eq!(page.headers[header::CACHE_CONTROL], "private, no-store");
@@ -577,7 +553,7 @@ async fn custom_view_page_headers_and_no_session(pool: PgPool) {
         list.body
     );
     assert!(list.body.contains(&format!("\"view\":\"custom:{h}\"")));
-    for cookie in invalid_cookies(&pool).await {
+    for cookie in invalid_cookies(&storage).await {
         let mut call = Call::get(&path);
         if let Some(c) = &cookie {
             call = call.cookie(c.clone());
@@ -604,21 +580,19 @@ async fn custom_view_page_headers_and_no_session(pool: PgPool) {
 }
 
 /// VL002 unknown handle: `/?view=custom:<valid UUID that no view has>` renders the
-/// same page as `zzz` (Today); numbers, database ids, other spellings, SQL text, a
+/// same page as `zzz` (Today); numbers, a cut handle, other spellings, SQL text, a
 /// long value and an extra `user_id` argument behave the same with no 500, and
 /// `list_tasks` answers byte-identically.
-#[sqlx::test]
-async fn unknown_custom_view_is_indistinguishable_from_zzz(pool: PgPool) {
-    let token = login(&pool).await;
-    add(&pool, "OLD-ROW", Some("2026-01-02"), None).await;
-    let view = direct_view(&pool, "SECRET-VIEW-NAME", 1).await;
-    let view_id: i64 = sqlx::query_scalar("SELECT id FROM views")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    let today = super::db_date(&pool, "UTC", 0).await;
-    add(&pool, "TODAY-ROW", Some(&today), None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn unknown_custom_view_is_indistinguishable_from_zzz() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    add(&storage, "OLD-ROW", Some("2026-01-02"), None).await;
+    let view = direct_view(&storage, "SECRET-VIEW-NAME", 1).await;
+    let cut = &view[1..];
+    let today = date_in("UTC", 0);
+    add(&storage, "TODAY-ROW", Some(&today), None).await;
+    let router = super::app(&storage);
     let get = |query: String| {
         let router = router.clone();
         let token = token.clone();
@@ -632,7 +606,7 @@ async fn unknown_custom_view_is_indistinguishable_from_zzz(pool: PgPool) {
         format!("view=custom:{UNKNOWN}"),
         format!("view=custom:{UNKNOWN}&user_id=1"),
         "view=custom:1".to_owned(),
-        format!("view=custom:{view_id}"),
+        format!("view=custom:{cut}"),
         format!("view=CUSTOM:{view}"),
         format!("view=custom:{{{view}}}"),
         "view=custom:%27%3B%20DROP%20TABLE%20views%3B--".to_owned(),
@@ -665,7 +639,7 @@ async fn unknown_custom_view_is_indistinguishable_from_zzz(pool: PgPool) {
         format!("custom:{UNKNOWN}"),
         "custom:1".to_owned(),
         format!("custom:{UNKNOWN}&user_id=1"),
-        format!("custom:{view_id}"),
+        format!("custom:{cut}"),
     ] {
         let r = ask(view.clone()).await;
         assert_eq!((r.status, &r.body), (want.status, &want.body), "{view}");
@@ -674,12 +648,13 @@ async fn unknown_custom_view_is_indistinguishable_from_zzz(pool: PgPool) {
 
 /// VL002 unknown tag handle: `create_view` with a valid UUID that no tag has is 404
 /// `tag_gone`, the same as for a malformed handle, and writes nothing.
-#[sqlx::test]
-async fn create_view_with_an_unknown_tag_is_tag_gone(pool: PgPool) {
-    let token = login(&pool).await;
-    insert_tag(&pool, "RealTag").await;
-    let before = world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn create_view_with_an_unknown_tag_is_tag_gone() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    insert_tag(&storage, "RealTag").await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     let unknown = send(
         &router,
         api(
@@ -706,19 +681,20 @@ async fn create_view_with_an_unknown_tag_is_tag_gone(pool: PgPool) {
         (unknown.status, &unknown.body),
         (malformed.status, &malformed.body)
     );
-    assert_eq!(world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// VL002: redirects after a create or a check from a custom view go to
 /// `/?view=custom:<canonical uuid>`; a hostile `view` field never reaches the
 /// redirect.
-#[sqlx::test]
-async fn redirects_from_a_custom_view_use_the_canonical_handle(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, task) = add(&pool, "a task", None, None).await;
-    let view = direct_view(&pool, "Mine", 1).await;
-    let other = direct_view(&pool, "Other", 2).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn redirects_from_a_custom_view_use_the_canonical_handle() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let task = add(&storage, "a task", None, None).await;
+    let view = direct_view(&storage, "Mine", 1).await;
+    let other = direct_view(&storage, "Other", 2).await;
+    let router = super::app(&storage);
     let create = |v: &str, title: &str| {
         Call::post(
             CreateTask::PATH,

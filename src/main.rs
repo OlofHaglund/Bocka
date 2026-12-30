@@ -1,4 +1,4 @@
-//! Server entry point: loads configuration, prepares the database and serves the app.
+//! Server entry point: loads configuration, opens the data file and serves the app.
 
 // The home page's view type is deep (rows with nested subtask rows, TK009); the
 // binary computes its layout too, so it needs the library's limit.
@@ -21,40 +21,44 @@ fn main() {
         .block_on(serve());
 }
 
-/// Loads configuration, prepares the database and serves the app (or runs a
+/// Loads configuration, opens the data file and serves the app (or runs a
 /// command-line subcommand).
 #[cfg(feature = "ssr")]
 async fn serve() {
     use bocka::auth::service::AuthState;
-    use bocka::{config::Config, db, reminders};
+    use bocka::{
+        background,
+        config::{self, Config},
+        reminders,
+        storage::file::Storage,
+    };
     use leptos::logging::log;
     use leptos::prelude::*;
-    use std::net::SocketAddr;
 
     // A missing .env is fine: in Kubernetes the variables come from Secrets.
     let _ = dotenvy::dotenv();
-    let config = Config::from_env().unwrap_or_else(|err| panic!("configuration error: {err}"));
-
-    let pool = db::connect(&config.database_url)
-        .await
-        .unwrap_or_else(|err| panic!("cannot connect to the database: {err}"));
-
-    // Subcommands (AU008) run against the existing schema and never start the server.
-    if let Some(command) = std::env::args().nth(1) {
-        run_command(&command, &pool).await;
+    let is_local = config::is_local_only(|key| std::env::var(key).ok())
+        .unwrap_or_else(|err| panic!("configuration error: {err}"));
+    if is_local && std::env::args().len() < 2 {
+        let options = get_configuration(None).expect("invalid Leptos configuration");
+        let options = options.leptos_options;
+        let addr = options.site_addr;
+        log!("without data: tasks stay in the browser of each visitor");
+        listen(addr, bocka::router::build_local(options)).await;
         return;
     }
-    db::migrate(&pool)
-        .await
-        .unwrap_or_else(|err| panic!("database migration failed: {err}"));
+    let config = Config::from_env().unwrap_or_else(|err| panic!("configuration error: {err}"));
 
-    bocka::tasks::timezone::load(&pool)
-        .await
-        .unwrap_or_else(|err| panic!("cannot load time zone names: {err}"));
+    // Subcommands (AU008) work on the existing data and never start the server.
+    if let Some(command) = std::env::args().nth(1) {
+        run_command(&command, &config.data_file).await;
+        return;
+    }
 
-    // Reminders (TK006): the VAPID key pair is generated on the first start and reused
-    // afterwards; the scheduler sends due reminders every 30 seconds.
-    let vapid = reminders::keys::load_or_create(&pool)
+    let storage = Storage::open(&config.data_file)
+        .unwrap_or_else(|err| panic!("cannot open the data file: {err}"));
+    // Reminders (TK006): the VAPID key pair is made on the first start and reused afterwards.
+    let vapid = reminders::keys::load_or_create(&storage)
         .await
         .unwrap_or_else(|err| panic!("cannot load the VAPID keys: {err}"));
     let push_sender = reminders::sender::WebPushSender::new(
@@ -62,21 +66,24 @@ async fn serve() {
         std::env::var("VAPID_CONTACT").ok().as_deref(),
     )
     .unwrap_or_else(|err| panic!("cannot prepare web push: {err}"));
-    let push_sender = std::sync::Arc::new(push_sender);
-    reminders::scheduler::spawn(pool.clone(), push_sender.clone());
-    // Notifications of the action "Notify my devices" (TK014).
-    reminders::outbox::spawn(pool.clone(), push_sender);
-    // Task timers (TK013): their actions run when the time is up.
-    bocka::tasks::timer_store::spawn(pool.clone());
+    background::spawn(storage.clone(), std::sync::Arc::new(push_sender));
 
     let conf = get_configuration(None).expect("invalid Leptos configuration");
     let leptos_options = conf.leptos_options;
     let addr = leptos_options.site_addr;
 
-    let auth_state = AuthState::new(pool, config.trust_proxy)
+    let auth_state = AuthState::new(storage, config.trust_proxy)
         .unwrap_or_else(|err| panic!("cannot prepare authentication: {err}"));
     let app = bocka::router::build(auth_state, leptos_options);
 
+    listen(addr, app).await;
+}
+
+/// Serves `app` at `addr` until the server is told to stop.
+#[cfg(feature = "ssr")]
+async fn listen(addr: std::net::SocketAddr, app: axum::Router) {
+    use leptos::logging::log;
+    use std::net::SocketAddr;
     log!("listening on http://{addr}");
     let listener = tokio::net::TcpListener::bind(&addr)
         .await
@@ -121,10 +128,11 @@ async fn shutdown_signal() {
 /// status 2 for an unknown command and 1 for a failed one. Only fixed texts are
 /// printed, never the configuration (AU008-A4).
 #[cfg(feature = "ssr")]
-async fn run_command(command: &str, pool: &sqlx::PgPool) {
-    use bocka::auth::cli;
+async fn run_command(command: &str, data_file: &std::path::Path) {
+    use bocka::{auth::cli, storage::file::Storage};
+    let reset = async || cli::reset_password(&Storage::open_existing(data_file)?).await;
     match command {
-        "reset-password" => match cli::reset_password(pool).await {
+        "reset-password" => match reset().await {
             Ok(outcome) => println!("{}", cli::report(&outcome)),
             Err(err) => {
                 eprintln!("reset failed: {err}");

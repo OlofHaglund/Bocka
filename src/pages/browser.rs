@@ -111,6 +111,21 @@ export function register_worker() {
   if (!('serviceWorker' in navigator)) return;
   navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
 }
+export function store_app() {
+  if (!('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.register('/sw-local.js', { scope: '/' }).catch(() => {});
+  navigator.serviceWorker.ready.then((registration) => {
+    const files = performance.getEntriesByType('resource').map((entry) => entry.name);
+    registration.active.postMessage(files);
+  });
+}
+export function cookies() { return document.cookie; }
+export function remembered_seconds(name) {
+  try { return Number(localStorage.getItem(name)) || 0; } catch (e) { return 0; }
+}
+export function remember_time(name) {
+  try { localStorage.setItem(name, String(now_seconds())); } catch (e) {}
+}
 export function set_theme(value) {
   if (value !== 'system' && value !== 'light' && value !== 'dark') return;
   document.cookie = 'theme=' + value + '; Path=/; Max-Age=31536000; SameSite=Lax; Secure';
@@ -220,7 +235,12 @@ export function drop_target_at(x, y) {
   if (!el || !el.closest) return '';
   if (el.closest('.drop-zone')) return 'zone';
   const row = el.closest('li');
-  if (!row || !row.classList.contains('drop-target')) return '';
+  if (!row) {
+    // Outside the rows: a phase section of an event view (EV007).
+    const section = el.closest('.phase-section.drop-target');
+    return section && section.dataset.phase ? 'phase:' + section.dataset.phase : '';
+  }
+  if (!row.classList.contains('drop-target')) return '';
   // The row's own title button (not a nested subtask's) has the id task-title-<handle>.
   const title = row.querySelector(':scope > form > button.task-title');
   const prefix = 'task-title-';
@@ -263,6 +283,15 @@ export function focus_id(id) {
         /// Registers the service worker `/sw.js` (APP008: the offline page). Does not
         /// ask for anything; a browser without service workers is left alone.
         pub fn register_worker();
+        /// Registers `/sw-local.js` and gives it the files this page runs with, so the
+        /// app opens without a connection (APP010).
+        pub fn store_app();
+        /// The cookies of the page that scripts can read.
+        pub fn cookies() -> String;
+        /// The Unix seconds that `remember_time` stored under `name`; 0 if none.
+        pub fn remembered_seconds(name: &str) -> f64;
+        /// Stores the time now under `name` in this browser.
+        pub fn remember_time(name: &str);
         /// Stores the theme cookie and sets `data-theme` on `<html>`; only the three
         /// fixed words are accepted.
         pub fn set_theme(value: &str);
@@ -313,7 +342,9 @@ export function focus_id(id) {
         /// The drop target under window pixels `x`, `y` for a touch drag (TK010):
         /// `zone` over the "make it a task of its own" zone, the handle of the
         /// innermost row there when it has the class `drop-target` (read from the
-        /// id `task-title-<handle>` of the row's own title button), else empty.
+        /// id `task-title-<handle>` of the row's own title button), outside any
+        /// row `phase:<word>` over a phase section with the class `drop-target`
+        /// (EV007, from its `data-phase`), else empty.
         pub fn drop_target_at(x: i32, y: i32) -> String;
     }
 }
@@ -354,6 +385,11 @@ pub fn on_push_message(done: impl Fn() + 'static) {
 /// The device's clock in Unix seconds; 0 on the server.
 pub fn now_seconds() -> i64 {
     now_seconds_js() as i64
+}
+
+/// When `remember_time` was last called with `name`, in Unix seconds; 0 if never.
+pub fn remembered_time(name: &str) -> i64 {
+    remembered_seconds(name) as i64
 }
 
 /// Sets `open` to false when a pointer press lands outside every element that
@@ -459,6 +495,12 @@ mod noop {
     }
     /// No-op outside the browser.
     pub fn set_push_off(_: bool) {}
+    /// Always 0 outside the browser.
+    pub fn remembered_seconds(_: &str) -> f64 {
+        0.0
+    }
+    /// No-op outside the browser.
+    pub fn remember_time(_: &str) {}
     /// No-op outside the browser.
     pub fn set_theme(_: &str) {}
     /// Always `system` outside the browser (the server reads the cookie itself).

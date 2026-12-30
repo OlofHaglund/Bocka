@@ -2,13 +2,12 @@
 //! change password (AU007).
 //!
 //! These functions take already-extracted inputs (strings and the client IP)
-//! so they are independent of HTTP and can be tested against a database alone.
+//! so they are independent of HTTP and can be tested against a storage alone.
 //! Failures are logged with the IP, never with passwords or hashes.
 
 use std::sync::Arc;
 
 use leptos::logging::{log, warn};
-use sqlx::PgPool;
 
 use super::{
     error::AuthError,
@@ -18,12 +17,13 @@ use super::{
     throttle,
     validation::{self, PASSWORD_MAX},
 };
+use crate::{clock, reminders, storage::file::Storage};
 
 /// Shared dependencies of the auth services, provided to server functions as context.
 #[derive(Clone, Debug)]
 pub struct AuthState {
-    /// Database pool.
-    pub pool: PgPool,
+    /// All data.
+    pub storage: Storage,
     /// Password hashing with a concurrency cap.
     pub passwords: Arc<PasswordService>,
     /// Whether `X-Forwarded-For` is trusted for the client IP.
@@ -32,9 +32,9 @@ pub struct AuthState {
 
 impl AuthState {
     /// Creates the state, preparing the password service.
-    pub fn new(pool: PgPool, trust_proxy: bool) -> Result<Self, AuthError> {
+    pub fn new(storage: Storage, trust_proxy: bool) -> Result<Self, AuthError> {
         Ok(Self {
-            pool,
+            storage,
             passwords: Arc::new(PasswordService::new()?),
             trust_proxy,
         })
@@ -45,9 +45,9 @@ impl AuthState {
 ///
 /// Order: throttle (shared with login failures), "already set up" (a refusal
 /// counts as a failure and happens before any hashing), password rules and the
-/// repeat, hashing, then one transaction in which a single statement stores the
-/// hash only if none exists (so of two racing setups exactly one wins) and the
-/// session is created. A presented old session token is deleted, never reused.
+/// repeat, hashing, then one transaction that stores the hash only if none exists (so of
+/// two racing setups exactly one wins) and creates the session. A presented old session
+/// token is deleted, never reused.
 pub async fn setup(
     state: &AuthState,
     password: &str,
@@ -71,27 +71,64 @@ async fn try_setup(
     ip: &str,
     old_token: Option<&str>,
 ) -> Result<NewSession, AuthError> {
-    if throttle::login_blocked(&state.pool, ip).await? {
-        return Err(AuthError::Throttled);
-    }
-    if instance::is_set_up(&state.pool).await? {
-        throttle::record_login_failure(&state.pool, ip).await?;
+    refuse_blocked(state, ip).await?;
+    if instance::is_set_up(&state.storage).await? {
+        record_failure(state, ip).await?;
         return Err(AuthError::AlreadySetUp);
     }
     validation::validate_new_password(password, repeat)?;
     let hash = state.passwords.hash(password).await?;
-    let mut tx = state.pool.begin().await?;
-    if !instance::set_initial_hash(&mut tx, &hash).await? {
-        drop(tx);
-        throttle::record_login_failure(&state.pool, ip).await?;
+    let old_token = old_token.map(str::to_owned);
+    let created = state
+        .storage
+        .write(move |tx| {
+            // Another setup may have finished during the hashing.
+            if instance::password_hash(tx)?.is_some() {
+                return Ok::<_, AuthError>(None);
+            }
+            let now = clock::now();
+            instance::set_hash(tx, &hash, now)?;
+            if let Some(token) = old_token {
+                session::delete(tx, &token)?;
+            }
+            session::create(tx, now).map(Some)
+        })
+        .await?;
+    let Some(new) = created else {
+        record_failure(state, ip).await?;
         return Err(AuthError::AlreadySetUp);
-    }
-    if let Some(token) = old_token {
-        session::delete_on(&mut tx, token).await?;
-    }
-    let new = session::create_on(&mut tx).await?;
-    tx.commit().await?;
+    };
     Ok(new)
+}
+
+/// [`AuthError::Throttled`] when `ip`, or everyone together, has failed too often.
+async fn refuse_blocked(state: &AuthState, ip: &str) -> Result<(), AuthError> {
+    let ip = ip.to_owned();
+    let blocked = state
+        .storage
+        .read(move |tx| throttle::login_blocked(tx, &ip, clock::now()).map_err(AuthError::from))
+        .await?;
+    if blocked {
+        return Err(AuthError::Throttled);
+    }
+    Ok(())
+}
+
+/// Stores one failed attempt from `ip`.
+async fn record_failure(state: &AuthState, ip: &str) -> Result<(), AuthError> {
+    let ip = ip.to_owned();
+    state
+        .storage
+        .write(move |tx| Ok(throttle::record_login_failure(tx, &ip, clock::now())?))
+        .await
+}
+
+/// The stored password hash; [`AuthError::NotSetUp`] when there is none.
+async fn stored_hash(state: &AuthState) -> Result<String, AuthError> {
+    state
+        .storage
+        .read(|tx| instance::password_hash(tx)?.ok_or(AuthError::NotSetUp))
+        .await
 }
 
 /// Logs the owner in and returns a new session.
@@ -99,7 +136,8 @@ async fn try_setup(
 /// The throttle is checked before hashing. Before setup the login is refused
 /// with [`AuthError::NotSetUp`]. A password longer than the maximum fails
 /// without hashing. A presented old session token is deleted and never reused,
-/// so a planted cookie cannot be fixated.
+/// so a planted cookie cannot be fixated. If the password was changed or reset while this
+/// one was being checked, the login fails: it would outlive "all sessions end".
 pub async fn login(
     state: &AuthState,
     password: &str,
@@ -121,21 +159,26 @@ async fn try_login(
     ip: &str,
     old_token: Option<&str>,
 ) -> Result<NewSession, AuthError> {
-    if throttle::login_blocked(&state.pool, ip).await? {
-        return Err(AuthError::Throttled);
-    }
-    let Some(hash) = instance::password_hash(&state.pool).await? else {
-        return Err(AuthError::NotSetUp);
-    };
+    refuse_blocked(state, ip).await?;
+    let hash = stored_hash(state).await?;
     if !password_matches(state, password, &hash).await? {
-        throttle::record_login_failure(&state.pool, ip).await?;
+        record_failure(state, ip).await?;
         return Err(AuthError::InvalidCredentials);
     }
-    if let Some(token) = old_token {
-        session::delete(&state.pool, token).await?;
-    }
-    cleanup(&state.pool).await;
-    session::create(&state.pool).await
+    cleanup(&state.storage).await;
+    let old_token = old_token.map(str::to_owned);
+    state
+        .storage
+        .write(move |tx| {
+            if instance::password_hash(tx)?.as_ref() != Some(&hash) {
+                return Err(AuthError::InvalidCredentials);
+            }
+            if let Some(token) = old_token {
+                session::delete(tx, &token)?;
+            }
+            session::create(tx, clock::now())
+        })
+        .await
 }
 
 /// True when `password` matches `hash`. Oversized input fails without hashing.
@@ -155,8 +198,9 @@ async fn password_matches(
 ///
 /// Order: session, new-password rules (cheap, no oracle for the current one),
 /// throttle, current password (a wrong one counts as a login failure), hashing
-/// of the new one, then one transaction that stores the hash, deletes every
-/// session (all other devices end) and creates the session of this device.
+/// of the new one, then one transaction that checks the session again (it may have been
+/// ended meanwhile), stores the hash, deletes every session (all other devices end) and
+/// creates the session of this device.
 pub async fn change_password(
     state: &AuthState,
     token: Option<&str>,
@@ -184,20 +228,31 @@ async fn try_change_password(
     let Some(token) = token else {
         return Err(AuthError::Unauthenticated);
     };
-    if session::authenticate(&state.pool, token).await?.is_none() {
+    if session::authenticate(&state.storage, token)
+        .await?
+        .is_none()
+    {
         return Err(AuthError::Unauthenticated);
     }
     validation::validate_new_password(password, repeat)?;
     verify_current_password(state, current, ip).await?;
     let hash = state.passwords.hash(password).await?;
-    let mut tx = state.pool.begin().await?;
-    instance::replace_hash(&mut tx, &hash).await?;
-    let ended = session::delete_all(&mut tx).await?;
-    // A device that was logged in with the old password must stop receiving task
-    // titles through push (TK006-A2).
-    let push_ended = crate::reminders::store::delete_all(&mut tx).await?;
-    let new = session::create_on(&mut tx).await?;
-    tx.commit().await?;
+    let token = token.to_owned();
+    let (new, ended, push_ended) = state
+        .storage
+        .write(move |tx| {
+            let now = clock::now();
+            if !session::is_live(tx, &token, now)? {
+                return Err(AuthError::Unauthenticated);
+            }
+            instance::set_hash(tx, &hash, now)?;
+            let ended = session::delete_all(tx)?;
+            // A device that was logged in with the old password must stop receiving task
+            // titles through push (TK006-A2).
+            let push_ended = reminders::store::delete_all(tx)?;
+            Ok((session::create(tx, now)?, ended, push_ended))
+        })
+        .await?;
     log!("password changed: ip={ip} sessions_ended={ended} push_subscriptions_ended={push_ended}");
     Ok(new)
 }
@@ -211,30 +266,30 @@ pub async fn verify_current_password(
     current: &str,
     ip: &str,
 ) -> Result<(), AuthError> {
-    if throttle::login_blocked(&state.pool, ip).await? {
-        return Err(AuthError::Throttled);
-    }
-    let Some(stored) = instance::password_hash(&state.pool).await? else {
-        return Err(AuthError::NotSetUp);
-    };
+    refuse_blocked(state, ip).await?;
+    let stored = stored_hash(state).await?;
     if !password_matches(state, current, &stored).await? {
-        throttle::record_login_failure(&state.pool, ip).await?;
+        record_failure(state, ip).await?;
         return Err(AuthError::WrongCurrentPassword);
     }
     Ok(())
 }
 
 /// Housekeeping on login and every hour from the background loop
-/// ([`crate::reminders::scheduler::spawn`]): drop expired sessions and old attempts
+/// ([`crate::background::spawn`]): drop expired sessions and old attempts
 /// (which hold IP addresses). Failures are only logged; they must not block a login.
-pub async fn cleanup(pool: &PgPool) {
-    match session::purge_expired(pool).await {
-        Ok(n) if n > 0 => log!("purged {n} expired sessions"),
-        Ok(_) => {}
-        Err(e) => warn!("session cleanup failed: {e}"),
-    }
-    if let Err(e) = throttle::purge_old(pool).await {
-        warn!("attempt cleanup failed: {e}");
+pub async fn cleanup(storage: &Storage) {
+    let purged = storage
+        .write(|tx| {
+            let now = clock::now();
+            throttle::purge_old(tx, now)?;
+            Ok::<_, AuthError>(session::purge_expired(tx, now)?)
+        })
+        .await;
+    match purged {
+        Ok(0) => {}
+        Ok(n) => log!("purged {n} expired sessions"),
+        Err(e) => warn!("login cleanup failed: {e}"),
     }
 }
 
@@ -252,33 +307,51 @@ pub async fn logout_others(
     let Some(token) = token else {
         return Err(AuthError::Unauthenticated);
     };
-    if session::authenticate(&state.pool, token).await?.is_none() {
+    if session::authenticate(&state.storage, token)
+        .await?
+        .is_none()
+    {
         return Err(AuthError::Unauthenticated);
     }
-    let mut tx = state.pool.begin().await?;
-    let ended = session::delete_others(&mut tx, token).await?;
-    let push_ended = crate::reminders::store::delete_others(&mut tx, keep_endpoint).await?;
-    tx.commit().await?;
+    let (token, keep_endpoint) = (token.to_owned(), keep_endpoint.to_owned());
+    let (ended, push_ended) = state
+        .storage
+        .write(move |tx| {
+            // It may have been ended by another device meanwhile.
+            if !session::is_live(tx, &token, clock::now())? {
+                return Err(AuthError::Unauthenticated);
+            }
+            let ended = session::delete_others(tx, &token)?;
+            let push_ended = reminders::store::delete_others(tx, &keep_endpoint)?;
+            Ok((ended, push_ended))
+        })
+        .await?;
     log!(
         "logged out other devices: ip={ip} sessions_ended={ended} push_subscriptions_ended={push_ended}"
     );
     Ok(())
 }
 
-/// Ends the session for `token` (if any) by deleting its row. With a valid session
-/// it also removes the push subscription with exactly `endpoint` (this browser's),
-/// so a logged-out device shows no task titles (APP004-A4). One transaction.
-pub async fn logout(pool: &PgPool, token: Option<&str>, endpoint: &str) -> Result<(), AuthError> {
+/// Ends the session for `token` (if any). With a valid session it also removes the push
+/// subscription with exactly `endpoint` (this browser's), so a logged-out device shows no
+/// task titles (APP004-A4). One transaction.
+pub async fn logout(
+    storage: &Storage,
+    token: Option<&str>,
+    endpoint: &str,
+) -> Result<(), AuthError> {
     let Some(token) = token else {
         return Ok(());
     };
-    let valid = session::authenticate(pool, token).await?.is_some();
-    let mut tx = pool.begin().await?;
-    if valid {
-        crate::reminders::store::remove(&mut *tx, endpoint).await?;
-    }
-    let existed = session::delete_on(&mut tx, token).await?;
-    tx.commit().await?;
+    let (token, endpoint) = (token.to_owned(), endpoint.to_owned());
+    let existed = storage
+        .write(move |tx| {
+            if session::is_live(tx, &token, clock::now())? {
+                reminders::store::remove(tx, &endpoint)?;
+            }
+            Ok::<_, AuthError>(session::delete(tx, &token)?)
+        })
+        .await?;
     log!("logout: session existed={existed}");
     Ok(())
 }

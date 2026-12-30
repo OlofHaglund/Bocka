@@ -19,7 +19,11 @@ use axum::{
 };
 use leptos::logging::{log, warn};
 
-use super::{check::check, export, format, import};
+use super::{
+    book::{Counts, export},
+    check::check,
+    format,
+};
 use crate::{
     auth::{
         error::AuthError,
@@ -27,7 +31,15 @@ use crate::{
         service::{self, AuthState},
         session::Authenticated,
     },
-    tasks::timezone,
+    storage::Read,
+    tasks::{
+        book::{
+            self,
+            records::{SETTINGS, SETTINGS_ID},
+            zone::Zone,
+        },
+        http::cookie_zone,
+    },
 };
 
 /// Largest restore upload: the whole request body, file and form fields.
@@ -56,14 +68,12 @@ async fn download(
         warn!("backup download without a valid session");
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let candidate = timezone::candidate_from_cookies(
-        headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok()),
-    );
-    let zone = timezone::resolve(&state.pool, candidate).await;
-    match export::export(&state.pool, &zone).await {
+    let zone = cookie_zone(&headers);
+    let made = book::read(&state.storage, move |book| {
+        let zone = book.zone_or_stored(zone);
+        export(book, zone.now())
+    });
+    match made.await {
         Ok(file) => {
             log!(
                 "backup downloaded: tasks={} bytes={}",
@@ -219,7 +229,7 @@ fn upload_error(err: &axum::extract::multipart::MultipartError) -> &'static str 
 
 /// Parses, validates and restores. The error is the code for the redirect; the
 /// position of a validation error is logged, never the content.
-async fn run_restore(state: &AuthState, bytes: &[u8]) -> Result<import::Counts, &'static str> {
+async fn run_restore(state: &AuthState, bytes: &[u8]) -> Result<Counts, &'static str> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
@@ -229,7 +239,13 @@ async fn run_restore(state: &AuthState, bytes: &[u8]) -> Result<import::Counts, 
             warn!("restore refused: {}", e.describe());
             e.code
         })?;
-    match import::restore(&state.pool, &checked).await {
+    let restored = state.storage.write(move |tx| {
+        // The settings stay, and with them the zone, also when a task can't be read.
+        let settings = tx.get(&SETTINGS, SETTINGS_ID)?.unwrap_or_default();
+        let zone = Zone::or_utc(settings.time_zone.as_deref());
+        super::book::restore(tx, &checked, zone.now())
+    });
+    match restored.await {
         Ok((before, after)) => {
             log!("restore done: replaced {before:?} with {after:?}");
             Ok(after)

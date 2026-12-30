@@ -12,10 +12,21 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
 };
 use leptos::prelude::*;
-use sqlx::PgPool;
 use tower::ServiceExt;
 
-use crate::auth::{middleware::BODY_LIMIT_BYTES, service::AuthState};
+use crate::{
+    auth::{
+        instance,
+        middleware::BODY_LIMIT_BYTES,
+        service::AuthState,
+        session::{self, NewSession, SESSIONS, Session},
+    },
+    clock::{self, SECOND},
+    storage::{
+        Read as _, ReadText as _, StorageError, Table, Write as _,
+        file::{Storage, Writing},
+    },
+};
 
 /// The host the requests claim to be sent to; a matching `Origin` passes the check.
 pub(crate) const HOST: &str = "app.test";
@@ -50,13 +61,13 @@ impl Reply {
     }
 }
 
-/// The server's own router ([`crate::router::build`]) on the given pool.
-pub(crate) fn app(pool: &PgPool) -> Router {
+/// The server's own router ([`crate::router::build`]) on the given storage.
+pub(crate) fn app(storage: &Storage) -> Router {
     let options = LeptosOptions::builder()
         .output_name("bocka")
         .site_root("target/site")
         .build();
-    crate::router::build(AuthState::new(pool.clone(), false).unwrap(), options)
+    crate::router::build(state_of(storage), options)
 }
 
 /// How a test request is built.
@@ -254,4 +265,166 @@ impl Reply {
             .filter(|t| !t.is_empty())
             .map(str::to_owned)
     }
+}
+
+/// The server's own router with `root` as the site root, so that the user guide
+/// (DOC001) is served from `<root>/doc` of a test's own fixture, never from a real
+/// Jekyll build in `target/site`.
+pub(crate) fn app_at(storage: &Storage, root: &std::path::Path) -> Router {
+    let options = LeptosOptions::builder()
+        .output_name("bocka")
+        .site_root(root.to_str().unwrap())
+        .build();
+    crate::router::build(state_of(storage), options)
+}
+
+/// A text that is in every file of the fixture guide, to tell that an answer has
+/// documentation in it.
+pub(crate) const GUIDE_MARK: &str = "FIXTURE-GUIDE";
+/// The text of the files next to the guide's folder, which must never be served
+/// under `/doc`.
+pub(crate) const SECRET_MARK: &str = "FIXTURE-SECRET";
+
+/// A site root in a temporary folder of its own, removed on drop. With a guide it has
+/// a small `doc/` tree as Jekyll builds it (first page, a sub folder with its
+/// `index.html`, pages, the search data, a script and a stylesheet) and, next to that
+/// folder, files with [`SECRET_MARK`].
+pub(crate) struct SiteRoot {
+    /// The site root.
+    pub(crate) path: std::path::PathBuf,
+}
+
+impl SiteRoot {
+    /// A site root with the fixture guide (`with_guide`) or without a `doc/` folder.
+    pub(crate) fn new(with_guide: bool) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "bocka-guide-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        for name in ["secret.txt", "Cargo.toml", ".env"] {
+            std::fs::write(path.join(name), format!("{SECRET_MARK} {name}")).unwrap();
+        }
+        if with_guide {
+            let page = |name: &str| {
+                format!(
+                    "<!DOCTYPE html><html><head><title>{name}</title></head><body>\
+                     <a href=\"/\">Back to Bocka</a><h1>{name}</h1><p>{GUIDE_MARK} {name}</p>\
+                     <p>Documentation for Bocka version {}</p></body></html>",
+                    env!("CARGO_PKG_VERSION")
+                )
+            };
+            for (file, text) in [
+                ("doc/index.html", page("first page")),
+                ("doc/tasks.html", page("tasks page")),
+                ("doc/installation/index.html", page("installation page")),
+                ("doc/installation/docker.html", page("docker page")),
+                (
+                    "doc/assets/js/search-data.json",
+                    format!("{{\"0\": {{\"title\": \"{GUIDE_MARK} search\"}}}}"),
+                ),
+                (
+                    "doc/assets/js/just-the-docs.js",
+                    format!("// {GUIDE_MARK} script"),
+                ),
+                (
+                    "doc/assets/css/just-the-docs-default.css",
+                    format!("/* {GUIDE_MARK} style */"),
+                ),
+            ] {
+                let file = path.join(file);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, text).unwrap();
+            }
+        }
+        SiteRoot { path }
+    }
+}
+
+impl Drop for SiteRoot {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+// ---- the storage of a test (APP010) ----------------------------------------------
+
+/// The state of the auth services for a test (proxy headers not trusted).
+pub(crate) fn state_of(storage: &Storage) -> AuthState {
+    AuthState::new(storage.clone(), false).unwrap()
+}
+
+/// Changes the stored records directly, in one transaction.
+pub(crate) async fn change_stored<T: Send + 'static>(
+    storage: &Storage,
+    work: impl FnOnce(&mut Writing) -> Result<T, StorageError> + Send + 'static,
+) -> T {
+    storage.write(work).await.unwrap()
+}
+
+/// Every key and JSON text of a table, in the order of the keys: to compare, or to search
+/// for something that must not be stored.
+pub(crate) async fn stored_texts<R>(storage: &Storage, table: &Table<R>) -> Vec<(String, String)> {
+    let name = table.name();
+    storage.read(move |tx| tx.all_texts(name)).await.unwrap()
+}
+
+/// Makes the instance count as set up, with a text that is no hash: no password logs in.
+pub(crate) async fn mark_set_up(storage: &Storage) {
+    change_stored(storage, |tx| {
+        instance::set_hash(tx, "not-a-real-hash", clock::now())
+    })
+    .await;
+}
+
+/// Creates a session directly, without a login.
+pub(crate) async fn new_session(storage: &Storage) -> NewSession {
+    storage
+        .write(|tx| session::create(tx, clock::now()))
+        .await
+        .unwrap()
+}
+
+/// Makes the instance count as set up and returns the token of a new session. Calling it
+/// twice gives two sessions.
+pub(crate) async fn set_up_and_log_in(storage: &Storage) -> String {
+    mark_set_up(storage).await;
+    new_session(storage).await.token
+}
+
+/// Deletes the session of `token`, as a logout does.
+pub(crate) async fn end_session(storage: &Storage, token: &str) {
+    let token = token.to_owned();
+    let existed = change_stored(storage, move |tx| session::delete(tx, &token)).await;
+    assert!(existed, "there was no session to end");
+}
+
+/// Changes every stored session with `change`.
+pub(crate) async fn change_sessions(
+    storage: &Storage,
+    change: impl Fn(&mut Session) + Send + 'static,
+) {
+    change_stored(storage, move |tx| {
+        for (key, mut session) in tx.all(&SESSIONS)? {
+            change(&mut session);
+            tx.put(&SESSIONS, &key, &session)?;
+        }
+        Ok(())
+    })
+    .await;
+}
+
+/// Makes the session of `token` expire a second ago; it stays stored.
+pub(crate) async fn expire_session(storage: &Storage, token: &str) {
+    let key = session::key(token);
+    change_stored(storage, move |tx| {
+        let mut session = tx.get(&SESSIONS, &key)?.expect("a session to expire");
+        session.expires_at = clock::now() - SECOND;
+        tx.put(&SESSIONS, &key, &session)
+    })
+    .await;
 }

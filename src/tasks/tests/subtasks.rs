@@ -1,27 +1,28 @@
-//! Database tests for subtasks (TK009, `design/subtasks.md`), against
-//! `subtask_store::create`, `service::set_completed_with`, `list::list`,
-//! `edit::get_detail` and `edit::update_dates`, `delete` and undo, and the
-//! migration's constraint and triggers. HTTP checks (Origin, session, status
+//! Tests for subtasks (TK009, `design/subtasks.md`). HTTP checks (Origin, session, status
 //! codes, rendering) are in `http/subtasks.rs`, backups in
 //! `backup/tests/subtasks.rs`. Expected values are the validation checks and abuse
 //! cases of `user-stories/TK009-Subtask.md`.
 
-use sqlx::PgPool;
-
 use super::{
-    NOW, UNKNOWN, active_count, add, bounded, complete_at, count, handle_of, insert_tag, link,
-    names_on, seed, seed_completed, tag_count,
+    NOW, UNKNOWN, active_count, add,
+    app::{
+        Check, create, create_subtask, delete_task, get_detail, list, set_completed_with,
+        undo_delete_task, update_dates,
+    },
+    bounded, complete_at, count, insert_tag, link, names_on, seed, seed_completed, tag_count,
 };
-use crate::tasks::{
-    api::{TaskRef, TaskView},
-    delete::{delete_task, undo_delete_task},
-    edit::{get_detail, update_dates},
-    error::TaskError,
-    list::list,
-    recurrence::RecurFields,
-    service::{Check, NewTask, create as create_task, set_completed_with},
-    subtask_store::create as create_subtask,
-    views::View,
+use crate::auth::tests::data::{
+    add_subtask, backdate, change, due_of, edit_task, look, task, tasks, world,
+};
+use crate::{
+    storage::file::Storage,
+    tasks::{
+        api::{TaskRef, TaskView},
+        book::{create::NewTask, records::Task},
+        error::TaskError,
+        recurrence::RecurFields,
+        views::View,
+    },
 };
 
 /// The error code of a result, `"ok"` for success.
@@ -54,108 +55,62 @@ const NO_RULE: RecurFields<'static> = RecurFields {
 
 /// Inserts a subtask of `parent` directly, created an hour ago plus `n` seconds
 /// (so `n` orders them oldest first); returns (id, handle).
-pub(super) async fn sub(pool: &PgPool, parent: i64, title: &str, n: i64) -> (i64, String) {
-    sqlx::query_as(
-        "INSERT INTO tasks (title, parent_id, created_at)
-         VALUES ($1, $2, now() - interval '1 hour' + $3 * interval '1 second')
-         RETURNING id, public_id::text",
-    )
-    .bind(title)
-    .bind(parent)
-    .bind(n as f64)
-    .fetch_one(pool)
-    .await
-    .unwrap()
+pub(super) async fn sub(storage: &Storage, parent: &str, title: &str, n: i64) -> String {
+    add_subtask(storage, parent, title, n).await
 }
 
 /// Inserts `n` subtasks of `parent` directly (outside the rate window), titled
 /// `{prefix} {i}`.
-pub(super) async fn seed_subs(pool: &PgPool, parent: i64, n: i64, prefix: &str) {
-    sqlx::query(
-        "INSERT INTO tasks (title, parent_id, created_at)
-         SELECT $1 || ' ' || g, $2, now() - interval '1 hour' + g * interval '1 second'
-           FROM generate_series(1, $3::bigint) AS g",
-    )
-    .bind(prefix)
-    .bind(parent)
-    .bind(n)
-    .execute(pool)
-    .await
-    .unwrap();
+pub(super) async fn seed_subs(storage: &Storage, parent: &str, n: i64, prefix: &str) {
+    for i in 1..=n {
+        sub(storage, parent, &format!("{prefix} {i}"), i).await;
+    }
 }
 
-/// Everything about tasks that a refused call must leave alone: every task with
-/// its parent, dates and completion, the rules, and the tag and link counts.
-pub(super) async fn dump(pool: &PgPool) -> String {
-    type T = (
-        i64,
-        String,
-        Option<i64>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    );
-    let tasks: Vec<T> = sqlx::query_as(
-        "SELECT id, title, parent_id, due_date::text, start_date::text, completed_at::text
-           FROM tasks ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    let rules: Vec<(i64, bool)> =
-        sqlx::query_as("SELECT task_id, active FROM task_recurrence ORDER BY task_id")
-            .fetch_all(pool)
-            .await
-            .unwrap();
-    let counts: (i64, i64) =
-        sqlx::query_as("SELECT (SELECT count(*) FROM tags), (SELECT count(*) FROM task_tags)")
-            .fetch_one(pool)
-            .await
-            .unwrap();
-    format!("{tasks:?} {rules:?} {counts:?}")
+/// Everything that a refused call must leave alone.
+pub(super) async fn dump(storage: &Storage) -> String {
+    world(storage).await
 }
 
-/// The internal parent id of the task with this handle.
-pub(super) async fn parent_id_of(pool: &PgPool, handle: &str) -> Option<i64> {
-    sqlx::query_scalar("SELECT parent_id FROM tasks WHERE public_id = $1::uuid")
-        .bind(handle)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+/// The parent of the task with this handle.
+pub(super) async fn parent_id_of(storage: &Storage, handle: &str) -> Option<String> {
+    task(storage, handle).await.parent
 }
 
 /// Number of tasks whose parent is itself a subtask (must always be 0).
-pub(super) async fn two_level_links(pool: &PgPool) -> i64 {
-    sqlx::query_scalar(
-        "SELECT count(*) FROM tasks t JOIN tasks p ON p.id = t.parent_id
-          WHERE p.parent_id IS NOT NULL OR t.parent_id = t.id",
-    )
-    .fetch_one(pool)
+pub(super) async fn two_level_links(storage: &Storage) -> usize {
+    look(storage, |book| {
+        let parents = book.tasks.iter().filter_map(|(_, t)| t.parent.as_deref());
+        parents
+            .filter(|parent| book.tasks.get(parent).unwrap().parent.is_some())
+            .count()
+    })
     .await
-    .unwrap()
 }
 
-/// `completed_at` of the task with internal id `id` as text.
-async fn completed(pool: &PgPool, id: i64) -> Option<String> {
-    sqlx::query_scalar("SELECT completed_at::text FROM tasks WHERE id = $1")
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+/// The handles of the subtasks of a task, the oldest first.
+async fn subs_of(storage: &Storage, parent: &str) -> Vec<String> {
+    let parent = parent.to_owned();
+    look(storage, move |book| {
+        let subs = book.subtasks_of(&parent).into_iter();
+        subs.map(|(id, _)| id.to_owned()).collect()
+    })
+    .await
 }
 
-/// `due_date` of the task with internal id `id` as text.
-async fn due(pool: &PgPool, id: i64) -> Option<String> {
-    sqlx::query_scalar("SELECT due_date::text FROM tasks WHERE id = $1")
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+/// When a task was completed.
+async fn completed(storage: &Storage, id: &str) -> Option<i64> {
+    task(storage, id).await.completed_at
+}
+
+/// The due date of a task as text.
+async fn due(storage: &Storage, id: &str) -> Option<String> {
+    due_of(storage, id).await
 }
 
 /// Checks (or unchecks) a task at [`NOW`] in `UTC`.
 async fn set(
-    pool: &PgPool,
+    storage: &Storage,
     handle: &str,
     completed: bool,
     complete_subtasks: bool,
@@ -168,11 +123,11 @@ async fn set(
         shown_due,
         zone: "UTC",
     };
-    set_completed_with(pool, handle, &check, Some(now)).await
+    set_completed_with(storage, handle, &check, Some(now)).await
 }
 
 /// A weekly task due `due` with a rule; returns (id, handle).
-pub(super) async fn recurring(pool: &PgPool, title: &str, due: &str) -> (i64, String) {
+pub(super) async fn recurring(storage: &Storage, title: &str, due: &str) -> String {
     let new = NewTask {
         title,
         due,
@@ -181,13 +136,12 @@ pub(super) async fn recurring(pool: &PgPool, title: &str, due: &str) -> (i64, St
         recur: WEEKLY_MON,
         remind: "",
     };
-    let id = create_task(pool, &new, Some(NOW)).await.unwrap();
-    (id, handle_of(pool, id).await)
+    create(storage, &new, Some(NOW)).await.unwrap()
 }
 
 /// Lists `view` at [`NOW`] in `UTC`.
-pub(super) async fn at_now(pool: &PgPool, view: View) -> (Vec<TaskView>, Vec<TaskView>) {
-    let l = list(pool, view, "UTC", Some(NOW)).await.unwrap();
+pub(super) async fn at_now(storage: &Storage, view: View) -> (Vec<TaskView>, Vec<TaskView>) {
+    let l = list(storage, view, "UTC", Some(NOW)).await.unwrap();
     (l.active, l.completed)
 }
 
@@ -222,33 +176,29 @@ pub(super) fn assert_unique(rows: &[TaskView]) {
 /// TK009: `create_subtask` splits the title into title and tags, gives no dates
 /// and no rule, links the parent; the parent's detail lists its subtasks oldest
 /// first with their tags, the subtask's detail names its parent.
-#[sqlx::test]
-async fn create_subtask_with_tags_and_no_dates(pool: PgPool) {
-    let (pid, p) = add(&pool, "Parent", Some("2026-11-20"), Some("2026-11-10")).await;
-    let first = create_subtask(&pool, &p, "first #Work", Some(NOW))
+#[tokio::test]
+async fn create_subtask_with_tags_and_no_dates() {
+    let storage = Storage::in_memory();
+    let p = add(&storage, "Parent", Some("2026-11-20"), Some("2026-11-10")).await;
+    let first = create_subtask(&storage, &p, "first #Work", Some(NOW))
         .await
         .unwrap();
     assert_eq!(first.title, "first");
     assert!(!first.completed);
     let names: Vec<&str> = first.tags.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(names, ["Work"]);
-    let second = create_subtask(&pool, &p, "second", Some(NOW + 1))
+    let second = create_subtask(&storage, &p, "second", Some(NOW + 1))
         .await
         .unwrap();
     assert!(second.tags.is_empty());
-    let (due, start, parent, rules): (Option<String>, Option<String>, Option<i64>, i64) =
-        sqlx::query_as(
-            "SELECT due_date::text, start_date::text, parent_id,
-                    (SELECT count(*) FROM task_recurrence r WHERE r.task_id = t.id)
-               FROM tasks t WHERE public_id = $1::uuid",
-        )
-        .bind(&first.id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!((due, start, parent, rules), (None, None, Some(pid), 0));
-    assert_eq!(names_on(&pool, &first.id).await, ["Work"]);
-    let d = get_detail(&pool, &p).await.unwrap();
+    let stored = task(&storage, &first.id).await;
+    assert_eq!(
+        (stored.due, stored.start, stored.repeat),
+        (None, None, None)
+    );
+    assert_eq!(stored.parent.as_ref(), Some(&p));
+    assert_eq!(names_on(&storage, &first.id).await, ["Work"]);
+    let d = get_detail(&storage, &p).await.unwrap();
     assert_eq!(d.parent, None);
     let listed: Vec<(&str, &str, bool)> = d
         .subtasks
@@ -263,7 +213,7 @@ async fn create_subtask_with_tags_and_no_dates(pool: PgPool) {
         ]
     );
     assert_eq!(d.subtasks[0].tags, first.tags);
-    let s = get_detail(&pool, &first.id).await.unwrap();
+    let s = get_detail(&storage, &first.id).await.unwrap();
     assert_eq!(
         s.parent,
         Some(TaskRef {
@@ -273,164 +223,166 @@ async fn create_subtask_with_tags_and_no_dates(pool: PgPool) {
     );
     assert!(s.subtasks.is_empty());
     // A completed subtask is still listed in the dialog, marked completed.
-    set(&pool, &second.id, true, false, "", NOW + 2)
+    set(&storage, &second.id, true, false, "", NOW + 2)
         .await
         .unwrap();
-    let d = get_detail(&pool, &p).await.unwrap();
+    let d = get_detail(&storage, &p).await.unwrap();
     assert!(d.subtasks[1].completed);
 }
 
 /// TK009-A1: a subtask under a subtask is `subtask_depth`, nothing written.
-#[sqlx::test]
-async fn create_under_a_subtask_is_subtask_depth(pool: PgPool) {
-    let (pid, _) = add(&pool, "P", None, None).await;
-    let (_, s) = sub(&pool, pid, "S", 1).await;
-    let before = dump(&pool).await;
-    let r = create_subtask(&pool, &s, "deeper #tag", Some(NOW)).await;
+#[tokio::test]
+async fn create_under_a_subtask_is_subtask_depth() {
+    let storage = Storage::in_memory();
+    let pid = add(&storage, "P", None, None).await;
+    let s = sub(&storage, &pid, "S", 1).await;
+    let before = dump(&storage).await;
+    let r = create_subtask(&storage, &s, "deeper #tag", Some(NOW)).await;
     assert_eq!(code(&r), "subtask_depth");
-    assert_eq!(dump(&pool).await, before);
-    assert_eq!(two_level_links(&pool).await, 0);
+    assert_eq!(dump(&storage).await, before);
+    assert_eq!(two_level_links(&storage).await, 0);
 }
 
 /// TK009-A3: the 50th subtask is created, the 51st is `subtask_limit`, nothing
 /// written; a completed subtask counts too.
-#[sqlx::test]
-async fn fifty_first_subtask_is_subtask_limit(pool: PgPool) {
-    let (pid, p) = add(&pool, "P", None, None).await;
-    seed_subs(&pool, pid, 48, "s").await;
-    let (done, _) = sub(&pool, pid, "done", 100).await;
-    complete_at(&pool, done, "2026-11-01 10:00+00").await;
-    create_subtask(&pool, &p, "fiftieth", None).await.unwrap();
-    let before = dump(&pool).await;
-    let r = create_subtask(&pool, &p, "51st #new", None).await;
-    assert_eq!(code(&r), "subtask_limit");
-    assert_eq!(dump(&pool).await, before);
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks WHERE parent_id = $1")
-        .bind(pid)
-        .fetch_one(&pool)
+#[tokio::test]
+async fn fifty_first_subtask_is_subtask_limit() {
+    let storage = Storage::in_memory();
+    let p = add(&storage, "P", None, None).await;
+    seed_subs(&storage, &p, 48, "s").await;
+    let done = sub(&storage, &p, "done", 100).await;
+    complete_at(&storage, &done, "2026-11-01 10:00+00").await;
+    create_subtask(&storage, &p, "fiftieth", None)
         .await
         .unwrap();
+    let before = dump(&storage).await;
+    let r = create_subtask(&storage, &p, "51st #new", None).await;
+    assert_eq!(code(&r), "subtask_limit");
+    assert_eq!(dump(&storage).await, before);
+    let n = subs_of(&storage, &p).await.len();
     assert_eq!(n, 50);
 }
 
 /// TK009-A3: subtasks count against every task limit: at 500 active
 /// `task_limit`, at 2000 tasks `task_total`, the 21st in a minute `task_rate`;
 /// nothing written. The subtask rules come before the limits.
-#[sqlx::test]
-async fn subtasks_count_against_the_task_limits(pool: PgPool) {
-    let (pid, p) = add(&pool, "P", None, None).await;
-    let (_, s) = sub(&pool, pid, "S", 1).await;
-    sqlx::query("UPDATE tasks SET created_at = now() - interval '1 hour'")
-        .execute(&pool)
-        .await
-        .unwrap();
+#[tokio::test]
+async fn subtasks_count_against_the_task_limits() {
+    let storage = Storage::in_memory();
+    let p = add(&storage, "P", None, None).await;
+    let s = sub(&storage, &p, "S", 1).await;
+    backdate(&storage).await;
     // 500 active: the parent, its subtask and 498 more.
-    seed(&pool, 498, "a").await;
-    let before = dump(&pool).await;
+    seed(&storage, 498, "a").await;
+    let before = dump(&storage).await;
     assert_eq!(
-        code(&create_subtask(&pool, &p, "x", Some(NOW)).await),
+        code(&create_subtask(&storage, &p, "x", Some(NOW)).await),
         "task_limit"
     );
     assert_eq!(
-        code(&create_subtask(&pool, &s, "x", Some(NOW)).await),
+        code(&create_subtask(&storage, &s, "x", Some(NOW)).await),
         "subtask_depth"
     );
-    assert_eq!(dump(&pool).await, before);
+    assert_eq!(dump(&storage).await, before);
     // 2000 in all.
-    seed_completed(&pool, 1500, "c").await;
-    assert_eq!(count(&pool).await, 2000);
-    let before = dump(&pool).await;
+    seed_completed(&storage, 1500, "c").await;
+    assert_eq!(count(&storage).await, 2000);
+    let before = dump(&storage).await;
     assert_eq!(
-        code(&create_subtask(&pool, &p, "x", Some(NOW)).await),
+        code(&create_subtask(&storage, &p, "x", Some(NOW)).await),
         "task_total"
     );
     assert_eq!(
-        code(&create_subtask(&pool, &s, "x", Some(NOW)).await),
+        code(&create_subtask(&storage, &s, "x", Some(NOW)).await),
         "subtask_depth"
     );
-    assert_eq!(dump(&pool).await, before);
+    assert_eq!(dump(&storage).await, before);
     // The rate: 20 subtasks in a minute, the 21st is refused.
-    sqlx::query("DELETE FROM tasks WHERE id <> $1")
-        .bind(pid)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let parent = p.clone();
+    change(&storage, move |book| {
+        let ids: Vec<String> = book.tasks.iter().map(|(id, _)| id.to_owned()).collect();
+        for id in ids.iter().filter(|id| **id != parent) {
+            book.tasks.remove(id);
+        }
+    })
+    .await;
     for i in 0..20 {
-        create_subtask(&pool, &p, &format!("r{i}"), None)
+        create_subtask(&storage, &p, &format!("r{i}"), None)
             .await
             .unwrap();
     }
-    let before = dump(&pool).await;
+    let before = dump(&storage).await;
     assert_eq!(
-        code(&create_subtask(&pool, &p, "r21", None).await),
+        code(&create_subtask(&storage, &p, "r21", None).await),
         "task_rate"
     );
-    assert_eq!(dump(&pool).await, before);
+    assert_eq!(dump(&storage).await, before);
 }
 
-/// TK009-A4: an unknown, malformed (`1`, `abc`, a database id, empty) or deleted
+/// TK009-A4: an unknown, malformed (`1`, `abc`, empty) or deleted
 /// parent is `task_gone`, all alike, nothing written.
-#[sqlx::test]
-async fn unknown_malformed_and_deleted_parents_are_task_gone(pool: PgPool) {
-    let (keep_id, _) = add(&pool, "keep", None, None).await;
-    let (_, gone) = add(&pool, "gone", None, None).await;
-    delete_task(&pool, &gone).await.unwrap();
-    let before = dump(&pool).await;
-    let db_id = keep_id.to_string();
+#[tokio::test]
+async fn unknown_malformed_and_deleted_parents_are_task_gone() {
+    let storage = Storage::in_memory();
+    add(&storage, "keep", None, None).await;
+    let gone = add(&storage, "gone", None, None).await;
+    delete_task(&storage, &gone).await.unwrap();
+    let before = dump(&storage).await;
     for parent in [
         UNKNOWN,
         "1",
         "abc",
-        db_id.as_str(),
         "",
         gone.as_str(),
         "'; DROP TABLE tasks;--",
     ] {
-        let r = create_subtask(&pool, parent, "child", Some(NOW)).await;
+        let r = create_subtask(&storage, parent, "child", Some(NOW)).await;
         assert_eq!(code(&r), "task_gone", "{parent:?}");
     }
-    assert_eq!(dump(&pool).await, before);
+    assert_eq!(dump(&storage).await, before);
 }
 
 /// TK009: the title rules of a create apply: empty, only tags and a control
 /// character are refused before anything is written.
-#[sqlx::test]
-async fn subtask_titles_follow_the_create_rules(pool: PgPool) {
-    let (_, p) = add(&pool, "P", None, None).await;
-    let before = dump(&pool).await;
+#[tokio::test]
+async fn subtask_titles_follow_the_create_rules() {
+    let storage = Storage::in_memory();
+    let p = add(&storage, "P", None, None).await;
+    let before = dump(&storage).await;
     for title in ["", "   ", "#only", "bad\u{7}char"] {
-        let r = create_subtask(&pool, &p, title, Some(NOW)).await;
+        let r = create_subtask(&storage, &p, title, Some(NOW)).await;
         let c = code(&r);
         assert!(
             c.starts_with("title_") || c.starts_with("tag_"),
             "{title:?}: {c}"
         );
     }
-    assert_eq!(dump(&pool).await, before);
+    assert_eq!(dump(&storage).await, before);
 }
 
 /// TK009: a parent in a view shows its active subtasks under it, oldest first,
 /// also those that do not match the view; a subtask matching a view without its
 /// parent is a row with the parent ("in:"); nothing is listed twice; the parent
 /// row has the counts (completed/all).
-#[sqlx::test]
-async fn lists_nest_subtasks_under_their_parent(pool: PgPool) {
-    let (home_id, home) = insert_tag(&pool, "home").await;
-    let (work_id, work) = insert_tag(&pool, "work").await;
-    let (pid, p) = add(&pool, "PARENT", None, None).await;
-    link(&pool, pid, home_id).await;
-    let (s1, _) = sub(&pool, pid, "S1-plain", 1).await;
-    let (s2, h2) = sub(&pool, pid, "S2-work", 2).await;
-    link(&pool, s2, work_id).await;
-    let (s3, _) = sub(&pool, pid, "S3-home", 3).await;
-    link(&pool, s3, home_id).await;
-    let (s4, _) = sub(&pool, pid, "S4-done", 4).await;
-    complete_at(&pool, s4, "2026-11-01 10:00+00").await;
+#[tokio::test]
+async fn lists_nest_subtasks_under_their_parent() {
+    let storage = Storage::in_memory();
+    let home = insert_tag(&storage, "home").await;
+    let work = insert_tag(&storage, "work").await;
+    let p = add(&storage, "PARENT", None, None).await;
+    link(&storage, &p, &home).await;
+    let s1 = sub(&storage, &p, "S1-plain", 1).await;
+    let h2 = sub(&storage, &p, "S2-work", 2).await;
+    link(&storage, &h2, &work).await;
+    let s3 = sub(&storage, &p, "S3-home", 3).await;
+    link(&storage, &s3, &home).await;
+    let s4 = sub(&storage, &p, "S4-done", 4).await;
+    complete_at(&storage, &s4, "2026-11-01 10:00+00").await;
     let _ = s1; // listed under the parent although it has no tag
-    add(&pool, "OTHER", None, None).await;
+    add(&storage, "OTHER", None, None).await;
 
     for view in [View::All, View::Tag(home.clone())] {
-        let (active, _) = at_now(&pool, view.clone()).await;
+        let (active, _) = at_now(&storage, view.clone()).await;
         assert_unique(&active);
         let row = top(&active, &p);
         assert_eq!(
@@ -449,7 +401,7 @@ async fn lists_nest_subtasks_under_their_parent(pool: PgPool) {
         }
     }
     // The work view: S2 alone, with its parent for the "in:" note.
-    let (active, _) = at_now(&pool, View::Tag(work)).await;
+    let (active, _) = at_now(&storage, View::Tag(work)).await;
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].id, h2);
     assert_eq!(
@@ -465,18 +417,19 @@ async fn lists_nest_subtasks_under_their_parent(pool: PgPool) {
 /// TK009: the completed-today area nests completed subtasks under a parent that
 /// is there; a subtask completed today whose parent is not there is a row with
 /// the parent.
-#[sqlx::test]
-async fn completed_today_area_nests_too(pool: PgPool) {
-    let (pid, p) = add(&pool, "DONE-PARENT", None, None).await;
-    let (a, _) = sub(&pool, pid, "A", 1).await;
-    let (b, _) = sub(&pool, pid, "B", 2).await;
-    set(&pool, &p, true, true, "", NOW).await.unwrap();
+#[tokio::test]
+async fn completed_today_area_nests_too() {
+    let storage = Storage::in_memory();
+    let p = add(&storage, "DONE-PARENT", None, None).await;
+    let a = sub(&storage, &p, "A", 1).await;
+    let b = sub(&storage, &p, "B", 2).await;
+    set(&storage, &p, true, true, "", NOW).await.unwrap();
     let _ = (a, b);
-    let (qid, q) = add(&pool, "OPEN-PARENT", None, None).await;
-    let (c, hc) = sub(&pool, qid, "C", 3).await;
-    sub(&pool, qid, "D", 4).await;
-    complete_at(&pool, c, "2026-11-08 11:00+00").await;
-    let (active, done) = at_now(&pool, View::All).await;
+    let q = add(&storage, "OPEN-PARENT", None, None).await;
+    let hc = sub(&storage, &q, "C", 3).await;
+    sub(&storage, &q, "D", 4).await;
+    complete_at(&storage, &hc, "2026-11-08 11:00+00").await;
+    let (active, done) = at_now(&storage, View::All).await;
     assert_unique(&done);
     let row = top(&done, &p);
     assert_eq!(sub_titles(row), ["A", "B"]);
@@ -498,13 +451,14 @@ async fn completed_today_area_nests_too(pool: PgPool) {
 
 /// TK009-A3: the 500-row cap counts subtasks: 11 parents with 50 subtasks each
 /// (561 active tasks, inserted directly) give exactly 500 rows in all, none twice.
-#[sqlx::test]
-async fn the_row_cap_counts_subtasks(pool: PgPool) {
+#[tokio::test]
+async fn the_row_cap_counts_subtasks() {
+    let storage = Storage::in_memory();
     for i in 0..11 {
-        let (pid, _) = add(&pool, &format!("P{i}"), None, None).await;
-        seed_subs(&pool, pid, 50, &format!("p{i}s")).await;
+        let pid = add(&storage, &format!("P{i}"), None, None).await;
+        seed_subs(&storage, &pid, 50, &format!("p{i}s")).await;
     }
-    let (active, _) = at_now(&pool, View::All).await;
+    let (active, _) = at_now(&storage, View::All).await;
     assert_unique(&active);
     assert_eq!(flat(&active).len(), 500);
     assert!(active.iter().all(|r| r.parent.is_none()));
@@ -513,141 +467,134 @@ async fn the_row_cap_counts_subtasks(pool: PgPool) {
 /// TK009-A2: checking a parent with an open subtask without the confirmation is
 /// `subtask_open` and writes nothing; with it the parent and its open subtasks
 /// are completed at the same instant, an already completed subtask keeps its time.
-#[sqlx::test]
-async fn checking_a_parent_needs_the_confirmation(pool: PgPool) {
-    let (pid, p) = add(&pool, "P", None, None).await;
-    let (a, _) = sub(&pool, pid, "A", 1).await;
-    let (b, _) = sub(&pool, pid, "B", 2).await;
-    let (old, _) = sub(&pool, pid, "OLD", 3).await;
-    complete_at(&pool, old, "2026-11-01 10:00:00+00").await;
-    let old_time = completed(&pool, old).await;
-    let before = dump(&pool).await;
+#[tokio::test]
+async fn checking_a_parent_needs_the_confirmation() {
+    let storage = Storage::in_memory();
+    let p = add(&storage, "P", None, None).await;
+    let a = sub(&storage, &p, "A", 1).await;
+    let b = sub(&storage, &p, "B", 2).await;
+    let old = sub(&storage, &p, "OLD", 3).await;
+    complete_at(&storage, &old, "2026-11-01 10:00:00+00").await;
+    let old_time = completed(&storage, &old).await;
+    let before = dump(&storage).await;
     assert_eq!(
-        code(&set(&pool, &p, true, false, "", NOW).await),
+        code(&set(&storage, &p, true, false, "", NOW).await),
         "subtask_open"
     );
-    assert_eq!(dump(&pool).await, before);
-    set(&pool, &p, true, true, "", NOW).await.unwrap();
-    let t = completed(&pool, pid).await;
+    assert_eq!(dump(&storage).await, before);
+    set(&storage, &p, true, true, "", NOW).await.unwrap();
+    let t = completed(&storage, &p).await;
     assert!(t.is_some());
-    assert_eq!(completed(&pool, a).await, t);
-    assert_eq!(completed(&pool, b).await, t);
-    assert_eq!(completed(&pool, old).await, old_time);
+    assert_eq!(completed(&storage, &a).await, t);
+    assert_eq!(completed(&storage, &b).await, t);
+    assert_eq!(completed(&storage, &old).await, old_time);
     // Repeating the confirmed check changes nothing.
-    let after = dump(&pool).await;
-    set(&pool, &p, true, true, "", NOW + 60).await.unwrap();
-    assert_eq!(dump(&pool).await, after);
+    let after = dump(&storage).await;
+    set(&storage, &p, true, true, "", NOW + 60).await.unwrap();
+    assert_eq!(dump(&storage).await, after);
 }
 
 /// TK009: a parent whose subtasks are all completed, or that has none, is
 /// checked directly without the confirmation; the flag on a task without
 /// subtasks changes nothing else.
-#[sqlx::test]
-async fn parent_with_only_completed_subtasks_is_checked_directly(pool: PgPool) {
-    let (pid, p) = add(&pool, "P", None, None).await;
-    let (a, _) = sub(&pool, pid, "A", 1).await;
-    complete_at(&pool, a, "2026-11-01 10:00+00").await;
-    let a_time = completed(&pool, a).await;
-    set(&pool, &p, true, false, "", NOW).await.unwrap();
-    assert!(completed(&pool, pid).await.is_some());
-    assert_eq!(completed(&pool, a).await, a_time);
-    let (lone_id, lone) = add(&pool, "LONE", None, None).await;
-    set(&pool, &lone, true, true, "", NOW).await.unwrap();
-    assert!(completed(&pool, lone_id).await.is_some());
+#[tokio::test]
+async fn parent_with_only_completed_subtasks_is_checked_directly() {
+    let storage = Storage::in_memory();
+    let p = add(&storage, "P", None, None).await;
+    let a = sub(&storage, &p, "A", 1).await;
+    complete_at(&storage, &a, "2026-11-01 10:00+00").await;
+    let a_time = completed(&storage, &a).await;
+    set(&storage, &p, true, false, "", NOW).await.unwrap();
+    assert!(completed(&storage, &p).await.is_some());
+    assert_eq!(completed(&storage, &a).await, a_time);
+    let lone = add(&storage, "LONE", None, None).await;
+    set(&storage, &lone, true, true, "", NOW).await.unwrap();
+    assert!(completed(&storage, &lone).await.is_some());
 }
 
 /// TK009: unchecking a parent restores only the parent; unchecking a subtask of a
 /// completed parent leaves the parent completed; checking that parent again
 /// needs the confirmation.
-#[sqlx::test]
-async fn unchecking_changes_only_that_task(pool: PgPool) {
-    let (pid, p) = add(&pool, "P", None, None).await;
-    let (a, ha) = sub(&pool, pid, "A", 1).await;
-    let (b, _) = sub(&pool, pid, "B", 2).await;
-    set(&pool, &p, true, true, "", NOW).await.unwrap();
-    set(&pool, &p, false, false, "", NOW + 1).await.unwrap();
-    assert_eq!(completed(&pool, pid).await, None);
-    assert!(completed(&pool, a).await.is_some());
-    assert!(completed(&pool, b).await.is_some());
-    set(&pool, &p, true, false, "", NOW + 2).await.unwrap();
-    let p_time = completed(&pool, pid).await;
-    set(&pool, &ha, false, false, "", NOW + 3).await.unwrap();
-    assert_eq!(completed(&pool, a).await, None);
-    assert_eq!(completed(&pool, pid).await, p_time);
+#[tokio::test]
+async fn unchecking_changes_only_that_task() {
+    let storage = Storage::in_memory();
+    let p = add(&storage, "P", None, None).await;
+    let ha = sub(&storage, &p, "A", 1).await;
+    let b = sub(&storage, &p, "B", 2).await;
+    set(&storage, &p, true, true, "", NOW).await.unwrap();
+    set(&storage, &p, false, false, "", NOW + 1).await.unwrap();
+    assert_eq!(completed(&storage, &p).await, None);
+    assert!(completed(&storage, &ha).await.is_some());
+    assert!(completed(&storage, &b).await.is_some());
+    set(&storage, &p, true, false, "", NOW + 2).await.unwrap();
+    let p_time = completed(&storage, &p).await;
+    set(&storage, &ha, false, false, "", NOW + 3).await.unwrap();
+    assert_eq!(completed(&storage, &ha).await, None);
+    assert_eq!(completed(&storage, &p).await, p_time);
     // A completed parent with an unchecked subtask: checking it again is refused.
-    let before = dump(&pool).await;
+    let before = dump(&storage).await;
     assert_eq!(
-        code(&set(&pool, &p, true, false, "", NOW + 4).await),
+        code(&set(&storage, &p, true, false, "", NOW + 4).await),
         "subtask_open"
     );
-    assert_eq!(dump(&pool).await, before);
-    // Checking a subtask is like any task.
-    set(&pool, &ha, true, false, "", NOW + 5).await.unwrap();
-    assert!(completed(&pool, a).await.is_some());
+    assert_eq!(dump(&storage).await, before);
+    // Checking &ha subtask is like any task.
+    set(&storage, &ha, true, false, "", NOW + 5).await.unwrap();
+    assert!(completed(&storage, &ha).await.is_some());
 }
 
-/// TK009-A6: a recurring parent: without the confirmation `subtask_open`; with
+/// TK009-A6: &ha recurring parent: without the confirmation `subtask_open`; with
 /// it the occurrence is done, the parent moves on and all subtasks are active
-/// again; a stale shown due date changes nothing; undoing the parent's check
+/// again; &ha stale shown due date changes nothing; undoing the parent's check
 /// restores the parent only.
-#[sqlx::test]
-async fn recurring_parent_reopens_its_subtasks(pool: PgPool) {
-    let (pid, p) = recurring(&pool, "R", "2026-11-09").await;
-    let s1 = create_subtask(&pool, &p, "s1", Some(NOW)).await.unwrap();
-    let s2 = create_subtask(&pool, &p, "s2", Some(NOW + 1))
+#[tokio::test]
+async fn recurring_parent_reopens_its_subtasks() {
+    let storage = Storage::in_memory();
+    let p = recurring(&storage, "R", "2026-11-09").await;
+    let s1 = create_subtask(&storage, &p, "s1", Some(NOW)).await.unwrap();
+    let s2 = create_subtask(&storage, &p, "s2", Some(NOW + 1))
         .await
         .unwrap();
-    set(&pool, &s2.id, true, false, "", NOW + 2).await.unwrap();
-    let before = dump(&pool).await;
+    set(&storage, &s2.id, true, false, "", NOW + 2)
+        .await
+        .unwrap();
+    let before = dump(&storage).await;
     assert_eq!(
-        code(&set(&pool, &p, true, false, "2026-11-09", NOW + 3).await),
+        code(&set(&storage, &p, true, false, "2026-11-09", NOW + 3).await),
         "subtask_open"
     );
-    assert_eq!(dump(&pool).await, before);
+    assert_eq!(dump(&storage).await, before);
     // A stale due date: nothing changes, even with the flag.
-    set(&pool, &p, true, true, "2026-11-02", NOW + 3)
+    set(&storage, &p, true, true, "2026-11-02", NOW + 3)
         .await
         .unwrap();
-    assert_eq!(dump(&pool).await, before);
-    set(&pool, &p, true, true, "2026-11-09", NOW + 3)
+    assert_eq!(dump(&storage).await, before);
+    set(&storage, &p, true, true, "2026-11-09", NOW + 3)
         .await
         .unwrap();
-    assert_eq!(due(&pool, pid).await.as_deref(), Some("2026-11-16"));
-    assert_eq!(completed(&pool, pid).await, None);
+    assert_eq!(due(&storage, &p).await.as_deref(), Some("2026-11-16"));
+    assert_eq!(completed(&storage, &p).await, None);
     for h in [&s1.id, &s2.id] {
-        let open: bool =
-            sqlx::query_scalar("SELECT completed_at IS NULL FROM tasks WHERE public_id = $1::uuid")
-                .bind(h)
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let open = task(&storage, h).await.completed_at.is_none();
         assert!(open, "subtask active again");
-        assert!(parent_id_of(&pool, h).await.is_some(), "still a subtask");
+        assert!(parent_id_of(&storage, h).await.is_some(), "still a subtask");
     }
     // Undo of the check (uncheck the same day): only the parent goes back.
-    set(&pool, &s1.id, true, false, "", NOW + 4).await.unwrap();
-    let s1_time = sqlx::query_scalar::<_, Option<String>>(
-        "SELECT completed_at::text FROM tasks WHERE public_id = $1::uuid",
-    )
-    .bind(&s1.id)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    set(&pool, &p, false, false, "", NOW + 5).await.unwrap();
-    assert_eq!(due(&pool, pid).await.as_deref(), Some("2026-11-09"));
-    let s1_after: Option<String> =
-        sqlx::query_scalar("SELECT completed_at::text FROM tasks WHERE public_id = $1::uuid")
-            .bind(&s1.id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    set(&storage, &s1.id, true, false, "", NOW + 4)
+        .await
+        .unwrap();
+    let s1_time = completed(&storage, &s1.id).await;
+    set(&storage, &p, false, false, "", NOW + 5).await.unwrap();
+    assert_eq!(due(&storage, &p).await.as_deref(), Some("2026-11-09"));
+    let s1_after = completed(&storage, &s1.id).await;
     assert_eq!(s1_after, s1_time);
 }
 
 /// TK009: when a recurring parent's rule ends (next date past 2100-12-31), the
 /// parent is completed like a normal task and so are its open subtasks.
-#[sqlx::test]
-async fn ended_rule_completes_the_subtasks(pool: PgPool) {
+#[tokio::test]
+async fn ended_rule_completes_the_subtasks() {
+    let storage = Storage::in_memory();
     let new = NewTask {
         title: "END",
         due: "2100-12-27",
@@ -656,46 +603,50 @@ async fn ended_rule_completes_the_subtasks(pool: PgPool) {
         recur: WEEKLY_MON,
         remind: "",
     };
-    let pid = create_task(&pool, &new, Some(NOW)).await.unwrap();
-    let p = handle_of(&pool, pid).await;
-    let (a, _) = sub(&pool, pid, "A", 1).await;
-    set(&pool, &p, true, true, "2100-12-27", NOW).await.unwrap();
-    let t = completed(&pool, pid).await;
+    let pid = create(&storage, &new, Some(NOW)).await.unwrap();
+    let p = pid.clone();
+    let a = sub(&storage, &pid, "A", 1).await;
+    set(&storage, &p, true, true, "2100-12-27", NOW)
+        .await
+        .unwrap();
+    let t = completed(&storage, &pid).await;
     assert!(t.is_some(), "rule ended, parent completed");
-    assert_eq!(completed(&pool, a).await, t);
+    assert_eq!(completed(&storage, &a).await, t);
 }
 
 /// TK009: reopening a recurring parent's subtasks respects the 500 active
 /// tasks: `task_limit`, nothing written.
-#[sqlx::test]
-async fn reopening_subtasks_respects_the_active_limit(pool: PgPool) {
-    let (pid, p) = recurring(&pool, "R", "2026-11-09").await;
-    let (a, _) = sub(&pool, pid, "A", 1).await;
-    complete_at(&pool, a, "2026-11-08 10:00+00").await;
-    seed(&pool, 499, "x").await;
-    assert_eq!(active_count(&pool).await, 500);
-    let before = dump(&pool).await;
-    let r = set(&pool, &p, true, false, "2026-11-09", NOW).await;
+#[tokio::test]
+async fn reopening_subtasks_respects_the_active_limit() {
+    let storage = Storage::in_memory();
+    let p = recurring(&storage, "R", "2026-11-09").await;
+    let a = sub(&storage, &p, "A", 1).await;
+    complete_at(&storage, &a, "2026-11-08 10:00+00").await;
+    seed(&storage, 499, "x").await;
+    assert_eq!(active_count(&storage).await, 500);
+    let before = dump(&storage).await;
+    let r = set(&storage, &p, true, false, "2026-11-09", NOW).await;
     assert_eq!(code(&r), "task_limit");
-    assert_eq!(dump(&pool).await, before);
+    assert_eq!(dump(&storage).await, before);
 }
 
 /// TK009: a rule on a subtask (`update_dates`) is `subtask_recur` and changes
 /// nothing; dates without a rule are allowed; a parent may have a rule.
-#[sqlx::test]
-async fn a_rule_on_a_subtask_is_subtask_recur(pool: PgPool) {
-    let (pid, p) = add(&pool, "P", None, None).await;
-    let (_, s) = sub(&pool, pid, "S", 1).await;
-    let before = dump(&pool).await;
-    let r = update_dates(&pool, &s, "2026-11-09", "", &WEEKLY_MON, "").await;
+#[tokio::test]
+async fn a_rule_on_a_subtask_is_subtask_recur() {
+    let storage = Storage::in_memory();
+    let p = add(&storage, "P", None, None).await;
+    let s = sub(&storage, &p, "S", 1).await;
+    let before = dump(&storage).await;
+    let r = update_dates(&storage, &s, "2026-11-09", "", &WEEKLY_MON, "").await;
     assert_eq!(code(&r), "subtask_recur");
-    assert_eq!(dump(&pool).await, before);
-    let saved = update_dates(&pool, &s, "2026-11-09", "", &NO_RULE, "")
+    assert_eq!(dump(&storage).await, before);
+    let saved = update_dates(&storage, &s, "2026-11-09", "", &NO_RULE, "")
         .await
         .unwrap();
     assert_eq!(saved.due_date.as_deref(), Some("2026-11-09"));
     assert_eq!(saved.recurrence, None);
-    update_dates(&pool, &p, "2026-11-09", "", &WEEKLY_MON, "")
+    update_dates(&storage, &p, "2026-11-09", "", &WEEKLY_MON, "")
         .await
         .unwrap();
 }
@@ -703,179 +654,94 @@ async fn a_rule_on_a_subtask_is_subtask_recur(pool: PgPool) {
 /// TK009-A6: deleting a parent with 50 tagged subtasks removes them all (and tags
 /// only they used); undo brings back the parent and every subtask with its handle,
 /// tags, completion and parent link.
-#[sqlx::test]
-async fn delete_and_undo_of_a_parent_with_fifty_subtasks(pool: PgPool) {
-    let (pid, p) = add(&pool, "P", None, None).await;
-    let (only_id, _) = insert_tag(&pool, "onlysub").await;
-    let (shared_id, _) = insert_tag(&pool, "shared").await;
-    link(&pool, pid, shared_id).await;
-    seed_subs(&pool, pid, 50, "s").await;
-    let subs: Vec<(i64, String)> =
-        sqlx::query_as("SELECT id, public_id::text FROM tasks WHERE parent_id = $1 ORDER BY id")
-            .bind(pid)
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    for (id, _) in &subs {
-        link(&pool, *id, only_id).await;
+#[tokio::test]
+async fn delete_and_undo_of_a_parent_with_fifty_subtasks() {
+    let storage = Storage::in_memory();
+    let p = add(&storage, "P", None, None).await;
+    let only_id = insert_tag(&storage, "onlysub").await;
+    let shared_id = insert_tag(&storage, "shared").await;
+    link(&storage, &p, &shared_id).await;
+    seed_subs(&storage, &p, 50, "s").await;
+    let subs = subs_of(&storage, &p).await;
+    for id in &subs {
+        link(&storage, &id, &only_id).await;
     }
-    complete_at(&pool, subs[0].0, "2026-11-01 10:00+00").await;
-    add(&pool, "OTHER", None, None).await;
-    let before = dump_by_handle(&pool).await;
-    let token = delete_task(&pool, &p).await.unwrap();
-    assert_eq!(count(&pool).await, 1);
-    assert_eq!(tag_count(&pool).await, 0, "unused tags removed");
-    undo_delete_task(&pool, &token, None).await.unwrap();
-    assert_eq!(dump_by_handle(&pool).await, before);
-    for (_, h) in &subs {
-        assert_eq!(names_on(&pool, h).await, ["onlysub"]);
+    complete_at(&storage, &subs[0], "2026-11-01 10:00+00").await;
+    add(&storage, "OTHER", None, None).await;
+    let before = dump(&storage).await;
+    let token = delete_task(&storage, &p).await.unwrap();
+    assert_eq!(count(&storage).await, 1);
+    assert_eq!(tag_count(&storage).await, 0, "unused tags removed");
+    undo_delete_task(&storage, &token, None).await.unwrap();
+    assert_eq!(dump(&storage).await, before);
+    for h in &subs {
+        assert_eq!(names_on(&storage, h).await, ["onlysub"]);
     }
-    assert_eq!(names_on(&pool, &p).await, ["shared"]);
-    let d = get_detail(&pool, &p).await.unwrap();
+    assert_eq!(names_on(&storage, &p).await, ["shared"]);
+    let d = get_detail(&storage, &p).await.unwrap();
     assert_eq!(d.subtasks.len(), 50);
     assert!(d.subtasks[0].completed);
 }
 
-/// Tasks keyed by handle: title, parent handle, completion, tags (for undo
-/// comparisons, where internal ids change).
-async fn dump_by_handle(
-    pool: &PgPool,
-) -> Vec<(String, String, Option<String>, Option<String>, String)> {
-    sqlx::query_as(
-        "SELECT t.public_id::text, t.title, p.public_id::text, t.completed_at::text,
-                COALESCE((SELECT string_agg(g.name, ',' ORDER BY g.name)
-                            FROM task_tags tt JOIN tags g ON g.id = tt.tag_id
-                           WHERE tt.task_id = t.id), '')
-           FROM tasks t LEFT JOIN tasks p ON p.id = t.parent_id
-          ORDER BY t.public_id",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap()
-}
-
 /// TK009-A6: undo of a parent with subtasks counts every task against the
 /// limits: `task_limit` when they do not fit, nothing written, the token stays.
-#[sqlx::test]
-async fn undo_of_a_parent_counts_its_subtasks(pool: PgPool) {
-    let (pid, p) = add(&pool, "P", None, None).await;
-    seed_subs(&pool, pid, 3, "s").await;
-    let token = delete_task(&pool, &p).await.unwrap();
-    seed(&pool, 497, "x").await;
-    let before = dump(&pool).await;
-    let r = undo_delete_task(&pool, &token, None).await;
+#[tokio::test]
+async fn undo_of_a_parent_counts_its_subtasks() {
+    let storage = Storage::in_memory();
+    let p = add(&storage, "P", None, None).await;
+    seed_subs(&storage, &p, 3, "s").await;
+    let token = delete_task(&storage, &p).await.unwrap();
+    seed(&storage, 497, "x").await;
+    let before = dump(&storage).await;
+    let r = undo_delete_task(&storage, &token, None).await;
     assert_eq!(code(&r), "task_limit");
-    assert_eq!(dump(&pool).await, before);
-    sqlx::query("DELETE FROM tasks WHERE id IN (SELECT id FROM tasks ORDER BY id DESC LIMIT 1)")
-        .execute(&pool)
-        .await
-        .unwrap();
-    undo_delete_task(&pool, &token, None).await.unwrap();
-    assert_eq!(active_count(&pool).await, 500);
+    assert_eq!(dump(&storage).await, before);
+    let (one, _) = tasks(&storage).await.pop().unwrap();
+    change(&storage, move |book| book.tasks.remove(&one)).await;
+    undo_delete_task(&storage, &token, None).await.unwrap();
+    assert_eq!(active_count(&storage).await, 500);
 }
 
 /// TK009: a subtask deleted alone deletes only it; undo links it to its
 /// parent again; when the parent is gone meanwhile, or full, it comes back
 /// independent.
-#[sqlx::test]
-async fn undo_of_a_subtask_deleted_alone(pool: PgPool) {
-    let (pid, p) = add(&pool, "P", None, None).await;
-    let (_, s) = sub(&pool, pid, "S", 1).await;
-    let (_, keep) = sub(&pool, pid, "KEEP", 2).await;
-    let token = delete_task(&pool, &s).await.unwrap();
-    assert_eq!(count(&pool).await, 2);
-    assert_eq!(parent_id_of(&pool, &keep).await, Some(pid));
-    undo_delete_task(&pool, &token, None).await.unwrap();
-    assert_eq!(parent_id_of(&pool, &s).await, Some(pid));
+#[tokio::test]
+async fn undo_of_a_subtask_deleted_alone() {
+    let storage = Storage::in_memory();
+    let p = add(&storage, "P", None, None).await;
+    let s = sub(&storage, &p, "S", 1).await;
+    let keep = sub(&storage, &p, "KEEP", 2).await;
+    let token = delete_task(&storage, &s).await.unwrap();
+    assert_eq!(count(&storage).await, 2);
+    assert_eq!(parent_id_of(&storage, &keep).await.as_ref(), Some(&p));
+    undo_delete_task(&storage, &token, None).await.unwrap();
+    assert_eq!(parent_id_of(&storage, &s).await.as_ref(), Some(&p));
 
     // Parent deleted meanwhile: independent.
-    let token = delete_task(&pool, &s).await.unwrap();
-    let parent_token = delete_task(&pool, &p).await.unwrap();
-    undo_delete_task(&pool, &token, None).await.unwrap();
-    assert_eq!(parent_id_of(&pool, &s).await, None);
+    let token = delete_task(&storage, &s).await.unwrap();
+    let parent_token = delete_task(&storage, &p).await.unwrap();
+    undo_delete_task(&storage, &token, None).await.unwrap();
+    assert_eq!(parent_id_of(&storage, &s).await, None);
     let _ = parent_token;
 
     // Parent full meanwhile: independent.
-    let (qid, _) = add(&pool, "Q", None, None).await;
-    let (_, t) = sub(&pool, qid, "T", 1).await;
-    let token = delete_task(&pool, &t).await.unwrap();
-    seed_subs(&pool, qid, 50, "full").await;
-    undo_delete_task(&pool, &token, None).await.unwrap();
-    assert_eq!(parent_id_of(&pool, &t).await, None);
-    assert_eq!(two_level_links(&pool).await, 0);
+    let qid = add(&storage, "Q", None, None).await;
+    let t = sub(&storage, &qid, "T", 1).await;
+    let token = delete_task(&storage, &t).await.unwrap();
+    seed_subs(&storage, &qid, 50, "full").await;
+    undo_delete_task(&storage, &token, None).await.unwrap();
+    assert_eq!(parent_id_of(&storage, &t).await, None);
+    assert_eq!(two_level_links(&storage).await, 0);
 
     // Old parent became a subtask meanwhile: independent, still one level.
-    let (rid, r) = add(&pool, "R", None, None).await;
-    let (_, u) = sub(&pool, rid, "U", 1).await;
-    let token = delete_task(&pool, &u).await.unwrap();
-    let (top_id, _) = add(&pool, "TOP", None, None).await;
-    sqlx::query("UPDATE tasks SET parent_id = $1 WHERE public_id = $2::uuid")
-        .bind(top_id)
-        .bind(&r)
-        .execute(&pool)
-        .await
-        .unwrap();
-    undo_delete_task(&pool, &token, None).await.unwrap();
-    assert_eq!(parent_id_of(&pool, &u).await, None);
-    assert_eq!(two_level_links(&pool).await, 0);
-}
-
-/// TK009-A1 (second layer): direct SQL that breaks a rule fails: self parent,
-/// a parent that is a subtask, a parent getting a parent, a recurring task
-/// becoming a subtask, a rule on a subtask; deleting a parent row deletes its
-/// subtasks.
-#[sqlx::test]
-async fn the_database_refuses_broken_links(pool: PgPool) {
-    let (pid, _) = add(&pool, "P", None, None).await;
-    let (sid, _) = sub(&pool, pid, "S", 1).await;
-    let (xid, _) = add(&pool, "X", None, None).await;
-    let (rid, _) = recurring(&pool, "R", "2026-11-09").await;
-    let (top_id, _) = add(&pool, "TOP", None, None).await;
-    let try_parent = |child: i64, parent: i64| {
-        let pool = pool.clone();
-        async move {
-            sqlx::query("UPDATE tasks SET parent_id = $2 WHERE id = $1")
-                .bind(child)
-                .bind(parent)
-                .execute(&pool)
-                .await
-        }
-    };
-    assert!(try_parent(xid, xid).await.is_err(), "self");
-    assert!(try_parent(xid, sid).await.is_err(), "parent is a subtask");
-    assert!(
-        try_parent(pid, top_id).await.is_err(),
-        "parent gets a parent"
-    );
-    assert!(
-        try_parent(rid, top_id).await.is_err(),
-        "recurring becomes subtask"
-    );
-    let insert_under_sub = sqlx::query("INSERT INTO tasks (title, parent_id) VALUES ('deep', $1)")
-        .bind(sid)
-        .execute(&pool)
-        .await;
-    assert!(insert_under_sub.is_err(), "insert under a subtask");
-    let rule = sqlx::query(
-        "INSERT INTO task_recurrence (task_id, kind, weekday, anchor)
-         VALUES ($1, 'weekly', 1, DATE '2026-11-09')",
-    )
-    .bind(sid)
-    .execute(&pool)
-    .await;
-    assert!(rule.is_err(), "rule on a subtask");
-    assert_eq!(two_level_links(&pool).await, 0);
-    sqlx::query("DELETE FROM tasks WHERE id = $1")
-        .bind(pid)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks WHERE id = $1")
-        .bind(sid)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(left, 0, "cascade");
+    let r = add(&storage, "R", None, None).await;
+    let u = sub(&storage, &r, "U", 1).await;
+    let token = delete_task(&storage, &u).await.unwrap();
+    let top_id = add(&storage, "TOP", None, None).await;
+    edit_task(&storage, &r, move |task| task.parent = Some(top_id)).await;
+    undo_delete_task(&storage, &token, None).await.unwrap();
+    assert_eq!(parent_id_of(&storage, &u).await, None);
+    assert_eq!(two_level_links(&storage).await, 0);
 }
 
 /// Waits for every spawned call in order.
@@ -889,16 +755,17 @@ pub(super) async fn join(calls: Vec<tokio::task::JoinHandle<String>>) -> Vec<Str
 
 /// TK009-A3: 10 parallel `create_subtask` on a parent with 49 subtasks: exactly
 /// one succeeds, the others are `subtask_limit`, no server error, 50 in the end.
-#[sqlx::test]
-async fn parallel_creates_end_at_fifty(pool: PgPool) {
-    let (pid, p) = add(&pool, "P", None, None).await;
-    seed_subs(&pool, pid, 49, "s").await;
+#[tokio::test]
+async fn parallel_creates_end_at_fifty() {
+    let storage = Storage::in_memory();
+    let p = add(&storage, "P", None, None).await;
+    seed_subs(&storage, &p, 49, "s").await;
     let calls: Vec<_> = (0..10)
         .map(|i| {
-            let (pool, p) = (pool.clone(), p.clone());
-            tokio::spawn(
-                async move { code(&create_subtask(&pool, &p, &format!("c{i}"), None).await) },
-            )
+            let (storage, p) = (storage.clone(), p.clone());
+            tokio::spawn(async move {
+                code(&create_subtask(&storage, &p, &format!("c{i}"), None).await)
+            })
         })
         .collect();
     let results = bounded(join(calls)).await;
@@ -911,33 +778,30 @@ async fn parallel_creates_end_at_fifty(pool: PgPool) {
         results.iter().all(|c| c == "ok" || c == "subtask_limit"),
         "{results:?}"
     );
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks WHERE parent_id = $1")
-        .bind(pid)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let n = subs_of(&storage, &p).await.len();
     assert_eq!(n, 50);
 }
 
 /// TK009-A1: an undo that makes X a subtask again races with `create_subtask`
 /// under X: every call ends `task_gone` or `subtask_depth` (or the undo wins),
 /// never a server error, and the tree stays one level.
-#[sqlx::test]
-async fn racing_relink_and_create_stay_one_level(pool: PgPool) {
+#[tokio::test]
+async fn racing_relink_and_create_stay_one_level() {
+    let storage = Storage::in_memory();
     for round in 0..5 {
-        let (pid, _) = add(&pool, &format!("P{round}"), None, None).await;
-        let (_, x) = sub(&pool, pid, "X", 1).await;
-        let token = delete_task(&pool, &x).await.unwrap();
+        let pid = add(&storage, &format!("P{round}"), None, None).await;
+        let x = sub(&storage, &pid, "X", 1).await;
+        let token = delete_task(&storage, &x).await.unwrap();
         let mut calls = Vec::new();
         for i in 0..6 {
-            let (pool, x) = (pool.clone(), x.clone());
+            let (storage, x) = (storage.clone(), x.clone());
             calls.push(tokio::spawn(async move {
-                code(&create_subtask(&pool, &x, &format!("c{i}"), None).await)
+                code(&create_subtask(&storage, &x, &format!("c{i}"), None).await)
             }));
         }
         let undo = {
-            let pool = pool.clone();
-            tokio::spawn(async move { code(&undo_delete_task(&pool, &token, None).await) })
+            let storage = storage.clone();
+            tokio::spawn(async move { code(&undo_delete_task(&storage, &token, None).await) })
         };
         let results = bounded(join(calls)).await;
         let undone = bounded(undo).await.unwrap();
@@ -948,40 +812,43 @@ async fn racing_relink_and_create_stay_one_level(pool: PgPool) {
                 .all(|c| c == "task_gone" || c == "subtask_depth"),
             "{results:?}"
         );
-        assert_eq!(parent_id_of(&pool, &x).await, Some(pid));
-        assert_eq!(two_level_links(&pool).await, 0);
-        sqlx::query("UPDATE tasks SET created_at = now() - interval '1 hour'")
-            .execute(&pool)
-            .await
-            .unwrap();
+        assert_eq!(parent_id_of(&storage, &x).await, Some(pid));
+        assert_eq!(two_level_links(&storage).await, 0);
+        backdate(&storage).await;
     }
 }
 
 /// TK009: undo of a parent fails with `undo_gone` when a subtask's handle is
 /// taken meanwhile; nothing is written.
-#[sqlx::test]
-async fn undo_with_a_taken_subtask_handle_is_undo_gone(pool: PgPool) {
-    let (pid, p) = add(&pool, "P", None, None).await;
-    let (_, s) = sub(&pool, pid, "S", 1).await;
-    let token = delete_task(&pool, &p).await.unwrap();
-    sqlx::query("INSERT INTO tasks (public_id, title) VALUES ($1::uuid, 'squatter')")
-        .bind(&s)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let before = dump(&pool).await;
+#[tokio::test]
+async fn undo_with_a_taken_subtask_handle_is_undo_gone() {
+    let storage = Storage::in_memory();
+    let p = add(&storage, "P", None, None).await;
+    let s = sub(&storage, &p, "S", 1).await;
+    let token = delete_task(&storage, &p).await.unwrap();
+    let handle = s.clone();
+    change(&storage, move |book| {
+        let squatter = Task {
+            title: "squatter".into(),
+            ..Task::default()
+        };
+        book.tasks.insert(&handle, squatter);
+    })
+    .await;
+    let before = dump(&storage).await;
     assert_eq!(
-        code(&undo_delete_task(&pool, &token, None).await),
+        code(&undo_delete_task(&storage, &token, None).await),
         "undo_gone"
     );
-    assert_eq!(dump(&pool).await, before);
+    assert_eq!(dump(&storage).await, before);
 }
 
 /// TK001 "Forever or until", TK009: a check that ends a parent's rule on its last day
 /// still asks first, and then completes the open subtasks with the parent instead of
 /// making them active again. Unchecking brings back only the parent.
-#[sqlx::test]
-async fn a_rule_past_its_last_day_completes_the_subtasks(pool: PgPool) {
+#[tokio::test]
+async fn a_rule_past_its_last_day_completes_the_subtasks() {
+    let storage = Storage::in_memory();
     let new = NewTask {
         title: "LAST",
         due: "2026-11-09",
@@ -991,22 +858,86 @@ async fn a_rule_past_its_last_day_completes_the_subtasks(pool: PgPool) {
         },
         ..Default::default()
     };
-    let pid = create_task(&pool, &new, Some(NOW)).await.unwrap();
-    let p = handle_of(&pool, pid).await;
-    let (a, _) = sub(&pool, pid, "A", 1).await;
+    let pid = create(&storage, &new, Some(NOW)).await.unwrap();
+    let p = pid.clone();
+    let a = sub(&storage, &pid, "A", 1).await;
     // Up to the last day the parent moves on and its subtasks are a new checklist.
-    set(&pool, &p, true, true, "2026-11-09", NOW).await.unwrap();
-    assert_eq!(due(&pool, pid).await.as_deref(), Some("2026-11-16"));
-    assert_eq!(completed(&pool, pid).await, None);
-    assert_eq!(completed(&pool, a).await, None);
-    let refused = set(&pool, &p, true, false, "2026-11-16", NOW).await;
+    set(&storage, &p, true, true, "2026-11-09", NOW)
+        .await
+        .unwrap();
+    assert_eq!(due(&storage, &pid).await.as_deref(), Some("2026-11-16"));
+    assert_eq!(completed(&storage, &pid).await, None);
+    assert_eq!(completed(&storage, &a).await, None);
+    let refused = set(&storage, &p, true, false, "2026-11-16", NOW).await;
     assert_eq!(code(&refused), "subtask_open");
-    assert_eq!(completed(&pool, pid).await, None);
-    set(&pool, &p, true, true, "2026-11-16", NOW).await.unwrap();
-    let t = completed(&pool, pid).await;
+    assert_eq!(completed(&storage, &pid).await, None);
+    set(&storage, &p, true, true, "2026-11-16", NOW)
+        .await
+        .unwrap();
+    let t = completed(&storage, &pid).await;
     assert!(t.is_some(), "rule ended, parent completed");
-    assert_eq!(completed(&pool, a).await, t);
-    set(&pool, &p, false, false, "", NOW).await.unwrap();
-    assert_eq!(completed(&pool, pid).await, None);
-    assert_eq!(completed(&pool, a).await, t);
+    assert_eq!(completed(&storage, &a).await, t);
+    set(&storage, &p, false, false, "", NOW).await.unwrap();
+    assert_eq!(completed(&storage, &pid).await, None);
+    assert_eq!(completed(&storage, &a).await, t);
+}
+
+/// TK009 "Showing subtasks in lists": a subtask whose parent is a row goes under it and
+/// not at the top level; one whose parent isn't a row keeps its place with the "in:"
+/// parent; the parent has its counts; nothing is listed twice; one level only.
+#[tokio::test]
+async fn a_list_places_each_task_once() {
+    let storage = Storage::in_memory();
+    let p = add(&storage, "p", None, None).await;
+    for (n, title) in ["s1", "s2", "s3"].into_iter().enumerate() {
+        sub(&storage, &p, title, n as i64).await;
+    }
+    let (s3, _) = crate::auth::tests::data::task_called(&storage, "s3").await;
+    complete_at(&storage, &s3, "2026-01-01 10:00Z").await;
+    let q = add(&storage, "q", None, None).await;
+    sub(&storage, &q, "s9", 1).await;
+    complete_at(&storage, &q, "2026-01-01 10:00Z").await;
+    let l = list(&storage, View::All, "UTC", Some(NOW)).await.unwrap();
+    let mut rows: Vec<&TaskView> = l.active.iter().collect();
+    rows.sort_by_key(|row| &row.title);
+    assert_eq!(rows.len(), 2);
+    let under: Vec<&str> = rows[0].subtasks.iter().map(|s| s.title.as_str()).collect();
+    assert_eq!((rows[0].title.as_str(), under), ("p", vec!["s1", "s2"]));
+    assert_eq!((rows[0].subtasks_done, rows[0].subtasks_total), (1, 3));
+    assert_eq!(rows[0].parent, None);
+    let plain = |s: &TaskView| s.subtasks.is_empty() && s.parent.is_none();
+    assert!(rows[0].subtasks.iter().all(plain));
+    let parent = rows[1].parent.as_ref().unwrap();
+    assert_eq!((rows[1].title.as_str(), parent.title.as_str()), ("s9", "q"));
+    assert!(rows[1].subtasks.is_empty());
+}
+
+/// TK009-A3: the 500 rows of a list count the subtasks, in the order shown.
+#[tokio::test]
+async fn the_cap_of_a_list_counts_subtasks() {
+    let storage = Storage::in_memory();
+    // 200 parents, the newest first, with two subtasks each: 600 tasks.
+    change(&storage, |book| {
+        for n in 0..200 {
+            let parent = format!("00000000-0000-4000-8000-{n:012}");
+            let task = |title: String, parent: Option<String>| Task {
+                title,
+                parent,
+                created_at: NOW - n,
+                ..Task::default()
+            };
+            book.tasks.insert(&parent, task(format!("p{n}"), None));
+            for s in 1..=2 {
+                let id = format!("00000000-0000-4000-900{s}-{n:012}");
+                let title = format!("p{n}s{s}");
+                book.tasks.insert(&id, task(title, Some(parent.clone())));
+            }
+        }
+    })
+    .await;
+    let l = list(&storage, View::All, "UTC", Some(NOW)).await.unwrap();
+    let shown: usize = l.active.iter().map(|row| 1 + row.subtasks.len()).sum();
+    assert_eq!((shown, l.active.len()), (500, 167));
+    let last = &l.active[166];
+    assert_eq!((last.title.as_str(), last.subtasks.len()), ("p166", 1));
 }

@@ -4,9 +4,10 @@
 //! That "Edit" is in the menu of custom views only, and what the dialog does with the
 //! values, exists only in the browser (`scripts/browser-test.py`).
 
+use crate::auth::tests::data::{UNKNOWN, add, tag_handle, world};
+use crate::storage::file::Storage;
 use axum::http::{StatusCode, header};
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
 use super::{
     BAD_ORIGINS, Call, api,
@@ -18,7 +19,6 @@ use super::{
 };
 use crate::tasks::{
     api::ViewDetail,
-    tests::{UNKNOWN, add, edit_view::stored, tag_handle},
     view_api::{GetView, UpdateView},
 };
 
@@ -35,14 +35,15 @@ fn body(view: &str, name: &str, tags: &str, due_from: &str) -> String {
 
 /// VL005: both functions answer with JSON that is `private, no-store`; `get_view`
 /// needs no `Origin`; after the save the view's link shows the new name and tasks.
-#[sqlx::test]
-async fn a_view_is_read_and_changed(pool: PgPool) {
-    let token = login(&pool).await;
-    tagged(&pool, "TAGGED-ROW", &["work"]).await;
-    add(&pool, "DATED-ROW", Some("2026-03-01"), None).await;
-    let tag = tag_handle(&pool, "work").await;
-    let view = direct_view(&pool, "Old name", 1).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn a_view_is_read_and_changed() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    tagged(&storage, "TAGGED-ROW", &["work"]).await;
+    add(&storage, "DATED-ROW", Some("2026-03-01"), None).await;
+    let tag = tag_handle(&storage, "work").await;
+    let view = direct_view(&storage, "Old name", 1).await;
+    let router = super::app(&storage);
     let path = format!("/?view=custom:{view}");
     let page = send(&router, Call::get(&path).session(&token)).await;
     assert!(page.body.contains("DATED-ROW") && !page.body.contains("TAGGED-ROW"));
@@ -78,12 +79,13 @@ async fn a_view_is_read_and_changed(pool: PgPool) {
 
 /// VL005-A1: `update_view` with a foreign, `null` or missing `Origin` is 403, and a GET
 /// is no call; nothing is changed.
-#[sqlx::test]
-async fn a_bad_origin_changes_nothing(pool: PgPool) {
-    let token = login(&pool).await;
-    let view = direct_view(&pool, "Mine", 1).await;
-    let before = stored(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn a_bad_origin_changes_nothing() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let view = direct_view(&storage, "Mine", 1).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     let change = body(&view, "Changed", "", "2026-05-05");
     for origin in BAD_ORIGINS {
         let call = api(UpdateView::PATH, change.clone(), &token).origin(origin);
@@ -94,17 +96,18 @@ async fn a_bad_origin_changes_nothing(pool: PgPool) {
     let path = format!("{}?{change}", UpdateView::PATH);
     let r = send(&router, Call::get(&path).session(&token)).await;
     assert!(!r.status.is_success(), "GET: {}", r.status);
-    assert_eq!(stored(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// VL005-A1: without a valid session both functions answer 401 with only the code:
 /// nothing is returned or changed.
-#[sqlx::test]
-async fn without_a_session_nothing_is_read_or_changed(pool: PgPool) {
-    let view = direct_view(&pool, "TOPSECRET", 1).await;
-    let before = stored(&pool).await;
-    let router = super::app(&pool);
-    for cookie in invalid_cookies(&pool).await {
+#[tokio::test]
+async fn without_a_session_nothing_is_read_or_changed() {
+    let storage = Storage::in_memory();
+    let view = direct_view(&storage, "TOPSECRET", 1).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
+    for cookie in invalid_cookies(&storage).await {
         for (path, body) in [
             (GetView::PATH, format!("view={view}")),
             (UpdateView::PATH, body(&view, "Changed", "", "2026-05-05")),
@@ -118,17 +121,18 @@ async fn without_a_session_nothing_is_read_or_changed(pool: PgPool) {
             assert_eq!(r.body, "ServerError|unauthenticated", "{path} {cookie:?}");
         }
     }
-    assert_eq!(stored(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// VL005-A2: a hostile name is returned by `get_view` as JSON data, and after a rename
 /// it is escaped text on every page with the pane.
-#[sqlx::test]
-async fn a_hostile_name_is_data_and_escaped(pool: PgPool) {
-    let token = login(&pool).await;
-    let view = direct_view(&pool, "Harmless", 1).await;
+#[tokio::test]
+async fn a_hostile_name_is_data_and_escaped() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let view = direct_view(&storage, "Harmless", 1).await;
     let name = "\"><img src=x onerror=alert(1)>";
-    let router = super::app(&pool);
+    let router = super::app(&storage);
     let change = body(&view, name, "", "2026-05-05");
     let r = send(&router, api(UpdateView::PATH, change, &token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
@@ -149,16 +153,17 @@ async fn a_hostile_name_is_data_and_escaped(pool: PgPool) {
 
 /// VL005-A3: refusals are 400 or 404 with only the code, never the name, and change
 /// nothing; what is not a custom view is 404 `view_gone` for both functions.
-#[sqlx::test]
-async fn refusals_carry_only_a_code(pool: PgPool) {
-    let token = login(&pool).await;
-    let task = tagged(&pool, "row", &["sometag"]).await;
-    let tag = tag_handle(&pool, "sometag").await;
-    let view = direct_view(&pool, "Mine", 1).await;
-    direct_view(&pool, "Other", 2).await;
-    let event = direct_event(&pool, "Trip", 3).await;
-    let before = stored(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn refusals_carry_only_a_code() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let task = tagged(&storage, "row", &["sometag"]).await;
+    let tag = tag_handle(&storage, "sometag").await;
+    let view = direct_view(&storage, "Mine", 1).await;
+    direct_view(&storage, "Other", 2).await;
+    let event = direct_event(&storage, "Trip", 3).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     let date = "2026-05-05";
     let (bad, gone) = (StatusCode::BAD_REQUEST, StatusCode::NOT_FOUND);
     for (change, status, code) in [
@@ -187,5 +192,5 @@ async fn refusals_carry_only_a_code(pool: PgPool) {
             );
         }
     }
-    assert_eq!(stored(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }

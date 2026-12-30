@@ -2,11 +2,10 @@
 //! trip in order and work afterwards, a file without them restores with none, and a
 //! hostile one is refused with the dialog's codes while nothing changes (TK012-A5).
 
+use crate::storage::file::Storage;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::*;
-use crate::tasks::service::set_completed;
 
 /// [`small`] with the field `actions` on its task.
 fn with_actions(actions: Value) -> Value {
@@ -34,9 +33,10 @@ async fn restore_ok(router: &Router, token: &str, file: &Value) {
 
 /// TK012: the actions come back in order and run; the list of created tasks is not in
 /// the file, so after a restore unchecking leaves them.
-#[sqlx::test]
-async fn actions_survive_a_round_trip(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn actions_survive_a_round_trip() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let list = json!([
         action("Dry #Small", json!(1)),
         action("<b>Fold</b>", Value::Null),
@@ -48,9 +48,9 @@ async fn actions_survive_a_round_trip(pool: PgPool) {
     restore_ok(&router, &token, &first).await;
     assert_eq!(exported(&router, &token).await, first);
 
-    let check = |done| set_completed_at_now(&pool, done);
+    let check = |done| set_completed_at_now(&storage, done);
     check(true).await;
-    assert_eq!(task_count(&pool).await, 4);
+    assert_eq!(data::count(&storage).await, 4);
     let checked = exported(&router, &token).await;
     assert!(!checked.to_string().contains("as_created"));
     let without = checked["tasks"]
@@ -62,34 +62,25 @@ async fn actions_survive_a_round_trip(pool: PgPool) {
     assert_eq!(without, 3, "left out when empty");
     restore_ok(&router, &token, &checked).await;
     check(false).await;
-    assert_eq!(task_count(&pool).await, 4);
+    assert_eq!(data::count(&storage).await, 4);
     // Only the tasks of the new check are undone.
     check(true).await;
-    assert_eq!(task_count(&pool).await, 7);
+    assert_eq!(data::count(&storage).await, 7);
     check(false).await;
-    assert_eq!(task_count(&pool).await, 4);
+    assert_eq!(data::count(&storage).await, 4);
 }
 
 /// Checks or unchecks the task of [`small`].
-async fn set_completed_at_now(pool: &PgPool, done: bool) {
-    set_completed(pool, &id(101), done, "", "UTC", None)
-        .await
-        .unwrap();
-}
-
-/// Number of tasks.
-async fn task_count(pool: &PgPool) -> i64 {
-    sqlx::query_scalar("SELECT count(*) FROM tasks")
-        .fetch_one(pool)
-        .await
-        .unwrap()
+async fn set_completed_at_now(storage: &Storage, done: bool) {
+    data::set_completed(storage, &id(101), done, "", clock::now() / SECOND).await;
 }
 
 /// TK012: an older file without `actions` restores with none, and replaces those that
 /// were there; `null`, an empty list, no `days` and 10 actions are fine.
-#[sqlx::test]
-async fn files_without_actions_restore(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn files_without_actions_restore() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let no_days = json!({ "trigger": "completed", "type": "create_task", "text": "x" });
     for (file, count) in [
         (with_actions(json!(vec![action("x", json!(365)); 10])), 10),
@@ -99,19 +90,17 @@ async fn files_without_actions_restore(pool: PgPool) {
         (with_actions(json!([])), 0),
     ] {
         restore_ok(&router, &token, &file).await;
-        let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM task_actions")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+        let stored = data::task(&storage, id(101)).await.actions.len();
         assert_eq!(stored, count);
     }
 }
 
 /// TK012-A5: hostile actions are refused with the codes of the dialog, and the data
 /// stays as it was.
-#[sqlx::test]
-async fn hostile_actions_are_refused(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn hostile_actions_are_refused() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let good = action("keep", json!(1));
     restore_ok(&router, &token, &with_actions(json!([good]))).await;
     let before = exported(&router, &token).await;

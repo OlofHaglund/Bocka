@@ -2,16 +2,16 @@
 //! EV002, EV003): the requests stay under the body limit. The rules and dates are in
 //! `../many_pauses.rs`.
 
+use crate::auth::tests::data::{insert_tag, seed_mondays};
+use crate::storage::file::Storage;
 use axum::http::StatusCode;
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
 use super::{BODY_LIMIT, Call, api, login, pages::markup, send};
 use crate::tasks::{
     api::EventLink,
     event_api::{CreateEvent, UpdateEvent},
     template_api::{EventTemplate, ListTemplates, SaveEventTemplate, TemplateList},
-    tests::{insert_tag, seed_mondays},
 };
 
 /// Encodes a form value as the app in the browser does (`serde_qs`): letters, digits and
@@ -46,12 +46,13 @@ async fn ok(router: &axum::Router, token: &str, path: &str, body: String) -> Str
 
 /// EV001, EV003: an event with 500 paused tasks is created and edited in one request each,
 /// and its page shows the number.
-#[sqlx::test]
-async fn an_event_with_500_pauses_fits_in_one_request(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, tag) = insert_tag(&pool, "T").await;
-    let pauses = seed_mondays(&pool, 500).await.join(" ");
-    let router = super::app(&pool);
+#[tokio::test]
+async fn an_event_with_500_pauses_fits_in_one_request() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "T").await;
+    let pauses = seed_mondays(&storage, 500).await.join(" ");
+    let router = super::app(&storage);
     let mut fields = vec![
         ("name", "Trip"),
         ("start_date", "2090-11-09"),
@@ -75,14 +76,15 @@ async fn an_event_with_500_pauses_fits_in_one_request(pool: PgPool) {
 /// EV002: an event template with 500 paused tasks and 50 lines of 200 characters of
 /// ordinary Swedish text is saved in one request and listed; without the lines (there is
 /// no room for more active tasks) it is used, and the event pauses all 500.
-#[sqlx::test]
-async fn an_event_template_with_500_pauses_is_saved_listed_and_used(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, tag) = insert_tag(&pool, "T").await;
-    let mut tasks = seed_mondays(&pool, 500).await;
+#[tokio::test]
+async fn an_event_template_with_500_pauses_is_saved_listed_and_used() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "T").await;
+    let mut tasks = seed_mondays(&storage, 500).await;
     let pauses = tasks.join(" ");
     tasks.sort();
-    let router = super::app(&pool);
+    let router = super::app(&storage);
     let text: String = "Packa kläder åt små barn, köp smörgåsar på vägen och lås dörren. "
         .chars()
         .cycle()

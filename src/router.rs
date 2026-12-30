@@ -5,13 +5,15 @@ use axum::{
     Router,
     extract::DefaultBodyLimit,
     middleware::{from_fn, from_fn_with_state},
+    response::Redirect,
+    routing::get,
 };
 use leptos::prelude::*;
 use leptos_axum::{AxumRouteListing, LeptosRoutes, generate_route_list};
 use std::sync::LazyLock;
 
 use crate::{
-    app::{App, shell},
+    app::{App, local_shell, shell},
     auth::{
         middleware::{BODY_LIMIT_BYTES, session_layer},
         service::AuthState,
@@ -24,11 +26,52 @@ use crate::{
 /// completes (`design/conventions.md`, "Generating the route list").
 static ROUTES: LazyLock<Vec<AxumRouteListing>> = LazyLock::new(|| generate_route_list(App));
 
+/// The pages about the password, which lead home when there is none.
+const NOT_LOCAL: [&str; 3] = ["/login", "/setup", "/password"];
+
+/// Leads to the home page.
+async fn lead_home() -> Redirect {
+    Redirect::to("/")
+}
+
+/// Builds the router of a server without data (APP010): the same page for every path of the
+/// app, the static files, the user guide and `/healthz`. There are no server functions, no
+/// login and nothing is stored.
+pub fn build_local(leptos_options: LeptosOptions) -> Router {
+    let site_root = leptos_options.site_root.clone();
+    let shell = {
+        let leptos_options = leptos_options.clone();
+        leptos_axum::render_app_to_stream(move || local_shell(leptos_options.clone()))
+    };
+    // Not `leptos_routes`: that also adds the address of every server function.
+    let mut pages = Router::new();
+    let paths = ROUTES.iter().map(AxumRouteListing::path);
+    for path in paths.filter(|path| !NOT_LOCAL.contains(path)) {
+        let page = shell.clone();
+        pages = pages.route(path, get(page));
+    }
+    for path in NOT_LOCAL {
+        pages = pages.route(path, get(lead_home));
+    }
+    pages
+        .route_service(
+            &leptos_axum::site_pkg_dir_service_route_path(&leptos_options),
+            leptos_axum::site_pkg_dir_service(&leptos_options),
+        )
+        .fallback(leptos_axum::file_and_error_handler(local_shell))
+        .with_state(leptos_options)
+        .layer(DefaultBodyLimit::max(BODY_LIMIT_BYTES))
+        .merge(docs::router(&site_root))
+        .merge(health::router_without_data())
+        .layer(from_fn(security_headers::layer))
+}
+
 /// Builds the router: pages, server functions, static files, backup and restore, the
 /// user guide and `/healthz`, with the session layer, the body limit and the security headers.
 pub fn build(auth_state: AuthState, leptos_options: LeptosOptions) -> Router {
-    let pool = auth_state.pool.clone();
-    // Server functions get the pool, hashing service and proxy setting as context.
+    let health = health::router(auth_state.storage.clone());
+    let site_root = leptos_options.site_root.clone();
+    // Server functions get the storage, hashing service and proxy setting as context.
     let context_state = auth_state.clone();
     Router::new()
         .leptos_routes_with_context(
@@ -53,9 +96,9 @@ pub fn build(auth_state: AuthState, leptos_options: LeptosOptions) -> Router {
         // 128 KB limit so only the restore route has its own, larger one.
         .merge(backup::router(auth_state.clone()))
         // The user guide of this version (DOC001).
-        .merge(docs::router())
+        .merge(docs::router(&site_root))
         .layer(from_fn_with_state(auth_state, session_layer))
-        .merge(health::router(pool))
+        .merge(health)
         // Outermost: every response, including static files and `/healthz`.
         .layer(from_fn(security_headers::layer))
 }

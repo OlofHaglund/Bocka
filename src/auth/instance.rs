@@ -1,56 +1,46 @@
-//! Database access for the singleton `instance` row: the owner's password hash.
-//!
-//! `password_hash IS NULL` means the instance is not set up yet (AU006). The row
-//! `id = 1` is created by the migration.
+//! The owner's password hash in the storage. No record means that the instance is not set
+//! up yet (AU006).
 
-use sqlx::{PgConnection, PgPool};
+use serde::{Deserialize, Serialize};
 
 use super::error::AuthError;
+use crate::storage::{Read, StorageError, Table, Write, file::Storage};
+
+/// Facts about the owner; the password is under [`PASSWORD_KEY`].
+pub(crate) const OWNER: Table<Password> = Table::new("owner");
+/// The key of the password in [`OWNER`].
+pub(crate) const PASSWORD_KEY: &str = "password";
+
+/// The stored password. No `Debug`, so the hash can't end up in a log.
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Password {
+    /// PHC string, e.g. `$argon2id$v=19$m=19456,t=2,p=1$...`; never the password.
+    pub(crate) hash: String,
+    /// When it was set ([`crate::clock`]).
+    pub(crate) changed_at: i64,
+}
 
 /// The stored password hash, or `None` when the instance is not set up.
-pub async fn password_hash(pool: &PgPool) -> Result<Option<String>, AuthError> {
-    let hash: Option<Option<String>> =
-        sqlx::query_scalar("SELECT password_hash FROM instance WHERE id = 1")
-            .fetch_optional(pool)
-            .await?;
-    Ok(hash.flatten())
+pub fn password_hash(tx: &impl Read) -> Result<Option<String>, StorageError> {
+    Ok(tx.get(&OWNER, PASSWORD_KEY)?.map(|password| password.hash))
 }
 
 /// True once a password has been set.
-pub async fn is_set_up(pool: &PgPool) -> Result<bool, AuthError> {
-    Ok(password_hash(pool).await?.is_some())
+pub async fn is_set_up(storage: &Storage) -> Result<bool, AuthError> {
+    storage.read(|tx| Ok(password_hash(tx)?.is_some())).await
 }
 
-/// Stores the first password hash. One statement checks that none exists and
-/// stores the hash, so of two racing setups exactly one wins. Returns `false`
-/// (and writes nothing) when a password was already set.
-pub async fn set_initial_hash(executor: &mut PgConnection, hash: &str) -> Result<bool, AuthError> {
-    let result = sqlx::query(
-        "UPDATE instance SET password_hash = $1, password_changed_at = now()
-          WHERE id = 1 AND password_hash IS NULL",
-    )
-    .bind(hash)
-    .execute(executor)
-    .await?;
-    Ok(result.rows_affected() == 1)
+/// Stores or replaces the password hash.
+pub fn set_hash(tx: &mut impl Write, hash: &str, now: i64) -> Result<(), StorageError> {
+    let password = Password {
+        hash: hash.to_owned(),
+        changed_at: now,
+    };
+    tx.put(&OWNER, PASSWORD_KEY, &password)
 }
 
-/// Replaces the password hash (change password, inside its transaction).
-pub async fn replace_hash(executor: &mut PgConnection, hash: &str) -> Result<(), AuthError> {
-    sqlx::query("UPDATE instance SET password_hash = $1, password_changed_at = now() WHERE id = 1")
-        .bind(hash)
-        .execute(executor)
-        .await?;
-    Ok(())
-}
-
-/// Clears the password hash (CLI reset, inside its transaction); the instance is
-/// then "not set up" again. Harmless when none is set.
-pub async fn clear_hash(executor: &mut PgConnection) -> Result<(), AuthError> {
-    sqlx::query(
-        "UPDATE instance SET password_hash = NULL, password_changed_at = now() WHERE id = 1",
-    )
-    .execute(executor)
-    .await?;
-    Ok(())
+/// Removes the password (command-line reset); the instance is then "not set up" again.
+/// Harmless when none is set.
+pub fn clear_hash(tx: &mut impl Write) -> Result<(), StorageError> {
+    tx.remove(&OWNER, PASSWORD_KEY).map(drop)
 }

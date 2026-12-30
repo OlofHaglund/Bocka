@@ -1,57 +1,55 @@
-//! Database tests for creating tasks (TK001) and its abuse cases A1, A2, A5 to A10,
-//! against `service::create`. HTTP-level checks (Origin, cookies, redirects) are
+//! Tests for creating tasks (TK001) and its abuse cases A1, A2, A5 to A10. HTTP-level checks (Origin, cookies, redirects) are
 //! in `http/create.rs`.
 
-use sqlx::PgPool;
-
+use super::snapshot;
 use super::{
     LIST_LIMIT, NOW, active_count, add, at, backdate, bounded, complete_at, count, create, seed,
     seed_completed,
 };
-use crate::tasks::{
-    error::TaskError,
-    service::{MAX_ACTIVE_TASKS, MAX_CREATES_PER_WINDOW, MAX_TOTAL_TASKS, RATE_WINDOW_SECS},
+use crate::auth::tests::data::{day, edit_tasks, remove_tasks, task_titles, time};
+use crate::clock::{self, MINUTE, SECOND};
+use crate::{
+    storage::file::Storage,
+    tasks::{
+        book::create::{
+            MAX_ACTIVE_TASKS, MAX_CREATES_PER_WINDOW, MAX_TOTAL_TASKS, RATE_WINDOW_SECS,
+        },
+        error::TaskError,
+    },
 };
 
 /// TK001 user story: the task has the trimmed title, a `created_at`, no
 /// completion and a server-generated handle.
-#[sqlx::test]
-async fn created_task_has_trimmed_title_time_and_handle(pool: PgPool) {
-    let id = create(&pool, "  buy milk  ", "", "", None).await.unwrap();
-    let (title, recent, completed, handle): (String, bool, Option<String>, String) =
-        sqlx::query_as(
-            "SELECT title, created_at > now() - interval '1 minute',
-                    completed_at::text, public_id::text
-               FROM tasks WHERE id = $1",
-        )
-        .bind(id)
-        .fetch_one(&pool)
+#[tokio::test]
+async fn created_task_has_trimmed_title_time_and_handle() {
+    let storage = Storage::in_memory();
+    let id = create(&storage, "  buy milk  ", "", "", None)
         .await
         .unwrap();
-    assert_eq!((title.as_str(), recent), ("buy milk", true));
-    assert_eq!(completed, None);
-    assert_eq!(handle.len(), 36);
+    let task = snapshot(&storage, &id).await;
+    assert_eq!(task.title, "buy milk");
+    assert!((0..MINUTE).contains(&(clock::now() - task.created_at)));
+    assert_eq!(task.completed_at, None);
+    assert_eq!(id.len(), 36);
     // Two tasks never share a handle.
-    let id2 = create(&pool, "two", "", "", None).await.unwrap();
-    assert_ne!(super::handle_of(&pool, id2).await, handle);
+    let id2 = create(&storage, "two", "", "", None).await.unwrap();
+    assert_ne!(id2, id);
 }
 
 /// TK001: the `now` argument sets `created_at`.
-#[sqlx::test]
-async fn created_at_follows_the_now_argument(pool: PgPool) {
-    let id = create(&pool, "x", "", "", Some(NOW)).await.unwrap();
-    let ts: String = sqlx::query_scalar("SELECT created_at::text FROM tasks WHERE id = $1")
-        .bind(id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(ts, "2026-11-08 12:00:00+00");
+#[tokio::test]
+async fn created_at_follows_the_now_argument() {
+    let storage = Storage::in_memory();
+    let id = create(&storage, "x", "", "", Some(NOW)).await.unwrap();
+    let made = snapshot(&storage, &id).await.created_at;
+    assert_eq!(made, time("2026-11-08 12:00:00Z"));
 }
 
 /// TK001 validation: dates are stored (both, either, none) and `completed_at`
 /// stays null.
-#[sqlx::test]
-async fn dates_are_stored_when_given_and_null_otherwise(pool: PgPool) {
+#[tokio::test]
+async fn dates_are_stored_when_given_and_null_otherwise() {
+    let storage = Storage::in_memory();
     let cases = [
         (
             "both",
@@ -86,25 +84,18 @@ async fn dates_are_stored_when_given_and_null_otherwise(pool: PgPool) {
         ),
     ];
     for (title, due, start, want_due, want_start) in cases {
-        let id = create(&pool, title, due, start, None).await.unwrap();
-        let (got_due, got_start, completed): (Option<String>, Option<String>, Option<String>) =
-            sqlx::query_as(
-                "SELECT due_date::text, start_date::text, completed_at::text
-                   FROM tasks WHERE id = $1",
-            )
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(got_due.as_deref(), want_due, "{title}");
-        assert_eq!(got_start.as_deref(), want_start, "{title}");
-        assert_eq!(completed, None, "{title}");
+        let id = create(&storage, title, due, start, None).await.unwrap();
+        let task = snapshot(&storage, &id).await;
+        assert_eq!(task.due, want_due.map(day), "{title}");
+        assert_eq!(task.start, want_start.map(day), "{title}");
+        assert_eq!(task.completed_at, None, "{title}");
     }
 }
 
-/// TK001-A1, A5: hostile titles are stored byte for byte, and the tables survive.
-#[sqlx::test]
-async fn hostile_titles_are_stored_verbatim(pool: PgPool) {
+/// TK001-A1, A5: hostile titles are stored byte for byte.
+#[tokio::test]
+async fn hostile_titles_are_stored_verbatim() {
+    let storage = Storage::in_memory();
     let titles = [
         "<script>alert(1)</script>",
         "'); DROP TABLE tasks; --",
@@ -112,29 +103,16 @@ async fn hostile_titles_are_stored_verbatim(pool: PgPool) {
         "Robert'); DROP TABLE instance;--",
     ];
     for t in titles {
-        let id = create(&pool, t, "", "", None).await.unwrap();
-        let stored: String = sqlx::query_scalar("SELECT title FROM tasks WHERE id = $1")
-            .bind(id)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-        assert_eq!(stored, t);
+        let id = create(&storage, t, "", "", None).await.unwrap();
+        assert_eq!(snapshot(&storage, &id).await.title, t);
     }
-    assert_eq!(count(&pool).await, titles.len() as i64);
-    // The tables survived the injection attempts.
-    let tables: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM information_schema.tables
-          WHERE table_schema = 'public' AND table_name IN ('tasks', 'instance', 'sessions')",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(tables, 3);
+    assert_eq!(count(&storage).await, titles.len());
 }
 
 /// TK001-A6: invalid titles return their code and write nothing.
-#[sqlx::test]
-async fn invalid_titles_are_rejected_without_a_write(pool: PgPool) {
+#[tokio::test]
+async fn invalid_titles_are_rejected_without_a_write() {
+    let storage = Storage::in_memory();
     let cases = [
         ("", "title_empty"),
         ("   ", "title_empty"),
@@ -145,16 +123,17 @@ async fn invalid_titles_are_rejected_without_a_write(pool: PgPool) {
         ("\u{200B}", "title_chars"),
     ];
     for (raw, code) in cases {
-        let err = create(&pool, raw, "", "", None).await.unwrap_err();
+        let err = create(&storage, raw, "", "", None).await.unwrap_err();
         assert_eq!(err.code(), code, "{raw:?}");
     }
-    assert_eq!(count(&pool).await, 0);
+    assert_eq!(count(&storage).await, 0);
 }
 
 /// TK001-A9: hostile dates in either field are refused with their code and
 /// nothing is written, also for a 1 MB string.
-#[sqlx::test]
-async fn hostile_dates_are_rejected_without_a_write(pool: PgPool) {
+#[tokio::test]
+async fn hostile_dates_are_rejected_without_a_write() {
+    let storage = Storage::in_memory();
     let huge = "1".repeat(1_000_000);
     let invalid = [
         "2026-02-30",
@@ -170,76 +149,40 @@ async fn hostile_dates_are_rejected_without_a_write(pool: PgPool) {
         huge.as_str(),
     ];
     for raw in invalid {
-        let err = create(&pool, "t", raw, "", None).await.unwrap_err();
+        let err = create(&storage, "t", raw, "", None).await.unwrap_err();
         assert_eq!(err.code(), "date_invalid");
-        let err = create(&pool, "t", "", raw, None).await.unwrap_err();
+        let err = create(&storage, "t", "", raw, None).await.unwrap_err();
         assert_eq!(err.code(), "date_invalid");
     }
     for raw in ["0000-01-01", "1999-12-31", "2101-01-01"] {
-        let err = create(&pool, "t", raw, "", None).await.unwrap_err();
+        let err = create(&storage, "t", raw, "", None).await.unwrap_err();
         assert_eq!(err.code(), "date_range", "{raw}");
-        let err = create(&pool, "t", "", raw, None).await.unwrap_err();
+        let err = create(&storage, "t", "", raw, None).await.unwrap_err();
         assert_eq!(err.code(), "date_range", "{raw}");
     }
-    assert_eq!(count(&pool).await, 0);
+    assert_eq!(count(&storage).await, 0);
 }
 
 /// TK001-A10: start after due is `date_order`, nothing written; the due date
 /// error is reported before the start date error; title errors come first.
-#[sqlx::test]
-async fn date_order_and_error_precedence(pool: PgPool) {
-    let err = create(&pool, "t", "2026-11-08", "2026-11-09", None)
+#[tokio::test]
+async fn date_order_and_error_precedence() {
+    let storage = Storage::in_memory();
+    let err = create(&storage, "t", "2026-11-08", "2026-11-09", None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), "date_order");
-    let err = create(&pool, "t", "nope", "also nope", None)
+    let err = create(&storage, "t", "nope", "also nope", None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), "date_invalid");
-    let err = create(&pool, "t", "1999-01-01", "nope", None)
+    let err = create(&storage, "t", "1999-01-01", "nope", None)
         .await
         .unwrap_err();
     assert_eq!(err.code(), "date_range");
-    let err = create(&pool, "", "nope", "", None).await.unwrap_err();
+    let err = create(&storage, "", "nope", "", None).await.unwrap_err();
     assert_eq!(err.code(), "title_empty");
-    assert_eq!(count(&pool).await, 0);
-}
-
-/// TK001-A6, A10: the database CHECKs are a second layer: 201 characters, an
-/// empty title, NUL, dates outside the range and start after due are refused by
-/// the table itself; none of it panics. 200 two-byte characters are fine.
-#[sqlx::test]
-async fn database_checks_reject_bad_rows_directly(pool: PgPool) {
-    for bad in ["a".repeat(201), String::new(), "a\0b".to_string()] {
-        let result = sqlx::query("INSERT INTO tasks (title) VALUES ($1)")
-            .bind(&bad)
-            .execute(&pool)
-            .await;
-        assert!(result.is_err(), "{:?}", bad.len());
-    }
-    for (due, start) in [
-        (Some("1999-12-31"), None),
-        (Some("2101-01-01"), None),
-        (None, Some("1999-12-31")),
-        (None, Some("2101-01-01")),
-        (Some("2026-11-08"), Some("2026-11-09")),
-    ] {
-        let result = sqlx::query(
-            "INSERT INTO tasks (title, due_date, start_date)
-             VALUES ('t', $1::date, $2::date)",
-        )
-        .bind(due)
-        .bind(start)
-        .execute(&pool)
-        .await;
-        assert!(result.is_err(), "{due:?} {start:?}");
-    }
-    sqlx::query("INSERT INTO tasks (title) VALUES ($1)")
-        .bind("å".repeat(200))
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert_eq!(count(&pool).await, 1);
+    assert_eq!(count(&storage).await, 0);
 }
 
 /// The documented limits.
@@ -270,105 +213,113 @@ fn error_codes_match_the_specification() {
 
 /// TK001-A7: the 500th active task is created, the 501st is `task_limit`, the
 /// count stays 500.
-#[sqlx::test]
-async fn active_cap_allows_500_and_refuses_the_501st(pool: PgPool) {
-    seed(&pool, 499, "old").await;
-    create(&pool, "the 500th", "", "", None).await.unwrap();
-    assert_eq!(count(&pool).await, 500);
-    backdate(&pool).await;
-    let err = create(&pool, "the 501st", "", "", None).await.unwrap_err();
-    assert_eq!(err.code(), "task_limit");
-    assert_eq!(count(&pool).await, 500);
-    let none: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks WHERE title = 'the 501st'")
-        .fetch_one(&pool)
+#[tokio::test]
+async fn active_cap_allows_500_and_refuses_the_501st() {
+    let storage = Storage::in_memory();
+    seed(&storage, 499, "old").await;
+    create(&storage, "the 500th", "", "", None).await.unwrap();
+    assert_eq!(count(&storage).await, 500);
+    backdate(&storage).await;
+    let err = create(&storage, "the 501st", "", "", None)
         .await
-        .unwrap();
-    assert_eq!(none, 0);
+        .unwrap_err();
+    assert_eq!(err.code(), "task_limit");
+    assert_eq!(count(&storage).await, 500);
+    let titles = task_titles(&storage).await;
+    assert!(!titles.contains(&"the 501st".to_owned()));
 }
 
 /// TK001-A7: completed tasks do not count against the 500 active limit.
-#[sqlx::test]
-async fn completed_tasks_do_not_count_against_the_active_cap(pool: PgPool) {
-    seed_completed(&pool, 500, "done").await;
-    assert_eq!(active_count(&pool).await, 0);
-    create(&pool, "new", "", "", None).await.unwrap();
-    assert_eq!(count(&pool).await, 501);
-    assert_eq!(active_count(&pool).await, 1);
+#[tokio::test]
+async fn completed_tasks_do_not_count_against_the_active_cap() {
+    let storage = Storage::in_memory();
+    seed_completed(&storage, 500, "done").await;
+    assert_eq!(active_count(&storage).await, 0);
+    create(&storage, "new", "", "", None).await.unwrap();
+    assert_eq!(count(&storage).await, 501);
+    assert_eq!(active_count(&storage).await, 1);
 }
 
 /// TK001-A7: with 2000 rows in any state, creating gives `task_total`, also when
 /// they are all completed, and nothing is written.
-#[sqlx::test]
-async fn total_limit_of_2000_counts_all_states(pool: PgPool) {
-    seed_completed(&pool, 1999, "done").await;
-    create(&pool, "the 2000th", "", "", None).await.unwrap();
-    assert_eq!(count(&pool).await, 2000);
-    backdate(&pool).await;
-    let err = create(&pool, "the 2001st", "", "", None).await.unwrap_err();
+#[tokio::test]
+async fn total_limit_of_2000_counts_all_states() {
+    let storage = Storage::in_memory();
+    seed_completed(&storage, 1999, "done").await;
+    create(&storage, "the 2000th", "", "", None).await.unwrap();
+    assert_eq!(count(&storage).await, 2000);
+    backdate(&storage).await;
+    let err = create(&storage, "the 2001st", "", "", None)
+        .await
+        .unwrap_err();
     assert_eq!(err.code(), "task_total");
-    assert_eq!(count(&pool).await, 2000);
+    assert_eq!(count(&storage).await, 2000);
 }
 
 /// task-model.md: checks run in the order total, then active limit, then rate.
-#[sqlx::test]
-async fn limit_check_order_is_total_then_active_then_rate(pool: PgPool) {
+#[tokio::test]
+async fn limit_check_order_is_total_then_active_then_rate() {
+    let storage = Storage::in_memory();
     // Total beats active: 2000 active tasks.
-    seed(&pool, 2000, "old").await;
-    let err = create(&pool, "x", "", "", None).await.unwrap_err();
+    seed(&storage, 2000, "old").await;
+    let err = create(&storage, "x", "", "", None).await.unwrap_err();
     assert_eq!(err.code(), "task_total");
     // Active beats rate: 480 old plus 20 fresh ones.
-    sqlx::query("DELETE FROM tasks")
-        .execute(&pool)
-        .await
-        .unwrap();
-    seed(&pool, 480, "old").await;
+    remove_tasks(&storage).await;
+    seed(&storage, 480, "old").await;
     for i in 0..20 {
-        create(&pool, &format!("t{i}"), "", "", None).await.unwrap();
+        create(&storage, &format!("t{i}"), "", "", None)
+            .await
+            .unwrap();
     }
-    let err = create(&pool, "x", "", "", None).await.unwrap_err();
+    let err = create(&storage, "x", "", "", None).await.unwrap_err();
     assert_eq!(err.code(), "task_limit");
 }
 
 /// TK001-A8: the 21st creation within 60 s is `task_rate`; with the injected
 /// clock creation works again after the window.
-#[sqlx::test]
-async fn rate_limit_is_20_per_minute(pool: PgPool) {
+#[tokio::test]
+async fn rate_limit_is_20_per_minute() {
+    let storage = Storage::in_memory();
     for i in 0..20 {
-        create(&pool, &format!("t{i}"), "", "", Some(NOW))
+        create(&storage, &format!("t{i}"), "", "", Some(NOW))
             .await
             .unwrap();
     }
     for later in [NOW, NOW + 30, NOW + 59] {
-        let err = create(&pool, "t21", "", "", Some(later)).await.unwrap_err();
+        let err = create(&storage, "t21", "", "", Some(later))
+            .await
+            .unwrap_err();
         assert_eq!(err.code(), "task_rate", "now+{}", later - NOW);
     }
-    assert_eq!(count(&pool).await, 20);
-    create(&pool, "again", "", "", Some(NOW + 61))
+    assert_eq!(count(&storage).await, 20);
+    create(&storage, "again", "", "", Some(NOW + 61))
         .await
         .unwrap();
-    assert_eq!(count(&pool).await, 21);
+    assert_eq!(count(&storage).await, 21);
 }
 
 /// TK001-A8: the window rolls: tasks created 61 s ago do not count, newer ones do.
-#[sqlx::test]
-async fn rate_window_is_rolling(pool: PgPool) {
+#[tokio::test]
+async fn rate_window_is_rolling() {
+    let storage = Storage::in_memory();
     for i in 0..10 {
-        create(&pool, &format!("old{i}"), "", "", Some(NOW))
+        create(&storage, &format!("old{i}"), "", "", Some(NOW))
             .await
             .unwrap();
     }
     for i in 0..10 {
-        create(&pool, &format!("new{i}"), "", "", Some(NOW + 40))
+        create(&storage, &format!("new{i}"), "", "", Some(NOW + 40))
             .await
             .unwrap();
     }
     // At NOW+70 the first ten are 70 s old (outside), the second ten 30 s (inside).
     for i in 0..10 {
-        create(&pool, &format!("n{i}"), "", "", Some(NOW + 70))
+        create(&storage, &format!("n{i}"), "", "", Some(NOW + 70))
             .await
             .unwrap();
     }
-    let err = create(&pool, "over", "", "", Some(NOW + 70))
+    let err = create(&storage, "over", "", "", Some(NOW + 70))
         .await
         .unwrap_err();
     assert_eq!(err.code(), "task_rate");
@@ -376,44 +327,45 @@ async fn rate_window_is_rolling(pool: PgPool) {
 
 /// TK003 (rate): checking tasks neither counts against nor frees the creation
 /// rate limit: 20 created and all completed still means `task_rate`.
-#[sqlx::test]
-async fn completing_does_not_free_the_rate_limit(pool: PgPool) {
+#[tokio::test]
+async fn completing_does_not_free_the_rate_limit() {
+    let storage = Storage::in_memory();
     for i in 0..20 {
-        create(&pool, &format!("t{i}"), "", "", Some(NOW))
+        create(&storage, &format!("t{i}"), "", "", Some(NOW))
             .await
             .unwrap();
     }
-    sqlx::query("UPDATE tasks SET completed_at = to_timestamp($1)")
-        .bind(NOW as f64)
-        .execute(&pool)
+    edit_tasks(&storage, |task| task.completed_at = Some(NOW * SECOND)).await;
+    let err = create(&storage, "x", "", "", Some(NOW + 1))
         .await
-        .unwrap();
-    let err = create(&pool, "x", "", "", Some(NOW + 1)).await.unwrap_err();
+        .unwrap_err();
     assert_eq!(err.code(), "task_rate");
 }
 
 /// TK001-A8: failed creations (validation, limits) are not counted as creations.
-#[sqlx::test]
-async fn rejected_creations_do_not_use_up_the_rate_window(pool: PgPool) {
+#[tokio::test]
+async fn rejected_creations_do_not_use_up_the_rate_window() {
+    let storage = Storage::in_memory();
     for _ in 0..30 {
-        assert!(create(&pool, "", "", "", Some(NOW)).await.is_err());
-        assert!(create(&pool, "t", "bad", "", Some(NOW)).await.is_err());
+        assert!(create(&storage, "", "", "", Some(NOW)).await.is_err());
+        assert!(create(&storage, "t", "bad", "", Some(NOW)).await.is_err());
     }
     for i in 0..20 {
-        create(&pool, &format!("t{i}"), "", "", Some(NOW))
+        create(&storage, &format!("t{i}"), "", "", Some(NOW))
             .await
             .unwrap();
     }
 }
 
 /// TK001-A8: 30 concurrent creations on an empty instance end with exactly 20 rows.
-#[sqlx::test]
-async fn concurrent_creates_respect_the_rate_limit_exactly(pool: PgPool) {
+#[tokio::test]
+async fn concurrent_creates_respect_the_rate_limit_exactly() {
+    let storage = Storage::in_memory();
     let results = bounded(async {
         let handles: Vec<_> = (0..30)
             .map(|i| {
-                let pool = pool.clone();
-                tokio::spawn(async move { create(&pool, &format!("c{i}"), "", "", None).await })
+                let storage = storage.clone();
+                tokio::spawn(async move { create(&storage, &format!("c{i}"), "", "", None).await })
             })
             .collect();
         let mut out = Vec::new();
@@ -429,19 +381,20 @@ async fn concurrent_creates_respect_the_rate_limit_exactly(pool: PgPool) {
         .filter(|r| matches!(r, Err(TaskError::RateLimited)))
         .count();
     assert_eq!((ok, limited), (20, 10));
-    assert_eq!(count(&pool).await, 20);
+    assert_eq!(count(&storage).await, 20);
 }
 
 /// TK001-A7, A8: 30 concurrent creations at 490 active tasks end with exactly
 /// 500 active rows (the lock works).
-#[sqlx::test]
-async fn concurrent_creates_respect_the_active_cap_exactly(pool: PgPool) {
-    seed(&pool, 490, "old").await;
+#[tokio::test]
+async fn concurrent_creates_respect_the_active_cap_exactly() {
+    let storage = Storage::in_memory();
+    seed(&storage, 490, "old").await;
     let results = bounded(async {
         let handles: Vec<_> = (0..30)
             .map(|i| {
-                let pool = pool.clone();
-                tokio::spawn(async move { create(&pool, &format!("c{i}"), "", "", None).await })
+                let storage = storage.clone();
+                tokio::spawn(async move { create(&storage, &format!("c{i}"), "", "", None).await })
             })
             .collect();
         let mut out = Vec::new();
@@ -455,19 +408,20 @@ async fn concurrent_creates_respect_the_active_cap_exactly(pool: PgPool) {
     for r in results.iter().filter(|r| r.is_err()) {
         assert!(matches!(r, Err(TaskError::LimitReached)), "{r:?}");
     }
-    assert_eq!(active_count(&pool).await, 500);
+    assert_eq!(active_count(&storage).await, 500);
 }
 
 /// TK001-A7: concurrency also holds the total limit exactly (1990 completed,
 /// 30 concurrent creations end with 2000 rows).
-#[sqlx::test]
-async fn concurrent_creates_respect_the_total_limit_exactly(pool: PgPool) {
-    seed_completed(&pool, 1990, "done").await;
+#[tokio::test]
+async fn concurrent_creates_respect_the_total_limit_exactly() {
+    let storage = Storage::in_memory();
+    seed_completed(&storage, 1990, "done").await;
     let results = bounded(async {
         let handles: Vec<_> = (0..30)
             .map(|i| {
-                let pool = pool.clone();
-                tokio::spawn(async move { create(&pool, &format!("c{i}"), "", "", None).await })
+                let storage = storage.clone();
+                tokio::spawn(async move { create(&storage, &format!("c{i}"), "", "", None).await })
             })
             .collect();
         let mut out = Vec::new();
@@ -478,17 +432,18 @@ async fn concurrent_creates_respect_the_total_limit_exactly(pool: PgPool) {
     })
     .await;
     assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 10);
-    assert_eq!(count(&pool).await, 2000);
+    assert_eq!(count(&storage).await, 2000);
 }
 
 /// TK001-A10: tasks at both ends of the date range exist and the list query
 /// succeeds for them (see also `list.rs`); also `add` helper rows pass the CHECKs.
-#[sqlx::test]
-async fn tasks_at_the_range_ends_can_be_stored(pool: PgPool) {
-    add(&pool, "min", Some("2000-01-01"), Some("2000-01-01")).await;
-    add(&pool, "max", Some("2100-12-31"), Some("2100-12-31")).await;
-    let (id, _) = add(&pool, "done", Some("2100-12-31"), None).await;
-    complete_at(&pool, id, "2026-11-08 08:00+00").await;
-    assert_eq!(count(&pool).await, 3);
-    assert_eq!(at(&pool, "2026-11-08 12:00:00+00").await, NOW);
+#[tokio::test]
+async fn tasks_at_the_range_ends_can_be_stored() {
+    let storage = Storage::in_memory();
+    add(&storage, "min", Some("2000-01-01"), Some("2000-01-01")).await;
+    add(&storage, "max", Some("2100-12-31"), Some("2100-12-31")).await;
+    let id = add(&storage, "done", Some("2100-12-31"), None).await;
+    complete_at(&storage, id, "2026-11-08 08:00+00").await;
+    assert_eq!(count(&storage).await, 3);
+    assert_eq!(at("2026-11-08 12:00:00+00"), NOW);
 }

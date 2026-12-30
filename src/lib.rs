@@ -10,17 +10,21 @@
 
 pub mod app;
 pub mod auth;
+pub mod backup;
+pub mod clock;
+#[cfg(feature = "hydrate")]
+pub mod device;
 pub mod pages;
+pub(crate) mod random;
 pub mod reminders;
+pub mod storage;
 pub mod tasks;
 pub mod theme;
 
 #[cfg(feature = "ssr")]
-pub mod backup;
+pub mod background;
 #[cfg(feature = "ssr")]
 pub mod config;
-#[cfg(feature = "ssr")]
-pub mod db;
 #[cfg(feature = "ssr")]
 pub mod docs;
 #[cfg(feature = "ssr")]
@@ -36,6 +40,10 @@ pub mod security_headers;
 pub fn hydrate() {
     use crate::app::App;
     console_error_panic_hook::set_once();
-    leptos::mount::hydrate_body(App);
-    pages::browser::register_worker();
+    if device::is_local() {
+        device::start();
+    } else {
+        leptos::mount::hydrate_body(App);
+        pages::browser::register_worker();
+    }
 }

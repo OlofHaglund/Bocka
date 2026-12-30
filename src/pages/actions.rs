@@ -5,7 +5,7 @@
 
 use leptos::prelude::*;
 
-use super::reminders::enable_push;
+use super::{local::is_local, reminders::enable_push};
 use crate::tasks::actions::{ActionKind, MAX_ACTIONS, TaskAction};
 
 /// One action as edited.
@@ -169,7 +169,10 @@ pub fn ActionsSection(
                                     }
                                     on_change.run(());
                                 }>
-                                {ActionKind::ALL.into_iter().map(|k| view! {
+                                {ActionKind::ALL.into_iter()
+                                    // Without a server only shown where a restored task has it.
+                                    .filter(|k| *k != ActionKind::Notify || line.kind == *k || !is_local())
+                                    .map(|k| view! {
                                     <option value=k.as_str() selected=k == line.kind>{k.label()}</option>
                                 }).collect_view()}
                             </select>

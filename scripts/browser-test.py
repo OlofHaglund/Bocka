@@ -2,23 +2,33 @@
 """Browser regression test: the behaviour that exists only in the browser.
 
 Usage:
-  scripts/browser-test.py [--build] [--only SCENARIO[,SCENARIO...]] [--list]
+  scripts/browser-test.py [--local] [--build] [--only SCENARIO[,SCENARIO...]] [--list]
 
-  --build   run `cargo leptos build` first (otherwise the newest existing build
-            is tested: target/debug/bocka or target/release/bocka, target/site)
+  --build   run `scripts/docs.sh` (the user guide, with podman) and `cargo leptos
+            build` first (otherwise the newest existing build is tested:
+            target/debug/bocka or target/release/bocka, target/site with the guide
+            in target/site/doc)
+  --local   test the app without a server's data (LOCAL_ONLY, APP010): the tasks are in
+            the browser. Other scenarios, and those of the ordinary run that fit
   --only X  run only these scenarios (the first-run setup always runs)
-  --list    list the scenarios and exit
+  --list    list the scenarios (of the run with --local, if that is given) and exit
 
 Run it before a release and after changes to the pages (design/release.md).
 
-It starts the built app on a free port with a throwaway database in the dev
-Postgres container (start that first: scripts/db.sh up) and drives a headless
+It starts the built app on a free port with a new data file and drives a headless
 Firefox with an empty profile over Marionette, the remote protocol built into
-Firefox. Clicks, keys and pointer moves are sent as input to the browser, not as
+Firefox. A small tool, examples/edit-test-data.rs, which cargo builds at the start of
+every run, changes the data file so that no scenario has to wait for minutes. Clicks, keys and pointer moves are sent as input to the browser, not as
 JavaScript events; JavaScript is used to look at the page, and the one exception
 (dropping with the mouse, see `drag_with_mouse`) is explained there. `description`
 also makes the page's requests fail for a moment, and keeps a link from opening.
 `offline` stops the server of this run and starts it again.
+
+With --local the records are changed in the browser's IndexedDB instead of the data file,
+`failed_save` makes the browser refuse a record, `tabs` clicks in two tabs at once with
+JavaScript, `no_connection` stops the server, `backup` starts a second, ordinary one, and
+`days` changes the time zone of the pages, for which this Firefox lets Marionette into its
+own settings (MOZ_REMOTE_ALLOW_SYSTEM_ACCESS).
 
 A WARNING about "could not compile" is a rare fault of Firefox or of the computer,
 not of the app: see `Browser.compile_fault`.
@@ -30,11 +40,11 @@ and so do panics in the server log. The exit status is 1 if anything FAILed, 2 i
 the test could not run, 130 after Ctrl-C.
 
 Isolation: the binary and the site files are copied to a temporary directory in
-target/ first (a rebuild can't change them during the run), which also holds the
-Firefox profile and its home directory. The owner password is random. The app, Firefox,
-the directory and the database are always removed at the end, and nothing else.
+target/ first (a rebuild can't change them during the run), which also holds the data
+file, the Firefox profile and its home directory. The owner password is random. The app,
+Firefox and the directory are always removed at the end, and nothing else.
 
-Needs: Python 3 (standard library only), firefox, podman.
+Needs: Python 3 (standard library only), cargo, firefox; podman only for --build.
 """
 
 import argparse
@@ -60,7 +70,7 @@ import urllib.parse
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SHOTS = ROOT / "target" / "browser-test"
 # What the build is made from; used for the "sources are newer" warning.
-SOURCES = ["src", "style", "public", "migrations", "Cargo.toml", "Cargo.lock"]
+SOURCES = ["src", "style", "public", "Cargo.toml", "Cargo.lock"]
 # Longest wait for a condition, in seconds, and the pause between two looks.
 TIMEOUT = 10.0
 POLL = 0.03
@@ -74,7 +84,7 @@ ELEMENT = "element-6066-11e4-a52e-4f735466cecf"
 
 
 class CannotRun(Exception):
-    """The test can't run at all (no build, no database, no browser)."""
+    """The test can't run at all (no build, no browser)."""
 
 
 class CheckFailed(Exception):
@@ -93,7 +103,7 @@ class MarionetteError(Exception):
         self.kind = kind
 
 
-# ---- the app, its database and Firefox ----------------------------------------
+# ---- the app, its data and Firefox --------------------------------------------
 
 
 def run_quiet(command, **kwargs):
@@ -146,82 +156,144 @@ def newest_build():
             f"WARNING: {len(newer)} source file(s) are newer than the build, e.g. "
             f"{newer[0].relative_to(ROOT)}: this tests the OLD build (use --build)"
         )
+    # The user guide (DOC001) is built by scripts/docs.sh from docs/ and doc-build/.
+    guide = site / "doc" / "index.html"
+    if not guide.is_file():
+        print("WARNING: target/site/doc has no guide: the guide scenario fails "
+              "(run scripts/docs.sh before cargo leptos build, or use --build)")
+    else:
+        newer = [
+            path
+            for source in ("docs", "doc-build", "Cargo.toml")
+            for path in ([ROOT / source] if (ROOT / source).is_file() else (ROOT / source).rglob("*"))
+            if path.is_file() and path.stat().st_mtime > guide.stat().st_mtime
+        ]
+        if newer:
+            print(f"WARNING: {newer[0].relative_to(ROOT)} is newer than the built guide in "
+                  "target/site/doc: run scripts/docs.sh and cargo leptos build (or use --build)")
     return binary, site
 
 
-class Database:
-    """A throwaway database in the dev Postgres container of scripts/db.sh."""
+def build_data_tool():
+    """Builds the tool that changes the data file; it is no part of the app."""
+    command = ["cargo", "build", "--quiet", "--features", "ssr", "--example", "edit-test-data"]
+    if subprocess.run(command, cwd=ROOT).returncode != 0:
+        raise CannotRun("the tool examples/edit-test-data.rs could not be built")
+    return ROOT / "target" / "debug" / "examples" / "edit-test-data"
 
-    def __init__(self):
-        # Read .env as scripts/db.sh does: by the shell. Nothing of it is printed.
-        names = ["POSTGRES_USER", "POSTGRES_PASSWORD", "DB_PORT", "DB_CTR"]
-        script = 'set -a; . "$0"; set +a; for n; do printf "%s\\0" "${!n}"; done'
-        env_file = ROOT / ".env"
-        if not env_file.is_file():
-            raise CannotRun(".env not found (see README: cp .env.example .env)")
-        out = run_quiet(["bash", "-c", script, str(env_file), *names])
-        values = dict(zip(names, out.stdout.split("\0")))
-        self.user, self.password = values["POSTGRES_USER"], values["POSTGRES_PASSWORD"]
-        if not self.user or not self.password:
-            raise CannotRun("POSTGRES_USER and POSTGRES_PASSWORD must be set in .env")
-        self.port = values["DB_PORT"] or "5432"
-        self.container = values["DB_CTR"] or "bocka-db"
-        self.name = f"bocka_browser_test_{secrets.token_hex(6)}"
-        self.created = False
 
-    def _psql(self, sql, database="postgres"):
-        """Runs one statement; psql's own error text never holds the password."""
-        command = ["podman", "exec", self.container, "psql", "-U", self.user]
-        return run_quiet([*command, "-d", database, "-v", "ON_ERROR_STOP=1", "-qc", sql])
+class Data:
+    """The data file of this run, changed while the app runs."""
 
-    def create(self):
-        """Creates the database; the caller calls `drop` whatever happens next."""
-        self.created = True
-        result = self._psql(f'CREATE DATABASE "{self.name}"')
+    def __init__(self, work, tool):
+        self.file = work / "bocka.redb"
+        self.tool = shutil.copy2(tool, work / "edit-test-data")
+
+    def _edit(self, *command):
+        result = run_quiet([str(self.tool), str(self.file), *command])
         if result.returncode != 0:
-            self.created = False
-            raise CannotRun(
-                f"cannot create a database in container {self.container} "
-                f"(scripts/db.sh up?): {result.stderr.strip()[:300]}"
-            )
+            raise CheckFailed(f"could not change the data ({command[0]}): {result.stderr.strip()[:300]}")
 
     def age_records(self):
-        """Makes everything an hour older, in the database of this run only.
+        """Makes everything an hour older.
 
         The app limits how much can be created per minute (5 views and events, 20
         tasks, 20 tags), and a run needs more; waiting would take minutes. The order
         of the records stays the same.
         """
-        for table in ("views", "events", "tasks", "tags"):
-            result = self._psql(f"UPDATE {table} SET created_at = created_at - interval '1 hour'", self.name)
-            if result.returncode != 0:
-                raise CheckFailed(f"could not change {table}: {result.stderr.strip()[:300]}")
+        self._edit("age")
 
-    def change_timers(self, values):
-        """Changes the timers that run or have ended (TK013), in the database of this
-        run only, so that no scenario has to wait for a whole minute."""
-        sql = f"UPDATE task_timers SET {values} WHERE ends_at IS NOT NULL OR ended_at IS NOT NULL"
-        result = self._psql(sql, self.name)
-        if result.returncode != 0:
-            raise CheckFailed(f"could not change the timers: {result.stderr.strip()[:300]}")
+    def end_timers(self, after):
+        """Lets the running timers (TK013) end in `after` seconds, so that no scenario
+        has to wait for a whole minute."""
+        self._edit("end-timers", str(after))
 
-    def drop(self):
-        """Drops the database of this run, if it was made."""
-        if self.created:
-            result = self._psql(f'DROP DATABASE IF EXISTS "{self.name}" WITH (FORCE)')
-            if result.returncode != 0:
-                print(f"WARNING: could not drop database {self.name}: {result.stderr.strip()[:300]}")
+    def refuse_timers(self):
+        """Marks the ended timers as if their actions had met the limit of tasks."""
+        self._edit("refuse-timers")
 
-    def url(self):
-        """The connection string for the app. Secret: only for its environment."""
-        return f"postgres://{self.user}:{self.password}@127.0.0.1:{self.port}/{self.name}"
+
+class LocalData:
+    """The records in the browser (--local), changed from a page of the app's address."""
+
+    def __init__(self, work):
+        self.downloads = work / "downloads"
+        self.browser = None
+
+    def change(self, edit):
+        """Calls the JavaScript function `edit(record, key)` with every record that is JSON
+        and saves what it changed, in one transaction."""
+        # Opening a database that isn't there would make an empty one, without a store.
+        self.browser.js("""indexedDB.databases().then((all) => !all.some((db) => db.name === 'bocka') || new Promise((done, fail) => {
+            const edit = %s;
+            const request = indexedDB.open('bocka');
+            request.onerror = () => fail(request.error);
+            request.onsuccess = () => {
+                const work = request.result.transaction('records', 'readwrite');
+                work.objectStore('records').openCursor().onsuccess = (event) => {
+                    const cursor = event.target.result;
+                    if (!cursor) return;
+                    if (cursor.key[0] !== 'format') {
+                        const record = JSON.parse(cursor.value);
+                        edit(record, cursor.key);
+                        const text = JSON.stringify(record);
+                        if (text !== cursor.value) cursor.update(text);
+                    }
+                    cursor.continue();
+                };
+                work.oncomplete = () => { request.result.close(); done(true); };
+                work.onabort = () => fail(work.error);
+            };
+        }))""" % edit)
+
+    def put(self, key, text):
+        """Stores one record."""
+        self.browser.js("""new Promise((done, fail) => {
+            const request = indexedDB.open('bocka');
+            request.onerror = () => fail(request.error);
+            request.onsuccess = () => {
+                const work = request.result.transaction('records', 'readwrite');
+                work.objectStore('records').put(b, a);
+                work.oncomplete = () => { request.result.close(); done(true); };
+                work.onabort = () => fail(work.error);
+            };
+        })""", key, text)
+
+    def age_records(self):
+        """See [`Data.age_records`]."""
+        if self.browser.js("location.origin") == self.browser.base:
+            self.change("(record) => { if (record.created_at) record.created_at -= 3600e6; }")
+
+    def end_timers(self, after):
+        """See [`Data.end_timers`]."""
+        self.change("(record) => { if (record.timer?.ends_at) record.timer.ends_at = (Date.now() + %d) * 1000; }" % (after * 1000))
+
+    def forget_downloads(self):
+        """Deletes the files that the browser of this run has saved."""
+        shutil.rmtree(self.downloads, ignore_errors=True)
+        self.downloads.mkdir()
+
+    def wait_download(self):
+        """Waits until exactly one file is saved; returns its text."""
+        deadline = time.monotonic() + TIMEOUT
+        while time.monotonic() < deadline:
+            files = list(self.downloads.iterdir())
+            if len(files) == 1 and re.fullmatch(r"bocka-backup-\d{4}-\d\d-\d\d[.]json", files[0].name):
+                with contextlib.suppress(ValueError):  # not all of it is there yet
+                    text = files[0].read_text()
+                    json.loads(text)
+                    return text
+            time.sleep(POLL)
+        raise CheckFailed(f"no backup was saved, there is {[file.name for file in files]}")
 
 
 class App:
     """The server under test, running from copies of the binary and the site."""
 
-    def __init__(self, work, binary, site, database):
+    def __init__(self, work, binary, site, data=None):
         shutil.copy2(binary, work / "bocka")
+        # The app also looks for a .env in the directories above, where the project's is.
+        (work / ".env").touch()
         self.site = shutil.copytree(site, work / "site")
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
@@ -229,9 +301,10 @@ class App:
         self.base = f"http://localhost:{self.port}"
         self.work = work
         self.log_path = work / "server.log"
-        self.environment = {
+        # Without a data file: Bocka without a server (--local).
+        kind = {"DATA_FILE": str(data.file)} if data else {"LOCAL_ONLY": "true"}
+        self.environment = kind | {
             "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "DATABASE_URL": database.url(),
             "LEPTOS_SITE_ADDR": f"127.0.0.1:{self.port}",
             "LEPTOS_SITE_ROOT": str(work / "site"),
             "LEPTOS_OUTPUT_NAME": "bocka",
@@ -241,9 +314,8 @@ class App:
         self.start()
 
     def start(self):
-        """Starts the server, always on the same port and with the same database."""
+        """Starts the server, always on the same port and with the same data."""
         with open(self.log_path, "ab") as log:
-            # The directory has no .env, so the app can't pick up the project's.
             self.process = subprocess.Popen(
                 [self.work / "bocka"], cwd=self.work, env=self.environment, start_new_session=True,
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log,
@@ -279,13 +351,22 @@ class App:
             time.sleep(POLL)
         raise CannotRun("the app did not start:\n" + self.log_path.read_text(errors="replace")[-1500:])
 
-    def request(self, method, path, form=None, session=None, accept="text/html"):
-        """One plain HTTP request (no browser): status, headers, body."""
+    def request(self, method, path, form=None, session=None, accept="text/html", upload=None):
+        """One plain HTTP request (no browser): status, headers, body. `upload` is the text
+        of a file that is sent with the fields of the form."""
         headers = {"Accept": accept, "Origin": self.base, "Host": f"localhost:{self.port}"}
         body = None
         if form is not None:
             headers["Content-Type"] = "application/x-www-form-urlencoded"
             body = urllib.parse.urlencode(form)
+        if upload is not None:
+            mark = secrets.token_hex(16)
+            headers["Content-Type"] = f"multipart/form-data; boundary={mark}"
+            parts = [(f'name="{name}"', value) for name, value in form.items()]
+            parts.append(('name="file"; filename="backup.json"', upload))
+            body = "".join(f"--{mark}\r\nContent-Disposition: form-data; {head}\r\n\r\n{value}\r\n"
+                           for head, value in parts)
+            body = f"{body}--{mark}--\r\n".encode()
         if session:
             headers["Cookie"] = f"session={session}"
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=20)
@@ -336,6 +417,36 @@ class App:
         if headers.get("Location", "").startswith("/login"):
             return False
         raise CheckFailed(f"unexpected answer to GET /: {status}")
+
+
+class OtherServer:
+    """An ordinary Bocka with its own data, to take backups to and from (--local)."""
+
+    def __init__(self, work, binary, site, tool):
+        work.mkdir()
+        self.app = App(work, binary, site, Data(work, tool))
+        self.password = secrets.token_hex(16)
+
+    def set_up(self):
+        """Chooses the password and logs in."""
+        self.app.wait_ready()
+        action = re.search(r'action="(/api/setup\w*)"', self.app.request("GET", "/setup")[2])
+        self.app.request("POST", action[1], {"password": self.password, "repeat": self.password})
+        self.session = self.app.login(self.password)
+
+    def restore(self, text):
+        """Restores a backup."""
+        _, headers, _ = self.app.request("POST", "/settings/restore", {"password": self.password},
+                                         self.session, upload=text)
+        if not headers.get("Location", "").startswith("/settings?notice=restored"):
+            raise CheckFailed(f"the server refused the backup: {headers.get('Location')}")
+
+    def backup(self):
+        """Its backup."""
+        status, _, text = self.app.request("GET", "/settings/backup.json", session=self.session)
+        if status != 200:
+            raise CheckFailed(f"the server gave no backup: {status}")
+        return text
 
 
 class Gate:
@@ -448,6 +559,8 @@ class Browser:
         self.socket = None
         self.buffer = b""
         self.last_id = 0
+        self.downloads = work / "downloads"
+        self.downloads.mkdir()
         self.profile = work / "profile"
         home = work / "home"
         self.profile.mkdir()
@@ -477,6 +590,10 @@ class Browser:
             "browser.safebrowsing.update.enabled": False,
             "signon.rememberSignons": False,
             "ui.prefersReducedMotion": 1,
+            # Files are saved in the directory of this run, without a question.
+            "browser.download.folderList": 2,
+            "browser.download.dir": str(self.downloads),
+            "browser.download.alwaysOpenPanel": False,
         }
         (self.profile / "user.js").write_text(
             "".join(f'user_pref("{k}", {json.dumps(v)});\n' for k, v in preferences.items())
@@ -492,6 +609,8 @@ class Browser:
             "TZ": zone,
             "MOZ_CRASHREPORTER_DISABLE": "1",
         }
+        if "LOCAL_ONLY" in app.environment:
+            environment["MOZ_REMOTE_ALLOW_SYSTEM_ACCESS"] = "1"  # for `set_zone`
         self.log_path = work / "firefox.log"
         self.log_read = 0
         command = ["firefox", "--headless", "--marionette", "--no-remote"]
@@ -659,13 +778,17 @@ class Browser:
         self.hydrated()
 
     def reload(self):
-        """Reloads: what is shown now comes from the database."""
+        """Reloads: what is shown now comes from the server."""
         self.command("WebDriver:Refresh")
         self.hydrated()
 
     def hydrated(self):
         """Waits until the page's code runs; loads it again after a compile fault."""
         here = "document.querySelector('.home-layout[data-js]')"
+        if "LOCAL_ONLY" in self.app.environment:
+            # The page starts empty: the pane comes with the first list, and the style also
+            # late (`the_document_has_the_stylesheet` in src/auth/tests/local.rs).
+            here += " && document.getElementById('left-pane') && [...document.styleSheets].some((sheet) => sheet.href)"
         deadline = time.monotonic() + TIMEOUT
         while time.monotonic() < deadline:
             with contextlib.suppress(CheckFailed):
@@ -674,6 +797,19 @@ class Browser:
                 self.command("WebDriver:Refresh")
                 deadline = time.monotonic() + TIMEOUT
         raise CheckFailed(f"not within {TIMEOUT:g} s: the page is hydrated")
+
+    def set_zone(self, name):
+        """Lets the pages of this tab be in another time zone (--local); "" ends that."""
+        self.command("Marionette:SetContext", {"value": "chrome"})
+        try:
+            self.command("WebDriver:ExecuteScript", {"script": """
+                const window = Services.wm.getMostRecentWindow('navigator:browser');
+                window.gBrowser.selectedBrowser.browsingContext.timezoneOverride = arguments[0];
+            """, "args": [name]})
+        finally:
+            self.command("Marionette:SetContext", {"value": "content"})
+        if name:
+            self.wait_equal("the time zone", name, "Intl.DateTimeFormat().resolvedOptions().timeZone")
 
     def resize(self, width, height):
         self.command("WebDriver:SetWindowRect", {"width": width, "height": height})
@@ -736,9 +872,9 @@ class Browser:
 class Run:
     """The state of one run: the app, the browser, the results."""
 
-    def __init__(self, app, browser, database):
+    def __init__(self, app, browser, data):
         self.app = app
-        self.database = database
+        self.data = data
         self.b = browser
         self.password = secrets.token_hex(16)
         self.scenario = ""
@@ -777,7 +913,7 @@ class Run:
         self.scenario = name
         complete = True
         try:
-            self.database.age_records()
+            self.data.age_records()
             scenario(self)
         except StopScenario:
             complete = False
@@ -844,14 +980,14 @@ class Run:
 
     def add_view(self, session, name, tag_handles, **conditions):
         """Creates a custom view over HTTP."""
-        self.database.age_records()
+        self.data.age_records()
         fields = dict.fromkeys(["start_from", "start_to", "due_from", "due_to", "window_basis", "window_days"], "")
         fields |= {"name": name, "tags": tag_handles, "match_mode": "any"} | conditions
         return self.app.call("create_view", session, **fields)["id"]
 
     def add_event(self, session, name, tag_handles, start="2031-05-01", end="2031-05-04"):
         """Creates an event over HTTP; returns its handle."""
-        self.database.age_records()
+        self.data.age_records()
         return self.app.call("create_event", session, name=name, tags=tag_handles, pauses="",
                              start_date=start, end_date=end)["id"]
 
@@ -887,21 +1023,112 @@ class Run:
         self.b.wait_equal("the fields", [""] * len(fields), "a.map(value)", fields, timeout=timeout)
 
 
+class LocalRun(Run):
+    """A run without a server's data (--local). `builds` is what another server needs."""
+
+    def __init__(self, app, browser, data, builds, undo):
+        super().__init__(app, browser, data)
+        self.builds = builds
+        self.undo = undo
+        data.browser = browser
+
+    def away(self):
+        """Closes the app: opens an address without its code, where the records can still
+        be reached."""
+        self.b.command("WebDriver:Navigate", {"url": self.b.base + "/healthz"})
+
+    def records(self):
+        """Every stored record."""
+        return self.b.js(RECORDS)
+
+    def reload_page(self):
+        """Reloads like the button of the browser. `Browser.reload` can't be used without a
+        server: that one doesn't ask the service worker."""
+        self.b.js("void (window.__before = true, location.reload())")
+        self.b.wait("a new page", "!window.__before")
+        self.b.hydrated()
+
+    def downloads(self):
+        """The saved files."""
+        return list(self.data.downloads.iterdir())
+
+    def download(self):
+        """Presses "Download backup" on this page; returns the text of the file."""
+        self.data.forget_downloads()
+        self.b.click("Download backup", "button('Download backup')")
+        text = self.data.wait_download()
+        self.data.forget_downloads()
+        return text
+
+    def new_backup(self):
+        """A backup of what is stored now."""
+        self.b.go("/settings")
+        return self.download()
+
+    def restore(self, text):
+        """Restores a file with this text in the settings; waits for the page after it."""
+        file = self.app.work / "restore.json"
+        file.write_text(text)
+        self.b.command("WebDriver:Navigate", {"url": self.b.base + "/settings"})
+        self.b.type("the file field", "document.getElementById('restore-file')", str(file))
+        self.b.js("void (window.__before = true)")
+        self.b.click("Restore", "button('Restore')")
+        self.b.wait("the page after it", "!window.__before && document.querySelector('.error-banner, .notice-banner')")
+
+    @contextlib.contextmanager
+    def second_tab(self, path):
+        """Opens the page in a second tab and goes there; gives a function that goes to the
+        other of the two. The first tab is shown again at the end."""
+        b = self.b
+        here = b.command("WebDriver:GetWindowHandle")
+        there = b.command("WebDriver:NewWindow", {"type": "tab"})["handle"]
+        order = [here, there]
+
+        def switch():
+            order.reverse()
+            b.command("WebDriver:SwitchToWindow", {"handle": order[1]})
+
+        b.command("WebDriver:SwitchToWindow", {"handle": there})
+        try:
+            b.go(path)
+            yield switch
+        finally:
+            b.command("WebDriver:SwitchToWindow", {"handle": there})
+            b.command("WebDriver:CloseWindow")
+            b.command("WebDriver:SwitchToWindow", {"handle": here})
+
+    @contextlib.contextmanager
+    def other_server(self):
+        """An ordinary Bocka that runs inside the block."""
+        server = OtherServer(self.app.work / "other", *self.builds)
+        self.undo.append(server.app.stop)
+        try:
+            server.set_up()
+            yield server
+        finally:
+            server.app.stop()
+
+
 # ---- scenarios ----------------------------------------------------------------
+
+
+def sees_errors(b):
+    """Checks that errors of a page get into `Browser.errors`."""
+    page = "<script>console.error('probe-console');throw new Error('probe-uncaught')</script>"
+    b.command("WebDriver:Navigate", {"url": "data:text/html," + urllib.parse.quote(page)})
+    found, deadline = "", time.monotonic() + TIMEOUT
+    while not ("probe-console" in found and "probe-uncaught" in found):
+        if time.monotonic() > deadline:
+            raise CheckFailed(f"Firefox did not report them: {found!r}")
+        found += "\n".join(b.page_errors())
+        time.sleep(POLL)
 
 
 def setup(t):
     """First-run setup and login (AU006, AU002)."""
     b = t.b
     with t.step("the error collector sees an uncaught error and a console error"):
-        page = "<script>console.error('probe-console');throw new Error('probe-uncaught')</script>"
-        b.command("WebDriver:Navigate", {"url": "data:text/html," + urllib.parse.quote(page)})
-        found, deadline = "", time.monotonic() + TIMEOUT
-        while not ("probe-console" in found and "probe-uncaught" in found):
-            if time.monotonic() > deadline:
-                raise CheckFailed(f"Firefox did not report them: {found!r}")
-            found += "\n".join(b.page_errors())
-            time.sleep(POLL)
+        sees_errors(b)
     with t.step("a new instance asks for a password, and Enter opens the home page"):
         b.command("WebDriver:Navigate", {"url": t.app.base + "/"})
         b.wait_path("/setup")
@@ -1506,8 +1733,7 @@ def timers(t):
             again, so it knows when. It isn't touched by this afterwards."""
             for name in titles:
                 t.app.call("start_timer", session, task=handle[name], minutes=5)
-            t.database.change_timers(
-                f"ends_at = CASE WHEN ended_at IS NULL THEN now() + interval '{after} seconds' END")
+            t.data.end_timers(after)
             b.reload()
             for name in titles:
                 b.wait(f"the time left of {name}", in_row, name)
@@ -1600,7 +1826,7 @@ def timers(t):
             b.reload()
             b.wait_equal("the same after a reload", [f"Time is up: {hostile}"], popup_titles)
         with t.step("the popup says why the actions were not run"):
-            t.database.change_timers("failed = 'task_limit'")
+            t.data.refuse_timers()
             b.reload()
             b.wait("the reason", f"{popup}.some((line) => text(line).includes('Its actions were not run: You have reached'))")
             b.click("×", press, hostile, "×")
@@ -1678,7 +1904,7 @@ def more_actions(t):
         def ends_soon(after):
             """The timer ends in `after` seconds; the open page knows that."""
             t.app.call("start_timer", session, task=handle, minutes=5)
-            t.database.change_timers(f"ends_at = now() + interval '{after} seconds', ended_at = NULL")
+            t.data.end_timers(after)
             b.reload()
 
         with t.step("each type shows only its own fields, is saved and is there after a reload"):
@@ -3162,6 +3388,323 @@ def subtasks(t):
         b.wait_equal("the open tasks", ["Dragged"], "names(activeRows())")
 
 
+# The phase section of an event view by its word, and the phase a row is shown in.
+SECTION = "document.querySelector(`.phase-section[data-phase=\"${a}\"]`)"
+PHASE_OF = "active(a)?.closest('.phase-section')?.dataset.phase ?? null"
+PHASE_WORDS = ["before", "start_day", "during", "after"]
+TARGETS = "all('.phase-section.drop-target').map((el) => el.dataset.phase)"
+
+
+def drag_to_section(t, source, word, finger=False, accepted=True, targets=None):
+    """Drags the handle of a row onto the heading of the phase section `word` (a
+    place in the section outside its rows), with the mouse or a finger. With
+    `accepted`, the section must be marked as a place to drop and take the drop;
+    otherwise it must not, and the drag ends without a drop. `targets` are the
+    phases whose sections must be marked while the mouse drags.
+
+    A mouse drag that ends without a drop: Marionette sends no `dragend` on release
+    (see `drag_with_mouse`), which a browser always does, so that one event is made
+    in JavaScript on the handle."""
+    b = t.b
+    heading = f"{SECTION}?.querySelector('.phase-head h3')"
+    handle = handle_of(t, source)
+    if finger:
+        try:
+            t.b.pointer([
+                {"type": "pointerMove", "origin": handle, "x": 0, "y": 0, "duration": 0},
+                {"type": "pointerDown", "button": 0},
+                {"type": "pause", "duration": 600},
+            ], kind="touch")
+            if accepted:
+                b.wait("the section is a place to drop", f"{SECTION}.classList.contains('drop-target')", word)
+            place = b.wait(f"the heading of {word}", heading, word)
+            t.b.pointer([{"type": "pointerMove", "origin": place, "x": 0, "y": 0, "duration": 100}], kind="touch")
+            if accepted:
+                b.wait("the section under the finger is marked", f"{SECTION}.classList.contains('drop-hover')", word)
+        finally:
+            t.b.pointer([{"type": "pointerUp", "button": 0}], kind="touch")
+        return
+    b.js("""void (window.__over = null, window.__watching ||= (
+        document.addEventListener('dragover', (ev) => { window.__over = ev; }, true), true))""")
+
+    def move(origin, x, y, duration):
+        return {"type": "pointerMove", "origin": origin, "x": x, "y": y, "duration": duration}
+
+    try:
+        b.pointer([
+            move(handle, 0, 0, 0), {"type": "pointerDown", "button": 0},
+            move(handle, 6, 6, 40), move(handle, 12, 12, 40),
+        ])
+        b.wait("the page knows about the drag", f"document.querySelector('.drop-target') || {ZONE}")
+        if targets is not None:
+            b.wait_equal("the marked sections", targets, TARGETS)
+        place = b.wait(f"the heading of {word}", heading, word)
+        b.pointer([move(place, 0, 0, 100), move(place, 5, 0, 40)])
+        b.wait("the browser drags over the section", f"__over?.isTrusted && {SECTION}.contains(__over.target)", word)
+        if accepted:
+            b.expect("the section is marked as a place to drop", f"{SECTION}.classList.contains('drop-target')", word)
+            b.wait("the page accepts a drop there", "__over.defaultPrevented")
+            b.js("""void __over.target.dispatchEvent(new DragEvent('drop', {
+                bubbles: true, cancelable: true, clientX: __over.clientX, clientY: __over.clientY}))""")
+        else:
+            b.settle()
+            b.expect("the section is not a place to drop",
+                     f"!{SECTION}.classList.contains('drop-target') && !__over.defaultPrevented", word)
+    finally:
+        b.pointer([{"type": "pointerUp", "button": 0}])
+    if not accepted:
+        b.js("void active(a).querySelector('.drag-handle').dispatchEvent(new DragEvent('dragend', {bubbles: true}))",
+             source)
+        b.wait("the drag has ended", f"!document.querySelector('.drop-target') && !{ZONE}")
+
+
+def phase_moves(t):
+    """Moving tasks between the phases of an event view (EV007); a checked repeating task leaving it (EV006)."""
+    b = t.b
+    t.in_new_tag("moving", "Mover", "Fingered", "Keyed", "Target", "Child", "Repeater")
+    session = t.app.login(t.password)
+    tag = t.tag_handle("moving")
+    today = datetime.date.fromisoformat(b.js("new Date().toLocaleDateString('sv')"))
+    start, end = today + datetime.timedelta(days=5), today + datetime.timedelta(days=8)
+    handles = {name: b.wait(f"the handle of {name}", "titleOf(active(a)).id.replace('task-title-', '')", name)
+               for name in ("Mover", "Child", "Target", "Repeater")}
+    t.app.call("set_task_parent", session, task=handles["Child"], parent=handles["Target"])
+    # Mover fits Before (the day before the start); Repeater too, and repeats weekly.
+    day_before = (start - datetime.timedelta(days=1)).isoformat()
+    t.app.call("update_task_dates", session, task=handles["Mover"], due_date=day_before, start_date="")
+    t.app.call("update_task_dates", session, task=handles["Repeater"], due_date=day_before, start_date="",
+               recur="interval", recur_n=7, recur_unit="day")
+    trip = t.add_event(session, "Moving trip", tag, start.isoformat(), end.isoformat())
+    other = t.add_event(session, "Other trip", tag, start.isoformat(), end.isoformat())
+    banner = "all('.move-banner span').map(text)[0]"
+    marker = "text(active(a)?.querySelector('.event-marker'))"
+    due = "text(active(a)?.querySelector('.task-due'))"
+    shown_due = b.js("((d, t) => d.slice(0, 4) === t.slice(0, 4) ? d.slice(5) : d)(a, b)",
+                     day_before, today.isoformat())
+
+    # Tall enough that every section is in the window: a pointer can't go past it.
+    b.resize(1200, 1600)
+    try:
+        b.go(f"/?view=event:{trip}")
+        b.wait_equal("every task starts in Before", ["before"] * 4,
+                     f"['Mover', 'Fingered', 'Keyed', 'Target'].map((a) => {PHASE_OF})")
+        with t.step("while a task is dragged with the mouse the other sections are places to drop, its own is not;"
+                    " a drop on During moves it there, keeps its due date and shows the marker"):
+            drag_to_section(t, "Mover", "during", targets=["start_day", "during", "after"])
+            b.wait_equal("no section is marked after the drop", [], TARGETS)
+            b.wait_equal("the banner", "Moved to During.", banner)
+            b.wait_equal("its section", "during", PHASE_OF, "Mover")
+            b.wait_equal("the marker", "Due date outside this phase", marker, "Mover")
+            b.expect("the due date is the same", f"{due} === b", "Mover", shown_due)
+            b.reload()
+            b.wait_equal("the same after a reload", "during", PHASE_OF, "Mover")
+            b.wait_equal("the due date after a reload", shown_due, due, "Mover")
+        with t.step("its phase in the other event is unchanged"):
+            b.go(f"/?view=event:{other}")
+            b.wait_equal("Before in the other event", "before", PHASE_OF, "Mover")
+            b.go(f"/?view=event:{trip}")
+        with t.step("Undo in the banner puts the task back in its phase"):
+            drag_to_section(t, "Mover", "after")
+            b.wait_equal("the banner", "Moved to After.", banner)
+            b.wait_equal("its section", "after", PHASE_OF, "Mover")
+            b.click("Undo", "button('Undo')")
+            b.wait_equal("back in During", "during", PHASE_OF, "Mover")
+            b.wait("the banner is gone", f"!{banner}")
+            b.reload()
+            b.wait_equal("the same after a reload", "during", PHASE_OF, "Mover")
+        with t.step("a drop on the empty part of a section (its No tasks.) moves the task too"):
+            b.js("""void (window.__over = null, window.__watching ||= (
+                document.addEventListener('dragover', (ev) => { window.__over = ev; }, true), true))""")
+            empty = "[...(" + SECTION + ")?.querySelectorAll('p') ?? []].find((p) => text(p) === 'No tasks.')"
+            b.wait("Start day is empty", empty, "start_day")
+            handle = handle_of(t, "Mover")
+            try:
+                b.pointer([
+                    {"type": "pointerMove", "origin": handle, "x": 0, "y": 0, "duration": 0},
+                    {"type": "pointerDown", "button": 0},
+                    {"type": "pointerMove", "origin": handle, "x": 6, "y": 6, "duration": 40},
+                    {"type": "pointerMove", "origin": handle, "x": 12, "y": 12, "duration": 40},
+                ])
+                place = b.wait("No tasks.", empty, "start_day")
+                b.pointer([{"type": "pointerMove", "origin": place, "x": 0, "y": 0, "duration": 100},
+                           {"type": "pointerMove", "origin": place, "x": 3, "y": 0, "duration": 40}])
+                b.wait("the page accepts a drop there",
+                       f"__over?.isTrusted && __over.defaultPrevented && {empty}.contains(__over.target)", "start_day")
+                b.js("""void __over.target.dispatchEvent(new DragEvent('drop', {
+                    bubbles: true, cancelable: true, clientX: __over.clientX, clientY: __over.clientY}))""")
+            finally:
+                b.pointer([{"type": "pointerUp", "button": 0}])
+            b.wait_equal("the banner", "Moved to On the start day.", banner)
+            b.wait_equal("its section", "start_day", PHASE_OF, "Mover")
+        with t.step("a long press on the grip and a drop on a section with the finger move the task"):
+            drag_to_section(t, "Fingered", "after", finger=True)
+            b.wait_equal("the banner", "Moved to After.", banner)
+            b.wait_equal("its section", "after", PHASE_OF, "Fingered")
+            b.reload()
+            b.wait_equal("the same after a reload", "after", PHASE_OF, "Fingered")
+        with t.step("a finger lifted outside every section changes nothing"):
+            b.js("document.querySelector('.move-banner')?.remove()")
+            try:
+                t.b.pointer([
+                    {"type": "pointerMove", "origin": handle_of(t, "Fingered"), "x": 0, "y": 0, "duration": 0},
+                    {"type": "pointerDown", "button": 0},
+                    {"type": "pause", "duration": 600},
+                ], kind="touch")
+                b.wait_equal("the other sections are marked", ["before", "start_day", "during"], TARGETS)
+                place = b.wait("the event's name", "document.querySelector('.event-header h2')")
+                t.b.pointer([{"type": "pointerMove", "origin": place, "x": 0, "y": 0, "duration": 100}], kind="touch")
+            finally:
+                t.b.pointer([{"type": "pointerUp", "button": 0}], kind="touch")
+            b.wait_equal("no section is marked", [], TARGETS)
+            b.settle()
+            b.expect("no banner", f"!{banner}")
+            b.reload()
+            b.wait_equal("still in After", "after", PHASE_OF, "Fingered")
+        with t.step("dropping on a task row still makes a subtask, and its phase stays"):
+            drag_with_mouse(t, "Keyed", "Target")
+            b.wait_equal("the banner", "Moved to subtasks of Target.", banner)
+            b.wait_equal("its parent", "Target", "parentName('Keyed')")
+            b.click("Undo", "button('Undo')")
+            b.wait_equal("independent again", "", "active('Keyed') ? parentName('Keyed') : null")
+            b.reload()
+            b.wait_equal("still in Before", "before", PHASE_OF, "Keyed")
+        with t.step("a subtask dragged onto a section changes nothing, with the mouse and with the finger"):
+            b.wait_equal("the subtask is under its parent", "Target", "parentName('Child')")
+            drag_to_section(t, "Child", "during", accepted=False)
+            b.settle()
+            b.expect("no banner", f"!{banner}")
+            drag_to_section(t, "Child", "during", finger=True, accepted=False)
+            b.settle()
+            b.expect("no banner", f"!{banner}")
+            b.reload()
+            b.wait_equal("still under its parent in Before", ["Target", "before"],
+                         "[parentName('Child'), active('Child')?.closest('.phase-section')?.dataset.phase]")
+        with t.step("a parent moved to another section takes its subtask along"):
+            b.right_click("the parent", "titleOf(active('Target'))")
+            b.choose("Move to During")
+            b.wait_equal("the banner", "Moved to During.", banner)
+            child = "[parentName('Child'), active('Child')?.closest('.phase-section')?.dataset.phase]"
+            b.wait_equal("the subtask is under its parent in During", ["Target", "during"], child)
+            b.reload()
+            b.wait_equal("the same after a reload", ["Target", "during"], child)
+            b.right_click("the parent", "titleOf(active('Target'))")
+            b.choose("Move to Before")
+            b.wait_equal("both back in Before", ["Target", "before"], child)
+        move_items = "menuItems().map(text).filter((label) => label.startsWith('Move to'))"
+        with t.step("the context menu, opened and used with the keyboard, has Move to for the other phases"):
+            b.js("boxOf(active('Keyed')).focus()")
+            b.press(TAB)
+            b.expect("the title has focus", "document.activeElement === titleOf(active('Keyed'))")
+            b.press(SHIFT, F10)
+            b.wait_equal("the first item has focus", 0, "menuItems().indexOf(document.activeElement)")
+            b.wait_equal("the items", ["Move to On the start day", "Move to During", "Move to After"], move_items)
+            for _ in range(len(b.js("menuItems()"))):
+                if b.js("text(document.activeElement) === 'Move to After'"):
+                    break
+                b.press(DOWN)
+            b.expect("Move to After has focus", "text(document.activeElement) === 'Move to After'")
+            b.press(ENTER)
+            b.wait_equal("the banner", "Moved to After.", banner)
+            b.wait_equal("its section", "after", PHASE_OF, "Keyed")
+            b.reload()
+            b.wait_equal("the same after a reload", "after", PHASE_OF, "Keyed")
+            b.right_click("the row", "titleOf(active('Keyed'))")
+            b.wait_equal("the items now", ["Move to Before", "Move to On the start day", "Move to During"], move_items)
+            b.press(ESCAPE)
+        with t.step("a subtask has no Move to"):
+            b.right_click("the subtask", "titleOf(active('Child'))")
+            b.expect("no Move to", f"{move_items}.length === 0")
+            b.press(ESCAPE)
+        with t.step("a checked repeating task whose next date is after its phase leaves the event view; unchecking brings it back"):
+            b.wait_equal("Repeater is in Before", "before", PHASE_OF, "Repeater")
+            b.click("its checkbox", "boxOf(active('Repeater'))")
+            b.wait("it is no longer among the active tasks", "!active('Repeater') && done('Repeater')")
+            b.reload()
+            b.wait("the same after a reload", "!active('Repeater') && done('Repeater')")
+            b.click("the completed row's checkbox", "boxOf(done('Repeater'))")
+            b.wait_equal("back in Before", "before", PHASE_OF, "Repeater")
+            b.expect("without a marker", f"!{marker}", "Repeater")
+        with t.step("a completed row has no Move to"):
+            b.click("its checkbox", "boxOf(active('Fingered'))")
+            b.wait("it is completed", "done('Fingered')")
+            b.right_click("the completed row", "titleOf(done('Fingered'))")
+            b.expect("no Move to", f"{move_items}.length === 0")
+            b.press(ESCAPE)
+        with t.step("outside event views the menu has no Move to, and no section is a place to drop"):
+            b.go(f"/?view=tag:{tag}")
+            b.right_click("the row", "titleOf(active('Mover'))")
+            b.expect("no Move to", f"{move_items}.length === 0")
+            b.press(ESCAPE)
+            b.expect("no phase sections", "!document.querySelector('.phase-section')")
+    finally:
+        b.resize(1200, 900)
+
+
+def template_lines(t):
+    """The task lines of event templates: Templates page, create-event dialog, due dates (EV002 update)."""
+    b = t.b
+    t.in_new_tag("lining", "Not in a template")
+    session = t.app.login(t.password)
+    tag = t.tag_handle("lining")
+    today = datetime.date.fromisoformat(b.js("new Date().toLocaleDateString('sv')"))
+    day = lambda n: today + datetime.timedelta(days=n)
+    short = lambda date: date.isoformat() if date.year != today.year else date.isoformat()[5:]
+    t.app.call("save_event_template", session, id="", name="Lined trip", length_days="", tags=tag, pauses="",
+               tasks="during\t1\tSwim\nbefore\t2\tPack\nsub\t\tSocks\nstart_day\t0\tArrive\nduring\t30\tLong"
+                     "\nafter\t0\tUnpack\nbefore\t\tSomeday")
+    t.app.call("save_event_template", session, id="", name="Small trip", length_days="2", tags=tag, pauses="",
+               tasks="before\t1\tBook")
+    item = "all('.template-item').find((el) => text(el.querySelector('.template-text')) === a)"
+    details = f"{item}?.querySelector('details')"
+    phases = f"all('.template-phase-name', {item}).map(text)"
+    with t.step("the Templates page lists the lines in a details element, open with at most five tasks"):
+        b.command("WebDriver:Navigate", {"url": b.base + "/templates"})
+        b.wait("the code of the page runs", "codeRuns()")
+        b.wait_equal("the summaries", ["6 tasks", "1 task"],
+                     f"['Lined trip', 'Small trip'].map((a) => text({details}?.querySelector('summary')))")
+        b.expect("six tasks are closed, one is open",
+                 f"!((a) => {details}.open)('Lined trip') && ((a) => {details}.open)('Small trip')")
+        b.expect("the closed lines are not seen", f"!seen({item}.querySelector('.template-phase'))", "Lined trip")
+        b.click("the summary", f"{details}.querySelector('summary')", "Lined trip")
+        b.wait("open after a click", f"{details}.open && seen({item}.querySelector('.template-phase'))", "Lined trip")
+        b.wait_equal("the phases in order", ["Before", "On the start day", "During", "After"], phases, "Lined trip")
+    lines = ("all('.template-lines li', dialog()).map((li) => { const line = li.cloneNode(true);"
+             " const when = line.querySelector('.muted'); when?.remove();"
+             " return [text(line), when ? text(when) : null]; })")
+    in_words = [["Pack", "2 days before the start"], ["Socks", None], ["Someday", None],
+                ["Arrive", "On the start day"], ["Swim", "1 day after the start"],
+                ["Long", "30 days after the start"], ["Unpack", "The day after the end"]]
+    with t.step("the create-event dialog lists the lines by phase with their days before any date is chosen"):
+        b.go()
+        b.click("Create new Event", "button('Create new Event')")
+        b.wait("the templates", "all('option', document.getElementById('event-template')).length >= 3")
+        b.click("the template", "all('option', document.getElementById('event-template')).find((el) => text(el) === 'Lined trip')")
+        b.wait_equal("the name", "Lined trip", "value('event-name')")
+        b.wait_equal("the lines", in_words, lines)
+        b.expect("the phases in order", "JSON.stringify(all('.template-phase-name', dialog()).map(text)) === "
+                 "JSON.stringify(['Before', 'On the start day', 'During', 'After'])")
+    with t.step("with a start date the lines show their due dates, After still its days"):
+        t.pick_date("event_start", day(3))
+        b.wait_equal("the lines", [["Pack", short(day(1))], ["Socks", None], ["Someday", None],
+                                   ["Arrive", short(day(3))], ["Swim", short(day(4))], ["Long", short(day(33))],
+                                   ["Unpack", "The day after the end"]], lines)
+    want = {"Pack": day(1), "Arrive": day(3), "Swim": day(4), "Long": day(6), "Unpack": day(7)}
+    with t.step("with an end date too, During is at most the last day and After has its date"):
+        t.pick_date("event_end", day(6))
+        b.wait_equal("the lines", [["Pack", short(day(1))], ["Socks", None], ["Someday", None],
+                                   ["Arrive", short(day(3))], ["Swim", short(day(4))], ["Long", short(day(6))],
+                                   ["Unpack", short(day(7))]], lines)
+    with t.step("the created tasks have the due dates the dialog showed"):
+        b.click("Create", "button('Create', dialog())")
+        b.wait_path("/[?]view=event:[0-9a-f-]{36}")
+        for title, date in [*want.items(), ("Someday", None), ("Socks", None)]:
+            b.wait(f"the task {title}", "active(a)", title)
+            t.open_task(title)
+            b.wait_equal(f"the due date of {title}", date.isoformat() if date else "",
+                         "dialog().querySelector('[name=detail_due]').value")
+            t.close_dialog()
+
+
 def offline(t):
     """The service worker and the offline page (APP008)."""
     b = t.b
@@ -3260,32 +3803,75 @@ def theme(t):
 
 
 def guide(t):
-    """The user guide of the running version at /doc (DOC001)."""
+    """The user guide of the running version at /doc, built with Just the Docs (DOC001)."""
     b = t.b
     b.go("/settings")
     version = b.js("text(document.getElementById('about-heading').parentElement.querySelector('p')).split(' ').pop()")
-    here = "[location.pathname, text(document.querySelector('.doc-menu [aria-current=page]')), text(document.querySelector('h1'))]"
-    with t.step("Documentation for this version in About opens the guide, not the app's Page not found"):
+    # The address, the menu entries drawn as the current page (by the guide's inline
+    # <style>, so this also shows that its policy lets the style work) and the heading.
+    here = ("[location.pathname,"
+            " all('#site-nav a.nav-list-link').filter((el) => +getComputedStyle(el).fontWeight >= 600).map(text).join('|'),"
+            " text(document.querySelector('main h1'))]")
+    footer = "text(document.querySelector('footer p'))"
+    first = ["/doc/", "Bocka", "Bocka"]
+    # The <style> of Just the Docs in every page, which the guide's policy allows.
+    styled = "document.getElementById('jtd-nav-activation')?.sheet?.cssRules.length > 0"
+    with t.step("Documentation for this version in About opens the first page of the guide, not the app"):
         b.js("void (window.__before = true)")
         b.click("the link", "button('Documentation for this version')")
-        b.wait_equal("the address, the marked page and the heading", ["/doc", "Bocka", "Bocka"], here)
-        b.expect("it is a page of its own", "!window.__before && !document.querySelector('script, .home-layout')")
-        b.expect("the version of the settings",
-                 "text(document.querySelector('main')).endsWith(`Documentation for Bocka version ${a}`)", version)
-        b.expect("its stylesheet is used", "getComputedStyle(document.querySelector('.doc-layout')).display === 'grid'")
-    with t.step("a link in the menu and a link in the text open other pages, at the heading"):
-        b.click("Installation", "button('Installation', document.getElementById('doc-menu'))")
-        b.wait_equal("the page", ["/doc/installation", "Installation", "Installation"], here)
-        b.click("Settings in the text", "button('Settings', document.querySelector('.doc-text'))")
-        b.wait_equal("the page", ["/doc/settings", "Settings", "Settings"], here)
-        b.wait_equal("the heading", "Backup and restore", "text(document.querySelector(':target'))")
-    with t.step("a narrow window has the text first and All pages leads to the menu"):
+        b.wait_equal("the address, the marked page and the heading", first, here)
+        b.expect("it is a page of its own", "!window.__before && !document.querySelector('.home-layout')")
+        b.wait_equal("the footer has the version of the settings", f"Documentation for Bocka version {version}", footer)
+        b.expect("the theme's stylesheet is used",
+                 "[...document.styleSheets].some((sheet) => sheet.href?.endsWith('/doc/assets/css/just-the-docs-default.css')"
+                 " && sheet.cssRules.length > 100)")
+    with t.step("the inline style of the first page is applied"):
+        b.expect("the <style> of the page has rules", styled)
+    with t.step("links in the menu open other pages, each with the version"):
+        b.click("Installation", "button('Installation', document.getElementById('site-nav'))")
+        b.wait_equal("the page", ["/doc/installation/", "Installation", "Installation"], here)
+        b.wait_equal("the footer", f"Documentation for Bocka version {version}", footer)
+        b.click("Tasks", "button('Tasks', document.getElementById('site-nav'))")
+        b.wait_equal("the page", ["/doc/tasks.html", "Tasks", "Tasks"], here)
+        b.wait_equal("the footer", f"Documentation for Bocka version {version}", footer)
+        b.expect("the inline style of the page is applied", styled)
+    with t.step("the search finds a word of the guide, and a result opens its page"):
+        b.command("WebDriver:Navigate", {"url": b.base + "/doc/views.html"})
+        b.wait("the views page", "location.pathname === '/doc/views.html'")
+        # The search box reacts only once the search data is loaded.
+        b.wait("the search data is loaded", "performance.getEntriesByType('resource')"
+               ".some((entry) => entry.name.endsWith('/doc/assets/js/search-data.json') && entry.responseEnd > 0)")
+        b.settle()
+        b.type("the search box", "document.getElementById('search-input')", "Delay")
+        result = "all('#search-results a.search-result').find((el) => text(el).includes('Delay'))"
+        b.wait("a result with Delay", result)
+        b.click("the result", result)
+        b.wait("the tasks page at its heading",
+               "location.pathname === '/doc/tasks.html' && location.hash.startsWith('#delay')")
+        b.wait_equal("the heading", "Tasks", "text(document.querySelector('main h1'))")
+    # Just the Docs 0.12.0 throws when the focus leaves its search box for nothing
+    # (`updateSearchFocus` reads `relatedTarget.id`). Not the app's code: reported as a
+    # known bug; any other error stays for the console check at the end.
+    theirs = "TypeError: can't access property \"id\", nextFocusedElement is null"
+    errors = b.page_errors()
+    b.errors += [error for error in errors if theirs not in error]
+    with t.step("the search of the guide leaves no error in the console",
+                known_bug="Just the Docs 0.12.0: just-the-docs.js updateSearchFocus reads relatedTarget.id when the focus goes to nothing"):
+        found = [error for error in errors if theirs in error]
+        if found:
+            raise CheckFailed(found[0])
+    with t.step("a narrow window has the menu behind its button, and the page fits"):
         try:
             b.resize(500, 800)
-            b.wait("the window is narrow", "innerWidth <= 700")
+            b.wait("the window is narrow", "innerWidth <= 500")
             b.expect("the page fits", "document.documentElement.scrollWidth <= innerWidth")
-            b.click("All pages", "button('All pages')")
-            b.wait_equal("the menu is the target", "doc-menu", "document.querySelector(':target')?.id")
+            nav = "seen(button('Settings', document.getElementById('site-nav')))"
+            b.wait("the menu is hidden", f"!{nav}")
+            b.click("the menu button", "document.getElementById('menu-button')")
+            b.wait("the menu is shown", nav)
+            b.click("Settings", "button('Settings', document.getElementById('site-nav'))")
+            b.wait_equal("the page", "/doc/settings.html", "location.pathname")
+            b.expect("the page fits", "document.documentElement.scrollWidth <= innerWidth")
         finally:
             b.resize(1200, 900)
     with t.step("Back to Bocka leads to the app"):
@@ -3301,8 +3887,8 @@ def guide(t):
                  "(all('.pane-footer a'))")
         b.js("void (window.__before = true)")
         b.click("the book", icon)
-        b.wait_equal("the address, the marked page and the heading", ["/doc", "Bocka", "Bocka"], here)
-        b.expect("it is a page of its own", "!window.__before && !document.querySelector('script, .home-layout')")
+        b.wait_equal("the address, the marked page and the heading", first, here)
+        b.expect("it is a page of its own", "!window.__before && !document.querySelector('.home-layout')")
     with t.step("in a narrow window the book is in the menu"):
         try:
             b.resize(500, 800)
@@ -3312,9 +3898,45 @@ def guide(t):
             b.click("the hamburger", "document.getElementById('menu-button')")
             b.wait("the book is shown", f"seen({icon})")
             b.click("the book", icon)
-            b.wait_equal("the address, the marked page and the heading", ["/doc", "Bocka", "Bocka"], here)
+            b.wait_equal("the address and the heading", ["/doc/", "Bocka"],
+                         "[location.pathname, text(document.querySelector('main h1'))]")
         finally:
             b.resize(1200, 900)
+
+
+def page_height(t):
+    """Short pages are not higher or wider than the window (regression: 2rem to scroll)."""
+    b = t.b
+    # Early in the run, so the lists are short. The settings page is longer than
+    # 900 px, so it is looked at in a window high enough for all of it.
+    fits_high = "document.documentElement.scrollHeight <= innerHeight"
+    fits_wide = "document.documentElement.scrollWidth <= innerWidth"
+    try:
+        for path in ("/", "/?view=all", "/templates", "/settings"):
+            with t.step(f"{path} at desktop width can't be scrolled down"):
+                b.resize(1200, 900)
+                b.go(path)
+                # A window higher than what is on the page (the settings are longer
+                # than 900 px): then nothing may be left to scroll.
+                content = b.js("Math.ceil(document.querySelector('.home-layout > *:last-child')"
+                               "?.getBoundingClientRect().bottom ?? 0)")
+                if content > 700:
+                    b.resize(1200, content + 300)
+                b.wait("the window is wide", "innerWidth > 700")
+                try:
+                    b.wait("no vertical scroll", fits_high, timeout=2)
+                except CheckFailed as error:
+                    sizes = b.js("[document.documentElement.scrollHeight, innerHeight]")
+                    raise CheckFailed(f"{error}: scrollHeight {sizes[0]}, window {sizes[1]}") from None
+                b.expect("no horizontal scroll", fits_wide)
+        b.resize(500, 800)
+        for path in ("/", "/templates", "/settings"):
+            with t.step(f"{path} in the narrow layout can't be scrolled sideways"):
+                b.go(path)
+                b.wait("the window is narrow", "innerWidth <= 700")
+                b.wait("no horizontal scroll", fits_wide, timeout=2)
+    finally:
+        b.resize(1200, 900)
 
 
 def password(t):
@@ -3361,7 +3983,588 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, completed, pauses, rename_tag, delete_tag, subtasks, offline, mobile, theme, guide, password, logout]
+SCENARIOS = [page_height, create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, completed, pauses, rename_tag, delete_tag, subtasks, phase_moves, template_lines, offline, mobile, theme, guide, password, logout]
+
+
+# ---- without a server (--local) -----------------------------------------------
+
+# Every record that the app has stored, as {"table key": text}.
+RECORDS = """new Promise((done, fail) => {
+    const request = indexedDB.open('bocka');
+    request.onerror = () => fail(request.error);
+    request.onsuccess = () => {
+        const found = {};
+        const work = request.result.transaction('records');
+        work.objectStore('records').openCursor().onsuccess = (event) => {
+            const cursor = event.target.result;
+            if (!cursor) return;
+            found[cursor.key.join(' ')] = cursor.value;
+            cursor.continue();
+        };
+        work.oncomplete = () => { request.result.close(); done(found); };
+    };
+})"""
+BANNER = "text(document.querySelector('.error-banner'))"
+SERVER_ERROR = "Something went wrong. Try again."
+
+
+def shell(t):
+    """Opening it: no password, no server functions; settings without what needs a server."""
+    b = t.b
+    with t.step("the error collector sees an uncaught error and a console error"):
+        sees_errors(b)
+    with t.step("the first visit opens the home page, without a password"):
+        b.go("/")
+        b.wait_path("/")
+        b.wait("the create field", "seen(document.getElementById('title'))")
+    with t.step("the addresses of the password pages lead home too"):
+        for path in ("/login", "/setup", "/password"):
+            b.go(path)
+            b.wait_path("/")
+    with t.step("the settings have no password, notifications or logout, and say where the tasks are"):
+        b.go("/settings")
+        b.wait_equal("the headings", ["Where your tasks are", "Backup", "Restore", "Appearance",
+                                      "Old events", "Completed tasks", "About"],
+                     "all('.settings-page h2').filter(seen).map(text)")
+        b.expect("no password field", "!document.querySelector('input[type=password]')")
+        b.expect("nothing about logging out", "!button('Log out')")
+        b.expect("the warning", "text(document.querySelector('.settings-page')).includes('Your tasks are only in this browser')")
+    with t.step("the browser is asked to keep the data, and its answer is shown"):
+        asked = "button('Ask the browser to keep them')"
+        b.wait("an answer of the browser", f"{asked} || text(document.body).includes('delete them on its own')")
+        # Firefox asks the user; the answer comes from the test.
+        b.js("void (navigator.storage.persist = async () => false)")
+        b.click("the button", asked)
+        b.wait("the refusal", "text(document.body).includes('The browser did not agree. Download backups regularly.')")
+        b.js("void (navigator.storage.persist = async () => true)")
+        b.click("the button", asked)
+        b.wait("the promise", f"text(document.body).includes(\"The browser won't delete them on its own\") && !{asked}")
+        b.expect("the refusal is gone", "!text(document.body).includes('did not agree')")
+    with t.step("nothing was asked from the server but files"):
+        b.go()
+        t.add_task("Asks nobody")
+        t.open_task("Asks nobody")
+        t.close_dialog()
+        asked = b.js("performance.getEntriesByType('resource').map((entry) => new URL(entry.name))"
+                     ".filter((url) => url.origin !== location.origin || !/^[/](pkg|icons)[/]|^[/][a-z-]+[.][a-z]+$/.test(url.pathname))"
+                     ".map(String)")
+        if asked:
+            raise CheckFailed(f"requests to {asked}")
+
+
+def stored(t):
+    """The tasks are in IndexedDB, and nowhere else."""
+    b = t.b
+    with t.step("a task with a tag, a description and a date survives a reload and a new visit"):
+        t.in_new_tag("keeping", "Kept in the browser")
+        t.open_task("Kept in the browser")
+        b.type("the description", "document.getElementById('detail-description')", "Zebra words")
+        b.press(TAB)
+        t.saved()
+        t.close_dialog()
+        for load in (b.reload, t.away):
+            load()
+            b.go()
+            b.click("the tag", "paneTag('keeping')")
+            b.wait_equal("the row", ["Kept in the browser"], "names(activeRows())")
+        t.open_task("Kept in the browser")
+        b.wait("the description", "text(dialog()).includes('Zebra words')")
+        t.close_dialog()
+    with t.step("the records have a format, and one record per task"):
+        records = b.js(RECORDS)
+        tasks = [json.loads(text) for key, text in records.items() if key.startswith("tasks ")]
+        kept = [task for task in tasks if task["title"] == "Kept in the browser"]
+        if records.get("format ") != "1" or len(kept) != 1 or kept[0]["description"] != "Zebra words":
+            raise CheckFailed(f"format {records.get('format ')!r}, {len(kept)} records of the task")
+    with t.step("no text of the owner is in the other places of the browser or was sent"):
+        b.wait("the stored files", "caches.has('bocka-app-1')")
+        places = b.js("""(async () => {
+            const found = {cookies: document.cookie, local: JSON.stringify(localStorage),
+                           session: JSON.stringify(sessionStorage), address: location.href};
+            for (const name of await caches.keys()) {
+                const cache = await caches.open(name);
+                for (const request of await cache.keys()) {
+                    const {pathname, search} = new URL(request.url);
+                    // The code of the app is no text.
+                    if (!pathname.endsWith('.wasm')) {
+                        found[name + pathname + search] = await (await cache.match(request)).text();
+                    }
+                }
+            }
+            return found;
+        })()""")
+        log = t.app.log_path.read_text(errors="replace")
+        for place, text in {**places, "the log of the server": log}.items():
+            if any(word in text for word in ("Kept in", "Zebra", "keeping")):
+                raise CheckFailed(f"text of a task in {place}")
+        if places["bocka-app-1/"].count("<noscript>") != 1:
+            raise CheckFailed("the stored page is not the empty one")
+
+
+def tabs(t):
+    """Two tabs at the same time."""
+    b = t.b
+    names = [f"Shared {number}" for number in range(6)]
+    t.in_new_tag("sharing", *names)
+    view = b.js("location.pathname + location.search")
+    with t.second_tab(view) as switch:
+        with t.step("a change shows in the other tab, on the home page and in its pane"):
+            t.add_task("From the second #second-tab")
+            switch()
+            b.wait("the row in the first tab", "active('From the second')")
+            b.wait("the tag in its pane", "paneTag('second-tab')")
+        with t.step("changes at the same moment are all kept"):
+            # Clicks made by JavaScript: input can only go to one tab at a time.
+            click = "((names) => names.forEach((name) => boxOf(active(name)).click()))"
+            switch()
+            b.js(f"void (window.__start = new BroadcastChannel('start'), __start.onmessage = () => {click}(a))", names[1::2])
+            switch()
+            b.js(f"void ((new BroadcastChannel('start')).postMessage(1), {click}(a))", names[::2])
+            for _ in range(2):
+                b.wait_equal("the tasks that are left", ["From the second"], "names(activeRows())")
+                switch()
+            b.reload()
+            b.wait_equal("the same after a reload", ["From the second"], "names(activeRows())")
+        with t.step("a dialog that was opened before a change in the other tab doesn't undo it"):
+            t.open_task("From the second")
+            switch()
+            t.open_task("From the second")
+            t.replace_text("the title", "detail-title", "New title")
+            b.press(TAB)
+            t.saved()
+            t.close_dialog()
+            switch()
+            b.type("the description", "document.getElementById('detail-description')", "New text")
+            b.press(TAB)
+            t.saved()
+            t.close_dialog()
+            b.reload()
+            t.open_task("New title")
+            b.wait("the description", "text(dialog()).includes('New text')")
+            t.close_dialog()
+
+
+def closed(t):
+    """What happened while the app was closed: a timer and a reminder (TK013, TK006)."""
+    b = t.b
+    t.in_new_tag("closing", "Bread", "Later", "Pills")
+    for title in ("Bread", "Later"):
+        t.open_task(title)
+        b.type("the minutes", "all('.detail-timer input', dialog())[1]", "5")
+        b.click("Start", "button('Start', dialog())")
+        t.saved()
+        t.close_dialog()
+    view = b.js("location.pathname + location.search")
+    left = "text(active(a)?.querySelector('.task-timer-left'))"
+    ended = "all('.timer-popup .reminder-title').filter(seen).map(text)"
+    t.away()
+    t.data.change("""(task, key) => {
+        if (key[0] !== 'tasks') return;
+        const day = (at) => [at.getFullYear(), at.getMonth() + 1, at.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+        if (task.title === 'Bread') {
+            task.timer.ends_at = (Date.now() - 1000) * 1000;
+            task.timer_actions = [{kind: 'create_task', text: 'Eat it #closing', days: 0}];
+        }
+        if (task.title === 'Later') task.timer_actions = [{kind: 'create_task', text: 'Clean up #closing', days: 0}];
+        // It is after noon for this browser (`TZ` in `Browser`).
+        if (task.title === 'Pills') Object.assign(task, {due: day(new Date()), remind_at: '11:05'});
+    }""")
+    with t.step("a timer that ran out is ended at the next visit"):
+        b.go(view)
+        b.wait_equal("the popup", ["Time is up: Bread"], ended)
+        b.expect("no time left in the row", f"!{left}", "Bread")
+        b.wait("the other timer runs", left, "Later")
+    with t.step("what its actions did is shown"):
+        b.wait("the new task", "active('Eat it')", timeout=6)
+    with t.step("its actions ran once"):
+        b.reload()
+        b.wait_equal("the popup after a reload", ["Time is up: Bread"], ended)
+        b.expect("one new task", "names(activeRows()).filter((name) => name === 'Eat it').length === 1")
+    with t.step("a reminder of earlier today is shown, and stays closed"):
+        shown = "all('.reminder-popup:not(.timer-popup) .reminder-title').filter(seen).map(text)"
+        b.wait_equal("the reminder", ["Pills"], shown)
+        b.click("×", "document.querySelector('.reminder-popup:not(.timer-popup) [aria-label=\"Close reminder\"]')")
+        b.wait_equal("no reminder", [], shown)
+        b.reload()
+        b.wait("the timer popup", f"{ended}.length")
+        b.settle()
+        b.expect("the reminder is still closed", f"!{shown}.length")
+    with t.step("a timer that runs out while the app is open ends within seconds, and its action is shown"):
+        t.data.end_timers(2)
+        b.reload()
+        b.wait_equal("the popup", ["Time is up: Bread", "Time is up: Later"], f"{ended}.sort()", timeout=15)
+        b.wait("the new task", "active('Clean up')")
+    b.click("×", "all('.timer-popup [aria-label=\"Close timer\"]')[0]")
+    b.wait("one line", f"{ended}.length === 1")
+    b.click("×", "all('.timer-popup [aria-label=\"Close timer\"]')[0]")
+
+
+def failed_save(t):
+    """A change that can't be saved is left out as a whole."""
+    b = t.b
+    t.in_new_tag("filling", "Before the failure")
+    # The second record of a change can't be written: a full disk.
+    b.js("""void (window.__put = IDBObjectStore.prototype.put, window.__count = 0,
+        IDBObjectStore.prototype.put = function (...args) {
+            if (++window.__count > 1) throw new DOMException('full', 'QuotaExceededError');
+            return window.__put.apply(this, args);
+        })""")
+    before = t.records()
+    with t.step("a task with a new tag that can't be saved gives an error, and nothing is stored"):
+        b.type("the create field", "document.getElementById('title')", "Half a task #brand-new")
+        b.wait("the tag list", "options('title-tag-list').length")
+        b.press(ENTER)
+        b.wait_equal("the error", SERVER_ERROR, BANNER)
+        b.expect("a second record was refused", "window.__count > 1")
+        if t.records() != before:
+            raise CheckFailed("the records changed")
+    with t.step("the typed text stays"):
+        b.settle()
+        b.expect("the text is in the field", "value('title') === 'Half a task #brand-new'")
+    with t.step("once there is room again, it can be saved"):
+        b.js("void (IDBObjectStore.prototype.put = window.__put)")
+        t.replace_text("the create field", "title", "Half a task #brand-new")
+        b.wait("the tag list", "options('title-tag-list').length")
+        b.press(ENTER)
+        b.wait("the row", "active('Half a task')")
+        b.wait("the tag", "paneTag('brand-new')")
+
+
+def newer_format(t):
+    """Data of a newer version of the app is neither read nor changed."""
+    b = t.b
+    t.in_new_tag("versions", "From the future")
+    t.away()
+    t.data.put(["format", ""], "2")
+    t.data.put(["newer_table", "x"], '{"unknown": true}')
+    before = t.records()
+    try:
+        with t.step("the page says that something is wrong, and nothing is changed"):
+            b.command("WebDriver:Navigate", {"url": b.base + "/?view=all"})
+            b.wait_equal("the error", SERVER_ERROR, BANNER)
+            b.expect("no task is shown", "!text(document.body).includes('From the future')")
+            # The background work of the app has its turn too: every 5 seconds.
+            time.sleep(5.5)
+            if t.records() != before:
+                raise CheckFailed("the records changed")
+        with t.step("a backup and a restore are refused too"):
+            b.command("WebDriver:Navigate", {"url": b.base + "/settings"})
+            b.click("Download backup", "button('Download backup')")
+            b.wait_equal("the error", SERVER_ERROR, "text(all('.settings-page [role=alert]').find((el) => seen(el) && text(el)))")
+            t.restore(json.dumps({"format": "bocka-backup", "version": 1}))
+            b.wait_path("/settings[?]error=server")
+            if t.records() != before:
+                raise CheckFailed("the records changed")
+            if t.downloads():
+                raise CheckFailed("a file was saved")
+    finally:
+        t.away()
+        t.data.put(["format", ""], "1")
+    with t.step("the version that knows it shows it again; a table it doesn't know stays"):
+        b.go()
+        b.wait("the task", "active('From the future')")
+        t.add_task("Another one")
+        if t.records().get("newer_table x") != before["newer_table x"]:
+            raise CheckFailed("the unknown record is gone")
+
+
+def backup(t):
+    """Backup and restore in the browser, also between it and a server (APP001, APP002)."""
+    b = t.b
+    t.in_new_tag("saving", "In the backup")
+    with t.step("Download backup saves a file with everything"):
+        b.go("/settings")
+        age = "text(document.getElementById('backup-heading').parentElement.querySelector('[role=status]'))"
+        b.wait_equal("no backup yet", "You have no backup yet.", age)
+        first = t.download()
+        b.wait_equal("the age", "Your last backup is from today.", age)
+        file = json.loads(first)
+        shown = b.js(f"{RECORDS}.then((all) => Object.keys(all).filter((key) => key.startsWith('tasks ')).length)")
+        titles = [task["title"] for task in file["tasks"]]
+        if len(titles) != shown or "In the backup" not in titles:
+            raise CheckFailed(f"{len(titles)} of {shown} tasks are in the file")
+    b.go()
+    t.add_task("Not in the backup")
+    before = t.records()
+    with t.step("refused files say why and change nothing"):
+        wrong = json.loads(first)
+        wrong["tasks"][-1]["title"] = "a\u0007b"
+        for content, code, message in (
+            ("not json", "backup_json", "The file is not a readable backup (it must be a JSON file)."),
+            ("", "backup_json", "The file is not a readable backup (it must be a JSON file)."),
+            ('{"format": "other", "version": 1}', "backup_format", "The file is not a Bocka backup."),
+            (json.dumps(file | {"version": 2}), "backup_version",
+             "The file comes from a newer version of the app, or has no version."),
+            (json.dumps(wrong), "[a-z_]+", None),
+            (first + " " * (8 * 1024 * 1024 + 1 - len(first.encode())), "backup_large", "The file is larger than 8 MiB."),
+        ):
+            t.restore(content)
+            b.wait_path(f"/settings[?]error={code}")
+            b.wait("the error", BANNER)
+            if message:
+                b.wait_equal("the error", message, BANNER)
+            if t.records() != before:
+                raise CheckFailed(f"the records changed after {code}")
+    with t.step("a backup of exactly 8 MiB replaces everything with what is in it"):
+        t.restore(first + " " * (8 * 1024 * 1024 - len(first.encode())))
+        b.wait_path("/settings[?]notice=restored&.*")
+        b.wait("the counts", "text(document.querySelector('.notice-banner')).startsWith('Backup restored: ')")
+        b.go()
+        b.wait("the task of the backup", "active('In the backup')")
+        b.expect("the later task is gone", "!active('Not in the backup')")
+        if same_backup(t.new_backup()) != same_backup(first):
+            raise CheckFailed("the backup after the restore is another one")
+    with t.other_server() as server:
+        with t.step("a server restores the file, and its own backup has the same in it"):
+            server.restore(first)
+            if same_backup(server.backup()) != same_backup(first):
+                raise CheckFailed("the backup of the server is another one")
+        with t.step("a backup of the server is restored here, and is the same"):
+            server.app.call("create_task", server.session, title="Made on the server #from-there",
+                            due_date="2031-02-03", start_date="", view="all")
+            theirs = server.backup()
+            t.restore(theirs)
+            b.wait_path("/settings[?]notice=restored&.*")
+            b.go()
+            b.wait("the task of the server", "active('Made on the server')")
+            b.wait("its tag", "paneTag('from-there')")
+            if same_backup(t.new_backup()) != same_backup(theirs):
+                raise CheckFailed("the backup after the restore is another one")
+    with t.step("an old completed task of a restored file stays for a day, so Never remove can be chosen (TK016)"):
+        file = json.loads(first)
+        file["tasks"].append(file["tasks"][0] | {"id": secrets_uuid(), "title": "Done long ago",
+                                                 "completed_at": "2020-01-02T10:00:00Z"})
+        t.restore(json.dumps(file))
+        b.wait_path("/settings[?]notice=restored&.*")
+
+        def after_cleanup():
+            """The records after the background work of a new visit. Its first pass removes
+            old completed tasks and, in the same transaction, waiting notifications."""
+            t.away()
+            t.data.put(["notifications", "x"], '{"title": "x", "body": "", "created_at": 1}')
+            b.go()
+            b.wait("the background work", f"{RECORDS}.then((all) => !all['notifications x'])")
+            return "".join(t.records().values())
+
+        if "Done long ago" not in after_cleanup():
+            raise CheckFailed("the task was removed at once")
+        # The same with the day over: so the pass above was one that removes.
+        t.data.change("(record, key) => { if (key[0] === 'settings') record.cleanup_after = 1; }")
+        if "Done long ago" in after_cleanup():
+            raise CheckFailed("the task is still there after the wait")
+
+
+def same_backup(text):
+    """What must be equal in two backups of the same data."""
+    file = json.loads(text)
+    # When, by which version and where it was made.
+    for name in ("exported_at", "app_version", "time_zone"):
+        file.pop(name, None)
+    for value in file.values():
+        if isinstance(value, list):
+            value.sort(key=lambda record: record["id"])
+    return file
+
+
+def hostile(t):
+    """HTML in a restored file is shown as text (APP010-A2)."""
+    b = t.b
+    markup = '<img src=x onerror="window.__hit=1">'
+    b.go()
+    t.add_task("Plain #harmless")
+    file = json.loads(t.new_backup())
+    task = next(task for task in file["tasks"] if task["title"] == "Plain")
+    task["title"] = f"{markup} title"
+    task["description"] = f"{markup}\n\n<script>window.__hit=1</script>\n\n[link](javascript:window.__hit=1) end"
+    task["due_date"] = "2031-01-02"
+    tag = next(tag for tag in file["tags"] if tag["id"] in task["tags"])
+    stamp = tag["created_at"]
+    file["views"] = [{"id": secrets_uuid(), "name": f"{markup} view", "match_mode": "any",
+                      "tags": [tag["id"]], "created_at": stamp}]
+    file["events"] = [{"id": secrets_uuid(), "name": f"{markup} event", "tags": [tag["id"]],
+                       "start_date": "2031-01-01", "end_date": "2031-01-05", "created_at": stamp}]
+    with t.step("a tag can't have markup in its name: the file is refused"):
+        name, tag["name"] = tag["name"], "<svg-onload=__hit=1>"
+        t.restore(json.dumps(file))
+        b.wait_path("/settings[?]error=tag_[a-z]+")
+        tag["name"] = name
+    with t.step("with markup in the names and texts it is restored"):
+        t.restore(json.dumps(file))
+        b.wait_path("/settings[?]notice=restored&.*")
+    clean = "!window.__hit && !document.querySelector('img[src=x], [onerror], a[href^=\"javascript:\" i]')"
+    with t.step("the rows and the pane show the markup as text"):
+        b.go()
+        b.wait("the row", "active(a)", task["title"])
+        for name in (file["views"][0]["name"], file["events"][0]["name"]):
+            b.wait(f"{name} in the pane", "paneEvent(a)", name)
+        b.settle()
+        b.expect("nothing of it is markup", clean)
+    with t.step("so do the event, the view and the detail dialog"):
+        for name in (file["views"][0]["name"], file["events"][0]["name"]):
+            b.click(name, "paneEvent(a)", name)
+            b.wait("the row", "active(a)", task["title"])
+            b.expect("nothing of it is markup", clean)
+        t.open_task(task["title"])
+        b.wait("the description", "text(dialog()).includes('end')")
+        b.settle()
+        b.expect("nothing of it is markup", clean)
+        t.close_dialog()
+
+
+def secrets_uuid():
+    """A new random UUID (version 4)."""
+    raw = secrets.token_hex(16)
+    return f"{raw[:8]}-{raw[8:12]}-4{raw[13:16]}-a{raw[17:20]}-{raw[20:]}"
+
+
+def notice(t):
+    """The notice about backups on the home page."""
+    b = t.b
+    banner = "document.querySelector('.backup-notice')"
+    start = "Your tasks are only in this browser. If its data is cleared, they are gone. "
+    day = 24 * 60 * 60
+
+    def visit(backup_days=None, closed_days=None):
+        """Opens the home page as if these things were done so many days ago. A minute more,
+        so the seconds of the test don't matter."""
+        for name, days in (("last_backup", backup_days), ("backup_notice_closed", closed_days)):
+            if days is None:
+                b.js("void localStorage.removeItem(a)", name)
+            else:
+                b.js("void localStorage.setItem(a, String(Math.floor(Date.now() / 1000) - b))", name, int(days * day) + 60)
+        b.go()
+
+    def shows(sentence):
+        b.wait_equal("the notice", start + sentence, f"text({banner}?.querySelector('span'))")
+
+    b.go()
+    with t.step("without a backup it is there, until it is closed; it comes back after 30 days"):
+        visit()
+        shows("You have no backup yet.")
+        b.click("×", f"{banner}.querySelector('[aria-label=\"Close backup notice\"]')")
+        b.wait("it is gone", f"!{banner}")
+        b.reload()
+        b.expect("it is still gone", f"!{banner}")
+        visit(closed_days=29.9)
+        b.expect("not yet", f"!{banner}")
+        visit(closed_days=30)
+        shows("You have no backup yet.")
+    with t.step("a backup also closes it for 30 days; then it says how old that is"):
+        t.data.forget_downloads()
+        b.click("Download backup", "button('Download backup')")
+        b.wait("it is gone", f"!{banner}")
+        t.data.wait_download()
+        b.reload()
+        b.expect("it is still gone", f"!{banner}")
+        visit(backup_days=29.9)
+        b.expect("not yet", f"!{banner}")
+        visit(backup_days=30)
+        shows("Your last backup is 30 days old.")
+        visit(backup_days=100, closed_days=29)
+        b.expect("closed later than the backup", f"!{banner}")
+        visit(backup_days=100, closed_days=31)
+        shows("Your last backup is 100 days old.")
+    with t.step("the settings say the age in words"):
+        age = "text(document.getElementById('backup-heading').parentElement.querySelector('[role=status]'))"
+        for days, sentence in ((0, "is from today"), (0.9, "is from today"), (1, "is 1 day old"), (2, "is 2 days old")):
+            visit(backup_days=days)
+            b.go("/settings")
+            b.wait_equal(f"after {days} days", f"Your last backup {sentence}.", age)
+
+
+def no_connection(t):
+    """The app opens and works while the server is away; later it is brought up to date."""
+    b = t.b
+    t.in_new_tag("flying", "Written before")
+    view = b.js("location.pathname + location.search")
+    with t.step("the worker runs and has stored the files of the app"):
+        b.wait("the worker controls the page", "navigator.serviceWorker.controller?.scriptURL === location.origin + '/sw-local.js'")
+        files = "caches.open('bocka-app-1').then((cache) => cache.keys()).then((keys) => keys.map((key) => new URL(key.url).pathname))"
+        b.wait("the code is stored", f"{files}.then((all) => all.some((path) => path.endsWith('.wasm')))")
+        others = [path for path in b.js(files) if not path.startswith("/pkg/")]
+        expected = ["/", "/icons/apple-touch-icon.png", "/icons/icon.svg", "/manifest.webmanifest", "/offline.css", "/offline.html"]
+        if sorted(others) != expected:
+            raise CheckFailed(f"stored are {others}")
+    with t.app.stopped():
+        with t.step("without the server the app opens on every page, with its style"):
+            for path, wanted in ((view, "active('Written before')"), ("/", "document.getElementById('title')"),
+                                 ("/templates", "button('Settings') || text(document.body).includes('Templates')"),
+                                 ("/settings", "document.getElementById('restore-file')")):
+                b.go(path)
+                b.wait(f"the content of {path}", wanted)
+                b.wait("the stylesheet is used", "[...document.styleSheets].some((sheet) => sheet.cssRules.length > 100)")
+        with t.step("tasks are created and checked, and are there after a reload"):
+            b.go(view)
+            t.add_task("Written on the way")
+            b.click("the checkbox", "boxOf(active('Written before'))")
+            b.wait("it is done", "done('Written before')")
+            t.reload_page()
+            b.wait_equal("the tasks", [["Written on the way"], ["Written before"]], "[names(activeRows()), names(doneRows())]")
+        with t.step("a backup can be made"):
+            if "Written on the way" not in t.new_backup():
+                raise CheckFailed("the task is not in it")
+        with t.step("the guide needs the server, and says so"):
+            b.command("WebDriver:Navigate", {"url": b.base + "/doc/"})
+            b.wait_equal("the heading", "You are offline", "text(document.querySelector('h1'))")
+        b.go(view)
+    with t.step("with the server back, the tasks are the same and a new version of a file is used and stored"):
+        style = t.app.site / "pkg" / "bocka.css"
+        style.write_text(style.read_text() + "\n.new-version-of-the-app{color:red}\n")
+        t.reload_page()
+        b.wait_equal("the tasks", ["Written on the way"], "names(activeRows())")
+        b.wait("the new style is used", "[...document.styleSheets].some((sheet) => [...sheet.cssRules].some((rule) => rule.selectorText === '.new-version-of-the-app'))")
+        b.wait("it is stored", "caches.match('/pkg/bocka.css').then((file) => file.text()).then((text) => text.includes('new-version-of-the-app'))")
+
+
+def days(t):
+    """The days and moments of the browser's time zone, compared with those of the server."""
+    b = t.b
+    b.go()
+    # The function of src/device/calendar.rs, and the table that the server's own is tested with.
+    code = next(path for path in (t.app.site / "pkg" / "snippets").rglob("*.js") if "local_moment" in path.read_text())
+    code = f"/{code.relative_to(t.app.site)}"
+    table = (ROOT / "src/tasks/book/tests/zones.rs").read_text()
+    table = re.findall(r'"([A-Z][A-Za-z_/]+)",\s*"(\d{4}-\d\d-\d\d \d\d:\d\d)",\s*"(\d{4}-\d\d-\d\d \d\d:\d\d)"', table)
+    zones = {}
+    for zone, local, expected in table:
+        zones.setdefault(zone, []).append((local, expected))
+    try:
+        with t.step("a time that the clocks skip is moved on, and of one that comes twice the second counts"):
+            if len(table) < 30 or len(zones) < 8:
+                raise CheckFailed(f"only {len(table)} rows for {len(zones)} zones found in zones.rs")
+            for zone, rows in zones.items():
+                b.set_zone(zone)
+                parts = [[int(part) for part in re.split("[- :]", local)] for local, _ in rows]
+                found = b.js("""import(a).then((code) => b.map((parts) =>
+                    new Date(code.local_moment(...parts)).toISOString().slice(0, 16).replace('T', ' ')))""", code, parts)
+                wrong = [(local, expected, got) for (local, expected), got in zip(rows, found) if got != expected]
+                if wrong:
+                    raise CheckFailed(f"{zone}: (local time, expected, found) {wrong}")
+        with t.step("today is the day of the browser, on both sides of the date line"):
+            seen = set()
+            for zone, hours in (("Pacific/Kiritimati", 14), ("Pacific/Pago_Pago", -11)):
+                b.set_zone(zone)
+                b.reload()
+                today = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=hours)).date().isoformat()
+                b.click("the calendar button", "document.getElementById('date-popover-button')")
+                b.click("the due date field", "document.getElementById('due_date_button')")
+                b.wait_equal(f"today in {zone}", today, "document.querySelector('.calendar-day.today')?.ariaLabel")
+                seen.add(today)
+            if len(seen) != 2:
+                raise CheckFailed("the two zones have the same day")
+    finally:
+        b.set_zone("")
+
+
+# The ordinary scenarios that also run without a server. Left out are those that ask the
+# server something themselves (`login` and `call`), that hold back or break its answers
+# (calendar, description), and what only a server has (offline, guide, password, logout).
+LOCAL_SCENARIOS = [
+    # `page_height` before there is much in the settings.
+    page_height, shell, stored, tabs, closed, failed_save, newer_format, backup, hostile, notice, no_connection,
+    days, create, check, repeat, edit, tags, menu, delay, views, event, completed, rename_tag, subtasks,
+    mobile, theme,
+]
 
 
 # ---- main ---------------------------------------------------------------------
@@ -3371,19 +4574,21 @@ def arguments():
     parser = argparse.ArgumentParser(
         description="Browser regression test of the built app (see the top of this file)."
     )
-    parser.add_argument("--build", action="store_true", help="run `cargo leptos build` first")
+    parser.add_argument("--build", action="store_true", help="run `scripts/docs.sh` and `cargo leptos build` first")
+    parser.add_argument("--local", action="store_true", help="test the app without a server's data")
     parser.add_argument("--only", default="", metavar="NAMES", help="scenarios to run, separated by commas")
     parser.add_argument("--list", action="store_true", help="list the scenarios and exit")
     options = parser.parse_args()
+    scenarios = LOCAL_SCENARIOS if options.local else SCENARIOS
     if options.list:
-        for scenario in SCENARIOS:
-            print(f"{scenario.__name__:<11} {scenario.__doc__.splitlines()[0]}")
+        for scenario in scenarios:
+            print(f"{scenario.__name__:<17} {scenario.__doc__.splitlines()[0]}")
         sys.exit(0)
     wanted = [name for name in options.only.split(",") if name]
-    unknown = set(wanted) - {scenario.__name__ for scenario in SCENARIOS}
+    unknown = set(wanted) - {scenario.__name__ for scenario in scenarios}
     if unknown:
         parser.error(f"unknown scenario: {', '.join(sorted(unknown))} (see --list)")
-    options.scenarios = [s for s in SCENARIOS if not wanted or s.__name__ in wanted]
+    options.scenarios = [s for s in scenarios if not wanted or s.__name__ in wanted]
     return options
 
 
@@ -3391,29 +4596,33 @@ def test(options, undo):
     """Starts everything and runs the scenarios. Each started thing first puts its
     clean-up on `undo`."""
     if options.build:
+        # The guide first: `cargo leptos build` copies public/doc into target/site.
+        if subprocess.run([ROOT / "scripts" / "docs.sh"], cwd=ROOT).returncode != 0:
+            raise CannotRun("`scripts/docs.sh` failed")
         if subprocess.run(["cargo", "leptos", "build"], cwd=ROOT).returncode != 0:
             raise CannotRun("`cargo leptos build` failed")
-    for tool in ("firefox", "podman"):
-        if not shutil.which(tool):
-            raise CannotRun(f"{tool} is not installed")
+    if not shutil.which("firefox"):
+        raise CannotRun("firefox is not installed")
+    tool = build_data_tool()
     binary, site = newest_build()
     print(f"testing {binary.relative_to(ROOT)}")
     started = time.monotonic()
     # Not in /tmp, which is often in memory: a debug build alone is 400 MB.
     work = pathlib.Path(tempfile.mkdtemp(prefix="bocka-browser-test-", dir=ROOT / "target"))
     undo.append(lambda: shutil.rmtree(work, ignore_errors=True))
-    database = Database()
-    undo.append(database.drop)
-    database.create()
-    app = App(work, binary, site, database)
+    data = LocalData(work) if options.local else Data(work, tool)
+    app = App(work, binary, site, None if options.local else data)
     undo.append(app.stop)
     browser = Browser(work, app)
     undo.append(lambda: stop_group(browser.process))
     app.wait_ready()
     browser.connect()
 
-    t = Run(app, browser, database)
-    if t.run("setup", setup):
+    if options.local:
+        t = LocalRun(app, browser, data, (binary, site, tool), undo)
+    else:
+        t = Run(app, browser, data)
+    if options.local or t.run("setup", setup):
         for scenario in options.scenarios:
             t.run(scenario.__name__, scenario)
     else:

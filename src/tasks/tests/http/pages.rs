@@ -3,15 +3,15 @@
 //! router. Leptos streams the lists in a `<template>` after `</html>`, which is
 //! part of the body text these tests look at.
 
+use crate::auth::tests::data::{
+    UNKNOWN, add, add_many, complete_at, complete_days_ago, count, date_in, seed,
+};
+use crate::storage::file::Storage;
 use axum::http::StatusCode;
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
-use super::{Call, Reply, db_date, enc, login, redirects_to, send};
-use crate::tasks::{
-    api::CreateTask,
-    tests::{add, complete_at, count, seed},
-};
+use super::{Call, Reply, enc, login, redirects_to, send};
+use crate::tasks::{api::CreateTask, book::records::Task};
 
 /// The page as the browser shows it: what was streamed is put [`in_place`], and the
 /// `<script>...</script>` blocks are left out (the serialized resources are JSON, not
@@ -58,19 +58,27 @@ fn in_place(mut html: String) -> String {
     html
 }
 
-/// The answer to `call` while the tasks can't be read for a moment, so the parts of the
-/// page that need them are streamed.
-async fn send_streamed(pool: &PgPool, router: &axum::Router, call: Call<'_>) -> Reply {
-    let mut lock = pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE tasks IN ACCESS EXCLUSIVE MODE")
-        .execute(&mut *lock)
-        .await
-        .unwrap();
-    let release = async {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        lock.commit().await.unwrap();
+/// The answer to `call` while every read of the storage takes a moment, so the parts of the
+/// page that need one are streamed. The runtime must have one thread for blocking work,
+/// which is kept busy here: one pause always waits behind the running one, so whatever the
+/// page asks for next comes after a whole pause.
+async fn send_streamed(router: &axum::Router, call: Call<'_>) -> Reply {
+    let pause = || {
+        let time = std::time::Duration::from_millis(100);
+        tokio::task::spawn_blocking(move || std::thread::sleep(time))
     };
-    tokio::join!(send(router, call), release).0
+    let mut running = pause();
+    let mut waiting = pause();
+    let be_busy = async {
+        loop {
+            running.await.unwrap();
+            running = std::mem::replace(&mut waiting, pause());
+        }
+    };
+    tokio::select! {
+        reply = send(router, call) => reply,
+        () = be_busy => unreachable!(),
+    }
 }
 
 /// [`markup`] gives the same for both forms of a page, also when a streamed part has
@@ -96,12 +104,23 @@ fn both_forms_of_a_page_are_the_same() {
 
 /// The same with the real pages: an unknown view answered slowly (streamed) is the same
 /// as Today answered at once, and another task in it makes a difference.
-#[sqlx::test]
-async fn a_streamed_page_is_compared_like_one_in_place(pool: PgPool) {
-    let token = login(&pool).await;
-    let today = db_date(&pool, "UTC", 0).await;
-    add(&pool, "TODAY-ROW", Some(&today), None).await;
-    let router = super::app(&pool);
+#[test]
+fn a_streamed_page_is_compared_like_one_in_place() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(compare_streamed_pages());
+}
+
+/// [`a_streamed_page_is_compared_like_one_in_place`] on its runtime.
+async fn compare_streamed_pages() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let today = date_in("UTC", 0);
+    add(&storage, "TODAY-ROW", Some(&today), None).await;
+    let router = super::app(&storage);
     for (path, same) in [
         ("/", "/?view=zzz"),
         ("/settings", "/settings"),
@@ -109,7 +128,7 @@ async fn a_streamed_page_is_compared_like_one_in_place(pool: PgPool) {
     ] {
         let get = |path| Call::get(path).session(&token);
         let reference = stable_markup(&send(&router, get(path)).await.body);
-        let slow = send_streamed(&pool, &router, get(same)).await.body;
+        let slow = send_streamed(&router, get(same)).await.body;
         assert!(slow.contains("<template id=\""), "{same} was not streamed");
         assert_eq!(stable_markup(&slow), reference, "{same}");
         assert!(!reference.contains("<!--s-"), "{path}");
@@ -167,20 +186,21 @@ pub(super) fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// A logged-in page load: `GET path` after inserting `titles` directly.
-async fn page_for(pool: &PgPool, path: &str, titles: &[&str]) -> Reply {
-    let token = login(pool).await;
+async fn page_for(storage: &Storage, path: &str, titles: &[&str]) -> Reply {
+    let token = login(storage).await;
     for t in titles {
-        add(pool, t, None, None).await;
+        add(storage, t, None, None).await;
     }
-    send(&super::app(pool), Call::get(path).session(&token)).await
+    send(&super::app(storage), Call::get(path).session(&token)).await
 }
 
 /// TK002-A2, TK001-A1: hostile titles are rendered as escaped text and create no
 /// element.
-#[sqlx::test]
-async fn hostile_titles_are_escaped_in_the_html(pool: PgPool) {
+#[tokio::test]
+async fn hostile_titles_are_escaped_in_the_html() {
+    let storage = Storage::in_memory();
     let reply = page_for(
-        &pool,
+        &storage,
         "/?view=all",
         &[
             "<script>alert(1)</script>",
@@ -209,12 +229,17 @@ async fn hostile_titles_are_escaped_in_the_html(pool: PgPool) {
 /// title button; the checkbox is named through `aria-labelledby` pointing at that
 /// button's id; the title is in no attribute (`aria-label`, `title`, `value`), the
 /// title button is in no `<label>`, and no element or tag is created from it.
-#[sqlx::test]
-async fn hostile_title_is_only_a_button_text_node(pool: PgPool) {
+#[tokio::test]
+async fn hostile_title_is_only_a_button_text_node() {
+    let storage = Storage::in_memory();
     let hostile = "onfocus=alert(1) autofocus x=\" <b>bold</b>";
-    let token = login(&pool).await;
-    let (_, handle) = add(&pool, hostile, None, None).await;
-    let reply = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
+    let token = login(&storage).await;
+    let handle = add(&storage, hostile, None, None).await;
+    let reply = send(
+        &super::app(&storage),
+        Call::get("/?view=all").session(&token),
+    )
+    .await;
     let html = markup(&reply.body);
     for t in tags(&html) {
         assert!(!t.contains("onfocus"), "title leaked into a tag: {t}");
@@ -250,17 +275,22 @@ async fn hostile_title_is_only_a_button_text_node(pool: PgPool) {
 /// not in a URL, `href`, `aria-label` or text. A handle may also be in the title
 /// button's `id` and the checkbox's `aria-labelledby` (conventions: handles are
 /// server-generated).
-#[sqlx::test]
-async fn html_has_only_handles_each_in_one_hidden_field(pool: PgPool) {
-    let token = login(&pool).await;
+#[tokio::test]
+async fn html_has_only_handles_each_in_one_hidden_field() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
     let mut handles = Vec::new();
     for t in ["one", "two", "three"] {
-        handles.push(add(&pool, t, None, None).await.1);
+        handles.push(add(&storage, t, None, None).await);
     }
-    let (id, done) = add(&pool, "four", None, None).await;
-    complete_at(&pool, id, "now").await;
+    let done = add(&storage, "four", None, None).await;
+    complete_at(&storage, &done, "now").await;
     handles.push(done);
-    let reply = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
+    let reply = send(
+        &super::app(&storage),
+        Call::get("/?view=all").session(&token),
+    )
+    .await;
     assert!(!reply.body.contains("user_id"));
     let html = markup(&reply.body);
     for needle in ["data-id", "data-task", "/tasks/", "task_id"] {
@@ -298,31 +328,37 @@ async fn html_has_only_handles_each_in_one_hidden_field(pool: PgPool) {
 
 /// TK002: the page lists exactly the tasks there are, each with its handle, and
 /// never a title or handle of a task that does not exist.
-#[sqlx::test]
-async fn page_lists_exactly_the_tasks_there_are(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, h1) = add(&pool, "ALPHA-one", None, None).await;
-    let (_, h2) = add(&pool, "BRAVO-two", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn page_lists_exactly_the_tasks_there_are() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let h1 = add(&storage, "ALPHA-one", None, None).await;
+    let h2 = add(&storage, "BRAVO-two", None, None).await;
+    let router = super::app(&storage);
     let reply = send(&router, Call::get("/?view=all").session(&token)).await;
     for (title, handle) in [("ALPHA-one", &h1), ("BRAVO-two", &h2)] {
         assert!(reply.body.contains(title));
         assert!(reply.body.contains(handle.as_str()));
     }
     assert!(!reply.body.contains("CHARLIE"));
-    assert!(!reply.body.contains(crate::tasks::tests::UNKNOWN));
+    assert!(!reply.body.contains(UNKNOWN));
 }
 
 /// TK002 rendering: each row shows the due date as `YYYY-MM-DD` when set (and no
 /// time) and a muted "starts YYYY-MM-DD" only when the start date is after today.
-#[sqlx::test]
-async fn rows_show_due_and_future_start_dates(pool: PgPool) {
-    let token = login(&pool).await;
-    let today = db_date(&pool, "UTC", 0).await;
-    add(&pool, "dated", Some("2031-02-01"), Some("2031-01-01")).await;
-    add(&pool, "started", Some("2031-02-02"), Some(&today)).await;
-    add(&pool, "plain", None, None).await;
-    let reply = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
+#[tokio::test]
+async fn rows_show_due_and_future_start_dates() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let today = date_in("UTC", 0);
+    add(&storage, "dated", Some("2031-02-01"), Some("2031-01-01")).await;
+    add(&storage, "started", Some("2031-02-02"), Some(&today)).await;
+    add(&storage, "plain", None, None).await;
+    let reply = send(
+        &super::app(&storage),
+        Call::get("/?view=all").session(&token),
+    )
+    .await;
     let html = markup(&reply.body);
     assert!(
         html.contains("<span class=\"task-due\">2031-02-01</span>"),
@@ -337,13 +373,14 @@ async fn rows_show_due_and_future_start_dates(pool: PgPool) {
 
 /// TK002: `GET /` shows the pane, the form and the list (no log out button); a
 /// 200-character title without spaces is in the page and the CSS wraps it.
-#[sqlx::test]
-async fn home_shows_pane_form_list_with_wrapping_css(pool: PgPool) {
+#[tokio::test]
+async fn home_shows_pane_form_list_with_wrapping_css() {
+    let storage = Storage::in_memory();
     let long = "W".repeat(200);
-    let token = login(&pool).await;
-    let today = db_date(&pool, "UTC", 0).await;
-    add(&pool, &long, Some(&today), None).await;
-    let reply = send(&super::app(&pool), Call::get("/").session(&token)).await;
+    let token = login(&storage).await;
+    let today = date_in("UTC", 0);
+    add(&storage, &long, Some(&today), None).await;
+    let reply = send(&super::app(&storage), Call::get("/").session(&token)).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert!(reply.body.contains("name=\"title\""));
     assert!(!reply.body.contains("Log out"));
@@ -364,9 +401,10 @@ async fn home_shows_pane_form_list_with_wrapping_css(pool: PgPool) {
 }
 
 /// TK002 user story: an empty list shows "No tasks yet", not an error.
-#[sqlx::test]
-async fn empty_list_shows_a_short_text(pool: PgPool) {
-    let reply = page_for(&pool, "/", &[]).await;
+#[tokio::test]
+async fn empty_list_shows_a_short_text() {
+    let storage = Storage::in_memory();
+    let reply = page_for(&storage, "/", &[]).await;
     assert!(reply.body.contains("No tasks yet"));
     // The create-view dialog has its own banner, but it is hidden and empty.
     let html = markup(&reply.body);
@@ -378,22 +416,28 @@ async fn empty_list_shows_a_short_text(pool: PgPool) {
 }
 
 /// TK002: tasks are rendered newest first.
-#[sqlx::test]
-async fn html_lists_newest_first(pool: PgPool) {
-    let token = login(&pool).await;
-    seed(&pool, 3, "item").await; // "item 1" is the newest
-    let reply = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
+#[tokio::test]
+async fn html_lists_newest_first() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    seed(&storage, 3, "item").await; // "item 1" is the newest
+    let reply = send(
+        &super::app(&storage),
+        Call::get("/?view=all").session(&token),
+    )
+    .await;
     let pos = |s: &str| reply.body.find(s).unwrap_or_else(|| panic!("{s}"));
     assert!(pos("item 1") < pos("item 2") && pos("item 2") < pos("item 3"));
 }
 
 /// TK002: `/?error=title_empty` shows the message and still the list; an unknown
 /// code shows the generic text and is not echoed; task codes have their own text.
-#[sqlx::test]
-async fn error_banner_keeps_the_list_and_unknown_codes_are_generic(pool: PgPool) {
-    let token = login(&pool).await;
-    add(&pool, "still here", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn error_banner_keeps_the_list_and_unknown_codes_are_generic() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    add(&storage, "still here", None, None).await;
+    let router = super::app(&storage);
     let reply = send(
         &router,
         Call::get("/?view=all&error=title_empty").session(&token),
@@ -426,20 +470,21 @@ async fn error_banner_keeps_the_list_and_unknown_codes_are_generic(pool: PgPool)
 
 /// TK002-A4: with 500 tasks of 200 characters the page renders within a generous
 /// time and lists exactly 500 items.
-#[sqlx::test]
-async fn full_page_renders_500_items(pool: PgPool) {
-    let token = login(&pool).await;
-    sqlx::query(
-        "INSERT INTO tasks (title, created_at)
-         SELECT repeat('x', 190) || lpad(g::text, 10, '0'),
-                now() - interval '1 hour' - g * interval '1 second'
-           FROM generate_series(1, 500) g",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+#[tokio::test]
+async fn full_page_renders_500_items() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let make = |i| Task {
+        title: format!("{}{i:010}", "x".repeat(190)),
+        ..Task::default()
+    };
+    add_many(&storage, 500, make).await;
     let started = std::time::Instant::now();
-    let reply = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
+    let reply = send(
+        &super::app(&storage),
+        Call::get("/?view=all").session(&token),
+    )
+    .await;
     assert!(started.elapsed() < std::time::Duration::from_secs(5));
     assert_eq!(
         reply
@@ -454,10 +499,11 @@ async fn full_page_renders_500_items(pool: PgPool) {
 
 /// VL001: the pane links Today, Tomorrow and All to `/?view=...`; the current view
 /// (Today for `/`) has `aria-current="page"` and the others do not.
-#[sqlx::test]
-async fn pane_marks_the_current_view(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn pane_marks_the_current_view() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     let cases = [
         ("/", "today"),
         ("/?view=today", "today"),
@@ -501,10 +547,11 @@ async fn pane_marks_the_current_view(pool: PgPool) {
 /// Pinned Views while nothing is pinned (VL004); Views has the three defaults; Tags is
 /// empty for a user with no tags; "Create new View" is an enabled button outside
 /// any `<form>`, with no `formaction`.
-#[sqlx::test]
-async fn pane_has_no_pinned_views_and_an_active_create_view_button(pool: PgPool) {
-    let token = login(&pool).await;
-    let reply = send(&super::app(&pool), Call::get("/").session(&token)).await;
+#[tokio::test]
+async fn pane_has_no_pinned_views_and_an_active_create_view_button() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let reply = send(&super::app(&storage), Call::get("/").session(&token)).await;
     let html = markup(&reply.body);
     let nav = html
         .split("<nav")
@@ -535,13 +582,14 @@ async fn pane_has_no_pinned_views_and_an_active_create_view_button(pool: PgPool)
 
 /// VL001-A2: `?view=<script>alert(1)</script>` is not reflected and shows Today;
 /// neither are other hostile values.
-#[sqlx::test]
-async fn hostile_view_is_not_reflected(pool: PgPool) {
-    let token = login(&pool).await;
-    let today = db_date(&pool, "UTC", 0).await;
-    add(&pool, "due today", Some(&today), None).await;
-    add(&pool, "no date", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn hostile_view_is_not_reflected() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let today = date_in("UTC", 0);
+    add(&storage, "due today", Some(&today), None).await;
+    add(&storage, "no date", None, None).await;
+    let router = super::app(&storage);
     for (query, marker) in [
         ("view=%3Cscript%3Ealert(1)%3C%2Fscript%3E", "<script>alert"),
         ("view=zzz", "zzz"),
@@ -574,13 +622,18 @@ async fn hostile_view_is_not_reflected(pool: PgPool) {
 /// TK003 (rendering): the completed area is below the active list, has its task
 /// with a checked checkbox, active rows are not checked, and the hidden
 /// `completed` field is the opposite of the row's state.
-#[sqlx::test]
-async fn completed_area_is_below_the_active_list_with_checked_boxes(pool: PgPool) {
-    let token = login(&pool).await;
-    add(&pool, "ACTIVE-ROW", None, None).await;
-    let (id, _) = add(&pool, "DONE-ROW", None, None).await;
-    complete_at(&pool, id, "now").await;
-    let reply = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
+#[tokio::test]
+async fn completed_area_is_below_the_active_list_with_checked_boxes() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    add(&storage, "ACTIVE-ROW", None, None).await;
+    let id = add(&storage, "DONE-ROW", None, None).await;
+    complete_at(&storage, id, "now").await;
+    let reply = send(
+        &super::app(&storage),
+        Call::get("/?view=all").session(&token),
+    )
+    .await;
     let html = markup(&reply.body);
     let active_at = html.find("ACTIVE-ROW").unwrap();
     let area_at = html.find("class=\"completed-area\"").unwrap();
@@ -595,17 +648,14 @@ async fn completed_area_is_below_the_active_list_with_checked_boxes(pool: PgPool
 
 /// TK003 / views.md: the completed area is absent when empty, and tasks completed
 /// yesterday do not show.
-#[sqlx::test]
-async fn completed_area_is_absent_when_empty(pool: PgPool) {
-    let token = login(&pool).await;
-    add(&pool, "ACTIVE-ROW", None, None).await;
-    let (id, _) = add(&pool, "OLD-DONE", None, None).await;
-    let router = super::app(&pool);
-    sqlx::query("UPDATE tasks SET completed_at = now() - interval '2 days' WHERE id = $1")
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
+#[tokio::test]
+async fn completed_area_is_absent_when_empty() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    add(&storage, "ACTIVE-ROW", None, None).await;
+    let id = add(&storage, "OLD-DONE", None, None).await;
+    let router = super::app(&storage);
+    complete_days_ago(&storage, id, 2).await;
     let reply = send(&router, Call::get("/?view=all").session(&token)).await;
     assert!(!reply.body.contains("completed-area"));
     assert!(!reply.body.contains("OLD-DONE"));
@@ -626,10 +676,11 @@ fn due_prefill(reply: &Reply) -> Option<String> {
 /// views.md, TK001: the due date is prefilled with today in Today, tomorrow in
 /// Tomorrow and nothing in All (user's zone; UTC without a cookie), also with a
 /// `tz` cookie; the start date is never prefilled.
-#[sqlx::test]
-async fn create_form_prefills_the_due_date_per_view(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn create_form_prefills_the_due_date_per_view() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     for zone in ["UTC", "Pacific/Kiritimati", "Etc/GMT+12"] {
         for (path, offset) in [
             ("/", Some(0)),
@@ -637,11 +688,11 @@ async fn create_form_prefills_the_due_date_per_view(pool: PgPool) {
             ("/?view=tomorrow", Some(1)),
             ("/?view=all", None),
         ] {
-            let before = (db_date(&pool, zone, 0).await, db_date(&pool, zone, 1).await);
+            let before = (date_in(zone, 0), date_in(zone, 1));
             let call = Call::get(path).session(&token);
             let call = if zone == "UTC" { call } else { call.tz(zone) };
             let reply = send(&router, call).await;
-            let after = (db_date(&pool, zone, 0).await, db_date(&pool, zone, 1).await);
+            let after = (date_in(zone, 0), date_in(zone, 1));
             let got = due_prefill(&reply);
             match offset {
                 None => assert_eq!(got, None, "{zone} {path}"),
@@ -663,10 +714,11 @@ async fn create_form_prefills_the_due_date_per_view(pool: PgPool) {
 
 /// views.md: the view is carried in a hidden `view` field of the create form, and
 /// posting the prefilled value is accepted by the normal rules.
-#[sqlx::test]
-async fn posting_the_prefilled_date_is_accepted(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn posting_the_prefilled_date_is_accepted() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     for (path, view) in [("/?view=today", "today"), ("/?view=tomorrow", "tomorrow")] {
         let page = send(&router, Call::get(path).session(&token)).await;
         let html = markup(&page.body);
@@ -681,7 +733,7 @@ async fn posting_the_prefilled_date_is_accepted(pool: PgPool) {
             reply.location()
         );
     }
-    assert_eq!(count(&pool).await, 2);
+    assert_eq!(count(&storage).await, 2);
     // A task created from the Today form is shown in Today (due today).
     let page = send(&router, Call::get("/?view=today").session(&token)).await;
     assert!(page.body.contains(">t<") || page.body.contains(">t</span>"));
@@ -691,15 +743,20 @@ async fn posting_the_prefilled_date_is_accepted(pool: PgPool) {
 
 /// design/task-model.md "Showing dates": a row due in the current year shows
 /// `MM-DD` without the year, a row due in another year keeps the full date.
-#[sqlx::test]
-async fn rows_hide_the_year_only_in_the_current_year(pool: PgPool) {
-    let token = login(&pool).await;
-    let year: i32 = db_date(&pool, "UTC", 0).await[..4].parse().unwrap();
+#[tokio::test]
+async fn rows_hide_the_year_only_in_the_current_year() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let year: i32 = date_in("UTC", 0)[..4].parse().unwrap();
     let (last, next) = (year - 1, year + 1);
-    add(&pool, "this year", Some(&format!("{year}-03-05")), None).await;
-    add(&pool, "last year", Some(&format!("{last}-04-06")), None).await;
-    add(&pool, "next year", Some(&format!("{next}-05-07")), None).await;
-    let reply = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
+    add(&storage, "this year", Some(&format!("{year}-03-05")), None).await;
+    add(&storage, "last year", Some(&format!("{last}-04-06")), None).await;
+    add(&storage, "next year", Some(&format!("{next}-05-07")), None).await;
+    let reply = send(
+        &super::app(&storage),
+        Call::get("/?view=all").session(&token),
+    )
+    .await;
     let html = markup(&reply.body);
     // A date before today is overdue (design/views.md) and gets the extra class
     // and hidden text; the shown date is the same.
@@ -714,16 +771,27 @@ async fn rows_hide_the_year_only_in_the_current_year(pool: PgPool) {
 }
 
 /// A future start date of the current year is also shown without the year.
-#[sqlx::test]
-async fn future_start_date_in_the_current_year_hides_the_year(pool: PgPool) {
-    let token = login(&pool).await;
-    let today = db_date(&pool, "UTC", 0).await;
+#[tokio::test]
+async fn future_start_date_in_the_current_year_hides_the_year() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let today = date_in("UTC", 0);
     let year = &today[..4];
     // Far enough ahead to be after today whatever the date is.
     let start = format!("{year}-12-31");
     if start > today {
-        add(&pool, "later", Some(&format!("{year}-12-31")), Some(&start)).await;
-        let reply = send(&super::app(&pool), Call::get("/?view=all").session(&token)).await;
+        add(
+            &storage,
+            "later",
+            Some(&format!("{year}-12-31")),
+            Some(&start),
+        )
+        .await;
+        let reply = send(
+            &super::app(&storage),
+            Call::get("/?view=all").session(&token),
+        )
+        .await;
         let html = markup(&reply.body);
         assert!(!html.contains(&format!("starts <!>{start}")), "{html}");
         assert!(!html.contains(&format!("starts {start}")), "{html}");
@@ -734,13 +802,14 @@ async fn future_start_date_in_the_current_year_hides_the_year(pool: PgPool) {
 /// The hidden fields hold the full `YYYY-MM-DD` (never the short form) in the
 /// Today view, the date button shows the short form, and no native date input
 /// is left on the page.
-#[sqlx::test]
-async fn hidden_due_date_is_full_and_no_native_date_input(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
-    let before = db_date(&pool, "UTC", 0).await;
+#[tokio::test]
+async fn hidden_due_date_is_full_and_no_native_date_input() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
+    let before = date_in("UTC", 0);
     let reply = send(&router, Call::get("/?view=today").session(&token)).await;
-    let after = db_date(&pool, "UTC", 0).await;
+    let after = date_in("UTC", 0);
     let html = markup(&reply.body);
     let due = tag_with(&html, "name=\"due_date\"").expect("due date field");
     assert_eq!(attr(due, "type"), Some("hidden"), "{due}");
@@ -765,10 +834,11 @@ async fn hidden_due_date_is_full_and_no_native_date_input(pool: PgPool) {
 // ------------------------------------------------- no header, settings link
 
 /// `/` has no header, no password link and no log out control.
-#[sqlx::test]
-async fn home_has_no_header_password_link_or_logout(pool: PgPool) {
-    let token = login(&pool).await;
-    let reply = send(&super::app(&pool), Call::get("/").session(&token)).await;
+#[tokio::test]
+async fn home_has_no_header_password_link_or_logout() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let reply = send(&super::app(&storage), Call::get("/").session(&token)).await;
     assert_eq!(reply.status, StatusCode::OK);
     let html = markup(&reply.body);
     for text in [
@@ -786,10 +856,11 @@ async fn home_has_no_header_password_link_or_logout(pool: PgPool) {
 /// link to `/settings` with the accessible name "Settings", at the bottom of the
 /// left pane after "Create new View", not in a form or another link, and not
 /// marked as the current page on `/`.
-#[sqlx::test]
-async fn settings_icon_is_a_link_in_the_left_pane(pool: PgPool) {
-    let token = login(&pool).await;
-    let reply = send(&super::app(&pool), Call::get("/").session(&token)).await;
+#[tokio::test]
+async fn settings_icon_is_a_link_in_the_left_pane() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let reply = send(&super::app(&storage), Call::get("/").session(&token)).await;
     let html = markup(&reply.body);
     assert_eq!(html.matches("class=\"settings-icon\"").count(), 1);
     let at = html.find("class=\"settings-icon\"").unwrap();
@@ -833,10 +904,11 @@ async fn settings_icon_is_a_link_in_the_left_pane(pool: PgPool) {
 /// `/?notice=password_changed` shows "Password changed." in the right pane
 /// (`section.task-page`) before the error banner; an unknown notice shows nothing
 /// and is not echoed.
-#[sqlx::test]
-async fn password_changed_notice_is_in_the_task_page(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn password_changed_notice_is_in_the_task_page() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     let reply = send(
         &router,
         Call::get("/?notice=password_changed").session(&token),
@@ -862,10 +934,11 @@ async fn password_changed_notice_is_in_the_task_page(pool: PgPool) {
 
 /// TK001: the browser must not restore an old choice in the Repeat and reminder hour
 /// lists after a reload, so both have `autocomplete="off"`.
-#[sqlx::test]
-async fn repeat_and_reminder_lists_are_not_restored_by_the_browser(pool: PgPool) {
-    let token = login(&pool).await;
-    let reply = send(&super::app(&pool), Call::get("/").session(&token)).await;
+#[tokio::test]
+async fn repeat_and_reminder_lists_are_not_restored_by_the_browser() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let reply = send(&super::app(&storage), Call::get("/").session(&token)).await;
     let html = markup(&reply.body);
     // The opening tag of the list that holds the option `label`.
     let list_with = |label: &str| {
@@ -884,10 +957,11 @@ async fn repeat_and_reminder_lists_are_not_restored_by_the_browser(pool: PgPool)
 /// the calendar, which closes when a day is picked). It is not inside a
 /// `.calendar` element, the start date has none, and the detail dialog (built on
 /// the client after `get_task_detail`) is not part of the server HTML.
-#[sqlx::test]
-async fn create_form_always_shows_the_repeat_section_under_the_due_date(pool: PgPool) {
-    let token = login(&pool).await;
-    let reply = send(&super::app(&pool), Call::get("/").session(&token)).await;
+#[tokio::test]
+async fn create_form_always_shows_the_repeat_section_under_the_due_date() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let reply = send(&super::app(&storage), Call::get("/").session(&token)).await;
     assert_eq!(reply.status, StatusCode::OK);
     let html = markup(&reply.body);
 

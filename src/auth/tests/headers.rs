@@ -3,29 +3,16 @@
 //! pages carry a per-request nonce that every `<script` uses, and no inline style
 //! is rendered.
 
+use crate::storage::file::Storage;
 use axum::{Router, http::StatusCode, middleware::from_fn, routing::get};
 use leptos::{config::LeptosOptions, server_fn::ServerFn};
-use sqlx::PgPool;
 
 use super::harness::*;
 use crate::{
-    auth::{
-        api::{Login, Logout},
-        service::AuthState,
-        session,
-    },
+    auth::api::{Login, Logout},
     security_headers::{content_security_policy, layer},
     tasks::api::{CreateTask, ListTasks},
 };
-
-/// Marks the instance as set up (dummy hash) and starts a session.
-async fn owner_session(pool: &PgPool) -> String {
-    sqlx::query("UPDATE instance SET password_hash = 'not-a-real-hash' WHERE id = 1")
-        .execute(pool)
-        .await
-        .unwrap();
-    session::create(pool).await.unwrap().token
-}
 
 /// The single value of a header (panics if absent or repeated).
 fn one<'a>(reply: &'a Reply, name: &str) -> &'a str {
@@ -36,6 +23,14 @@ fn one<'a>(reply: &'a Reply, name: &str) -> &'a str {
 
 /// Asserts the fixed headers and a single, well-formed CSP; returns the CSP.
 fn check_headers(label: &str, reply: &Reply) -> String {
+    check_fixed(label, reply);
+    let csp = one(reply, "content-security-policy").to_string();
+    assert_policy(label, &csp);
+    csp
+}
+
+/// Asserts the fixed headers (all but the Content-Security-Policy).
+pub(super) fn check_fixed(label: &str, reply: &Reply) {
     let want = [
         ("x-content-type-options", "nosniff"),
         ("referrer-policy", "same-origin"),
@@ -62,9 +57,6 @@ fn check_headers(label: &str, reply: &Reply) -> String {
         reply.headers.get("strict-transport-security").is_none(),
         "{label}: the app must not send HSTS"
     );
-    let csp = one(reply, "content-security-policy").to_string();
-    assert_policy(label, &csp);
-    csp
 }
 
 /// The directive `name` of `csp`: its sources.
@@ -109,7 +101,7 @@ fn nonce_of(csp: &str) -> Option<String> {
 }
 
 /// Asserts a page's nonce rules; returns the nonce.
-fn check_page(label: &str, reply: &Reply) -> String {
+pub(super) fn check_page(label: &str, reply: &Reply) -> String {
     let csp = check_headers(label, reply);
     let nonce = nonce_of(&csp).unwrap_or_else(|| panic!("{label}: no nonce in {csp}"));
     assert_eq!(csp.matches("'nonce-").count(), 1, "{label}");
@@ -143,7 +135,7 @@ fn check_page(label: &str, reply: &Reply) -> String {
 }
 
 /// A non-page response: policy without a nonce.
-fn check_plain(label: &str, reply: &Reply) {
+pub(super) fn check_plain(label: &str, reply: &Reply) {
     let csp = check_headers(label, reply);
     assert!(
         !csp.contains("'nonce-"),
@@ -152,19 +144,21 @@ fn check_plain(label: &str, reply: &Reply) {
 }
 
 /// The setup page (fresh instance) is a page with nonce and headers.
-#[sqlx::test]
-async fn setup_page_has_headers_and_nonce(pool: PgPool) {
-    let router = app(&pool);
+#[tokio::test]
+async fn setup_page_has_headers_and_nonce() {
+    let storage = Storage::in_memory();
+    let router = app(&storage);
     let reply = send(&router, Call::get("/setup")).await;
     assert_eq!(reply.status, StatusCode::OK);
     check_page("/setup", &reply);
 }
 
 /// Login, home, settings: pages with the nonce; the list view with a task row has no inline style.
-#[sqlx::test]
-async fn pages_have_headers_nonce_and_no_inline_style(pool: PgPool) {
-    let router = app(&pool);
-    let token = owner_session(&pool).await;
+#[tokio::test]
+async fn pages_have_headers_nonce_and_no_inline_style() {
+    let storage = Storage::in_memory();
+    let router = app(&storage);
+    let token = set_up_and_log_in(&storage).await;
     let login = send(&router, Call::get("/login")).await;
     assert_eq!(login.status, StatusCode::OK);
     check_page("/login", &login);
@@ -191,37 +185,120 @@ async fn pages_have_headers_nonce_and_no_inline_style(pool: PgPool) {
     }
 }
 
-/// The user guide (DOC001-A2): its pages, the "not found" page and the redirect have
-/// the headers with a policy without a nonce, so no inline script can run, and the
-/// pages have no script and no inline style.
-#[sqlx::test]
-async fn the_user_guide_has_headers_and_no_script(pool: PgPool) {
-    let router = app(&pool);
-    let token = owner_session(&pool).await;
-    for (path, status) in [
-        ("/doc", StatusCode::OK),
-        ("/doc/tasks", StatusCode::OK),
-        ("/doc/installation/docker", StatusCode::OK),
-        ("/doc/nope", StatusCode::NOT_FOUND),
-        ("/doc/../settings", StatusCode::NOT_FOUND),
+/// The Content-Security-Policy of the user guide (DOC001-A2), written out: the app's
+/// nonce-less policy with inline styles allowed (Just the Docs has a `<style>` in every
+/// page), and scripts only from the app's own address.
+pub(super) const GUIDE_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
+     img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; \
+     frame-ancestors 'none'; object-src 'none'";
+
+/// The user guide (DOC001-A2): its pages, files, folder redirects and the fixed 404,
+/// also without a built guide, have the fixed headers and exactly the guide's policy:
+/// no `'unsafe-inline'` or `'unsafe-eval'` for scripts, no nonce, `'unsafe-inline'`
+/// only for styles. A logged-out request is redirected with the app's own policy.
+#[tokio::test]
+async fn the_user_guide_has_its_policy_and_the_headers() {
+    let storage = Storage::in_memory();
+    let site = SiteRoot::new(true);
+    let bare = SiteRoot::new(false);
+    let token = set_up_and_log_in(&storage).await;
+    for (root, path, status) in [
+        (&site, "/doc", StatusCode::TEMPORARY_REDIRECT),
+        (&site, "/doc/tasks.html", StatusCode::OK),
+        (&site, "/doc/installation", StatusCode::TEMPORARY_REDIRECT),
+        (&site, "/doc/installation/", StatusCode::OK),
+        (&site, "/doc/assets/js/search-data.json", StatusCode::OK),
+        (&site, "/doc/assets/js/just-the-docs.js", StatusCode::OK),
+        (&site, "/doc/nope", StatusCode::NOT_FOUND),
+        (&site, "/doc/%ff", StatusCode::NOT_FOUND),
+        (&bare, "/doc/tasks.html", StatusCode::NOT_FOUND),
     ] {
+        let router = app_at(&storage, &root.path);
         let reply = send(&router, Call::get(path).session(&token)).await;
         assert_eq!(reply.status, status, "{path}");
-        check_plain(path, &reply);
-        for part in ["<script", "<style", "style=\""] {
-            assert!(!reply.body.contains(part), "{path}: {part}");
-        }
+        check_fixed(path, &reply);
+        let csp = one(&reply, "content-security-policy");
+        assert_eq!(csp, GUIDE_POLICY, "{path}");
+        let scripts = directive(csp, "script-src");
+        assert_eq!(scripts, ["'self'"], "{path}");
+        assert_eq!(
+            directive(csp, "style-src"),
+            ["'self'", "'unsafe-inline'"],
+            "{path}"
+        );
+        assert_eq!(csp.matches("'unsafe-inline'").count(), 1, "{path}");
+        assert!(
+            !csp.contains("'nonce-") && !csp.contains("unsafe-eval"),
+            "{path}"
+        );
+        assert_eq!(one(&reply, "cache-control"), "private, no-store", "{path}");
     }
-    let out = send(&router, Call::get("/doc")).await;
-    assert!(out.status.is_redirection(), "{}", out.status);
-    check_plain("/doc logged out", &out);
+    let router = app_at(&storage, &site.path);
+    let out = send(&router, Call::get("/doc/")).await;
+    assert!(redirects_to(&out, "/login"), "{}", out.status);
+    check_plain("/doc/ logged out", &out);
+}
+
+/// DOC001-A2, bug: the first page `/doc/` is not matched by the guide's route
+/// `/doc/{*path}` and is served by the app's static files, with the app's policy, so
+/// the inline `<style>` of Just the Docs is blocked there and the answers differ from
+/// the other pages of the guide.
+#[tokio::test]
+async fn the_first_page_of_the_guide_has_the_guide_policy() {
+    let storage = Storage::in_memory();
+    let site = SiteRoot::new(true);
+    let bare = SiteRoot::new(false);
+    let token = set_up_and_log_in(&storage).await;
+    for root in [&site, &bare] {
+        let router = app_at(&storage, &root.path);
+        let reply = send(&router, Call::get("/doc/").session(&token)).await;
+        check_fixed("/doc/", &reply);
+        assert_eq!(one(&reply, "content-security-policy"), GUIDE_POLICY);
+    }
+}
+
+/// DOC001-A2: the guide's policy is only on the guide. With a guide in the site root
+/// the app's pages keep their own policy with the page's nonce and no
+/// `'unsafe-inline'`, and other answers the nonce-less one.
+#[tokio::test]
+async fn the_policy_of_the_pages_is_unchanged_next_to_the_guide() {
+    let storage = Storage::in_memory();
+    let site = SiteRoot::new(true);
+    let router = app_at(&storage, &site.path);
+    let token = set_up_and_log_in(&storage).await;
+    for path in ["/", "/?view=all", "/settings", "/templates"] {
+        let reply = send(&router, Call::get(path).session(&token)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{path}");
+        let nonce = check_page(path, &reply);
+        assert_eq!(
+            one(&reply, "content-security-policy"),
+            content_security_policy(Some(&nonce)),
+            "{path}"
+        );
+    }
+    let login = send(&router, Call::get("/healthz")).await;
+    check_plain("/healthz", &login);
+    assert_eq!(
+        one(&login, "content-security-policy"),
+        content_security_policy(None)
+    );
+    // Only exactly `/doc` and below are the guide.
+    for path in ["/docs", "/doc.html", "/documentation"] {
+        let reply = send(&router, Call::get(path).session(&token)).await;
+        assert_ne!(
+            reply.headers.get("content-security-policy").unwrap(),
+            GUIDE_POLICY,
+            "{path}"
+        );
+    }
 }
 
 /// Two page requests get different nonces, and each page uses its own.
-#[sqlx::test]
-async fn nonce_differs_per_request(pool: PgPool) {
-    let router = app(&pool);
-    let token = owner_session(&pool).await;
+#[tokio::test]
+async fn nonce_differs_per_request() {
+    let storage = Storage::in_memory();
+    let router = app(&storage);
+    let token = set_up_and_log_in(&storage).await;
     let mut seen = std::collections::HashSet::new();
     for _ in 0..5 {
         let reply = send(&router, Call::get("/settings").session(&token)).await;
@@ -233,23 +310,25 @@ async fn nonce_differs_per_request(pool: PgPool) {
 }
 
 /// A logged-out `/` redirect carries the headers and no nonce.
-#[sqlx::test]
-async fn redirects_have_headers(pool: PgPool) {
-    let router = app(&pool);
+#[tokio::test]
+async fn redirects_have_headers() {
+    let storage = Storage::in_memory();
+    let router = app(&storage);
     let fresh = send(&router, Call::get("/")).await;
     assert!(fresh.status.is_redirection());
     check_plain("/ on fresh instance", &fresh);
-    owner_session(&pool).await;
+    set_up_and_log_in(&storage).await;
     let out = send(&router, Call::get("/")).await;
     assert!(redirects_to(&out, "/login"), "{:?}", out.location());
     check_plain("/ logged out", &out);
 }
 
 /// Server function answers, success and error, carry the headers without a nonce.
-#[sqlx::test]
-async fn server_functions_have_headers(pool: PgPool) {
-    let router = app(&pool);
-    let token = owner_session(&pool).await;
+#[tokio::test]
+async fn server_functions_have_headers() {
+    let storage = Storage::in_memory();
+    let router = app(&storage);
+    let token = set_up_and_log_in(&storage).await;
     let list = send(
         &router,
         Call::post(ListTasks::PATH, "view=all")
@@ -302,10 +381,11 @@ async fn server_functions_have_headers(pool: PgPool) {
 }
 
 /// The backup download and the restore refusals carry the headers.
-#[sqlx::test]
-async fn backup_and_restore_have_headers(pool: PgPool) {
-    let router = app(&pool);
-    let token = owner_session(&pool).await;
+#[tokio::test]
+async fn backup_and_restore_have_headers() {
+    let storage = Storage::in_memory();
+    let router = app(&storage);
+    let token = set_up_and_log_in(&storage).await;
     let ok = send(&router, Call::get("/settings/backup.json").session(&token)).await;
     assert_eq!(ok.status, StatusCode::OK);
     check_plain("backup.json", &ok);
@@ -338,13 +418,14 @@ async fn backup_and_restore_have_headers(pool: PgPool) {
 }
 
 /// `/healthz`, a 404 (logged in and out), and the static `/sw.js`.
-#[sqlx::test]
-async fn health_404_and_static_files_have_headers(pool: PgPool) {
-    let router = app(&pool);
+#[tokio::test]
+async fn health_404_and_static_files_have_headers() {
+    let storage = Storage::in_memory();
+    let router = app(&storage);
     let health = send(&router, Call::get("/healthz")).await;
     assert_eq!(health.status, StatusCode::OK);
     check_plain("/healthz", &health);
-    let token = owner_session(&pool).await;
+    let token = set_up_and_log_in(&storage).await;
     for (label, call) in [
         ("404 logged out", Call::get("/no/such/page")),
         ("404 logged in", Call::get("/no/such/page").session(&token)),
@@ -480,8 +561,9 @@ async fn cache_control_defaults_to_no_cache() {
 
 /// The scripts and WebAssembly are revalidated: 304 while the
 /// browser's copy is current, the new file once it is older.
-#[sqlx::test]
-async fn site_package_answers_304_to_a_current_copy(pool: PgPool) {
+#[tokio::test]
+async fn site_package_answers_304_to_a_current_copy() {
+    let storage = Storage::in_memory();
     // A directory of its own: `target/site` may be missing or being rebuilt.
     let root = std::env::temp_dir().join(format!("bocka-site-{}", std::process::id()));
     std::fs::create_dir_all(root.join("pkg")).unwrap();
@@ -490,7 +572,7 @@ async fn site_package_answers_304_to_a_current_copy(pool: PgPool) {
         .output_name("bocka")
         .site_root(root.to_str().unwrap())
         .build();
-    let state = AuthState::new(pool, false).unwrap();
+    let state = state_of(&storage);
     let router = crate::router::build(state, options);
     let since = |date: &str| {
         let mut call = Call::get("/pkg/bocka.js");

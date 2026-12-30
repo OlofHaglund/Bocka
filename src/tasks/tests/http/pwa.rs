@@ -6,9 +6,10 @@
 //! here), without comments and white space. The HTTP tests read the files from
 //! `target/site`: build the site before running them (README.md).
 
+use crate::auth::tests::data::add;
+use crate::storage::file::Storage;
 use axum::http::{Method, StatusCode, header};
 use serde_json::Value;
-use sqlx::PgPool;
 
 use super::{
     Call, Reply,
@@ -48,7 +49,7 @@ const LOOK_ALIKES: [&str; 12] = [
 ];
 
 /// The bytes of `public/<path>`.
-fn public(path: &str) -> Vec<u8> {
+pub(super) fn public(path: &str) -> Vec<u8> {
     let file = format!("{}/public{path}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read(&file).unwrap_or_else(|e| panic!("{file}: {e}"))
 }
@@ -198,9 +199,10 @@ fn check_head(label: &str, body: &str, theme: Theme) {
 
 /// Every page links the manifest and icons and has the bar colours of the chosen theme;
 /// a hostile cookie gives the system colours. A1: the pages stay `private, no-store`.
-#[sqlx::test]
-async fn every_page_has_the_app_links_and_the_bar_colours(pool: PgPool) {
-    let router = super::app(&pool);
+#[tokio::test]
+async fn every_page_has_the_app_links_and_the_bar_colours() {
+    let storage = Storage::in_memory();
+    let router = super::app(&storage);
     let cookies = [
         (None, Theme::System),
         (Some("theme=system"), Theme::System),
@@ -215,7 +217,7 @@ async fn every_page_has_the_app_links_and_the_bar_colours(pool: PgPool) {
     let mut token = None;
     for path in ["/setup", "/login", "/", "/settings"] {
         if path == "/login" {
-            token = Some(login(&pool).await);
+            token = Some(login(&storage).await);
         }
         for (cookie, theme) in cookies {
             let mut call = Call::get(path);
@@ -256,30 +258,29 @@ fn only_the_exact_files_are_exempt_from_the_setup_redirect() {
 
 /// A4: the files are served without a session, before and after setup, always with the
 /// fixed content of `public/`; look-alikes redirect to `/setup`.
-#[sqlx::test]
-async fn the_files_are_public_and_look_alikes_redirect(pool: PgPool) {
-    let router = super::app(&pool);
+#[tokio::test]
+async fn the_files_are_public_and_look_alikes_redirect() {
+    let storage = Storage::in_memory();
+    let router = super::app(&storage);
     check_files_are_served(&router, "before setup").await;
     for path in LOOK_ALIKES {
         let r = send(&router, Call::get(path)).await;
         assert!(redirects_to(&r, "/setup"), "{path}: {}", r.status);
     }
-    login(&pool).await;
+    login(&storage).await;
     check_files_are_served(&router, "after setup").await;
 }
 
 /// A4: the exempt `/icons/` prefix leads to no page for unknown names, and dot segments
 /// reach no task text and no file outside the site.
-#[sqlx::test]
-async fn the_icons_prefix_reaches_no_page_data_or_other_file(pool: PgPool) {
-    let router = super::app(&pool);
+#[tokio::test]
+async fn the_icons_prefix_reaches_no_page_data_or_other_file() {
+    let storage = Storage::in_memory();
+    let router = super::app(&storage);
     for set_up in [false, true] {
         if set_up {
-            login(&pool).await;
-            sqlx::query("INSERT INTO tasks (title) VALUES ('TOPSECRET-TITLE')")
-                .execute(&pool)
-                .await
-                .unwrap();
+            login(&storage).await;
+            add(&storage, "TOPSECRET-TITLE", None, None).await;
         }
         for path in [
             "/icons/nothing.png",
@@ -308,12 +309,13 @@ async fn the_icons_prefix_reaches_no_page_data_or_other_file(pool: PgPool) {
 }
 
 /// A4: dot segments after the exempt prefix do not lead to a page.
-#[sqlx::test]
-async fn dot_segments_after_icons_lead_to_no_page(pool: PgPool) {
-    let router = super::app(&pool);
+#[tokio::test]
+async fn dot_segments_after_icons_lead_to_no_page() {
+    let storage = Storage::in_memory();
+    let router = super::app(&storage);
     for set_up in [false, true] {
         if set_up {
-            login(&pool).await;
+            login(&storage).await;
         }
         for path in [
             "/icons/../",
@@ -365,10 +367,10 @@ fn the_offline_page_needs_nothing_but_its_stylesheet() {
 // Service worker
 // ---------------------------------------------------------------------------
 
-/// The source of `public/sw.js` without comment lines and white space, so that its
-/// formatting does not matter.
-fn worker() -> String {
-    public_text("/sw.js")
+/// The source of the worker `public/<file>` without comment lines and white space, so that
+/// its formatting does not matter.
+pub(super) fn worker(file: &str) -> String {
+    public_text(file)
         .lines()
         .filter(|line| !line.trim_start().starts_with("//"))
         .flat_map(str::chars)
@@ -377,18 +379,23 @@ fn worker() -> String {
 }
 
 /// The part of the worker from `start` up to the next event listener or function.
-fn part<'a>(code: &'a str, start: &str) -> &'a str {
+pub(super) fn part<'a>(code: &'a str, start: &str) -> &'a str {
     let at = code.find(start).unwrap_or_else(|| panic!("no {start}"));
     let rest = &code[at + start.len()..];
-    let end = ["self.addEventListener(", "functionofflineFile("]
-        .iter()
-        .filter_map(|next| rest.find(next))
-        .min();
+    let end = [
+        "self.addEventListener(",
+        "functionofflineFile(",
+        "functionstoredName(",
+        "asyncfunctionanswer(",
+    ]
+    .iter()
+    .filter_map(|next| rest.find(next))
+    .min();
     &rest[..end.unwrap_or(rest.len())]
 }
 
 /// Asserts that the texts occur in `code` in this order.
-fn in_order(code: &str, texts: &[&str]) {
+pub(super) fn in_order(code: &str, texts: &[&str]) {
     let mut rest = code;
     for text in texts {
         let at = rest
@@ -402,7 +409,7 @@ fn in_order(code: &str, texts: &[&str]) {
 /// installation, and has no other way to keep something on the device.
 #[test]
 fn the_worker_stores_only_the_two_offline_files() {
-    let code = worker();
+    let code = worker("/sw.js");
     for fixed in [
         "constOFFLINE_PAGE='/offline.html';",
         "constOFFLINE_STYLE='/offline.css';",
@@ -437,7 +444,7 @@ fn the_worker_stores_only_the_two_offline_files() {
 /// its failure branch; an answer, whatever its status, is passed on.
 #[test]
 fn the_worker_uses_storage_only_after_a_failed_request() {
-    let code = worker();
+    let code = worker("/sw.js");
     let fetch = part(&code, "self.addEventListener('fetch',");
     in_order(
         fetch,
@@ -459,7 +466,7 @@ fn the_worker_uses_storage_only_after_a_failed_request() {
 /// A2: activation deletes every store but the current one.
 #[test]
 fn the_worker_deletes_older_stores() {
-    let code = worker();
+    let code = worker("/sw.js");
     let activate = part(&code, "self.addEventListener('activate',");
     in_order(
         activate,
@@ -476,7 +483,7 @@ fn the_worker_deletes_older_stores() {
 /// before any stored file is chosen; only page loads get the offline page.
 #[test]
 fn the_worker_leaves_forms_other_origins_and_the_backup_alone() {
-    let code = worker();
+    let code = worker("/sw.js");
     let rule = part(&code, "functionofflineFile(");
     in_order(
         rule,
@@ -493,10 +500,11 @@ fn the_worker_leaves_forms_other_origins_and_the_backup_alone() {
 
 /// A3: the path the worker leaves alone is the one the settings page links to and the
 /// server answers with the backup.
-#[sqlx::test]
-async fn the_excluded_path_is_the_backup_download(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn the_excluded_path_is_the_backup_download() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     let page = send(&router, Call::get("/settings").session(&token)).await;
     let html = markup(&page.body);
     let downloads: Vec<_> = tags(&html)
@@ -512,9 +520,10 @@ async fn the_excluded_path_is_the_backup_download(pool: PgPool) {
 
 /// A2: `/sw.js` and the offline files are revalidated on every use (`no-cache`), so an
 /// upgrade reaches the installed app.
-#[sqlx::test]
-async fn the_worker_is_served_with_no_cache(pool: PgPool) {
-    let router = super::app(&pool);
+#[tokio::test]
+async fn the_worker_is_served_with_no_cache() {
+    let storage = Storage::in_memory();
+    let router = super::app(&storage);
     for path in ["/sw.js", "/offline.html", "/offline.css"] {
         let r = send(&router, Call::get(path)).await;
         assert_eq!(r.status, StatusCode::OK, "{path} (target/site built?)");

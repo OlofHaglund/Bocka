@@ -1,6 +1,6 @@
 [package]
 name = "bocka"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "GPL-3.0-only"
 
@@ -14,47 +14,59 @@ leptos_router = "0.8"
 leptos_axum = { version = "0.8", optional = true }
 axum = { version = "0.8", features = ["multipart"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"], optional = true }
-sqlx = { version = "0.9", default-features = false, features = [
-    "runtime-tokio",
-    "tls-rustls",
-    "postgres",
-    "macros",
-    "migrate",
-], optional = true }
+# The server's storage (APP010, design/storage.md).
+redb = { version = "5", optional = true }
+# Time zones and their history, from a copy inside the program (APP010), so they don't
+# depend on the container.
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"], optional = true }
 dotenvy = { version = "0.15", optional = true }
 serde = { version = "1", features = ["derive"] }
 # Markdown descriptions (TK005): the parser only; the HTML is built as Leptos elements.
 pulldown-cmark = { version = "0.13", default-features = false }
 wasm-bindgen = { version = "0.2", optional = true }
+# The device's own data (APP010): waiting for IndexedDB, in futures that Leptos wants `Send`.
+wasm-bindgen-futures = { version = "0.4", optional = true }
+send_wrapper = { version = "0.6", features = ["futures"], optional = true }
+js-sys = { version = "0.3", optional = true }
 console_error_panic_hook = { version = "0.1", optional = true }
 argon2 = { version = "0.6.0", optional = true }
 sha2 = { version = "0.11.1", optional = true }
 base64 = { version = "0.23.1", optional = true }
 getrandom = { version = "0.3", optional = true }
 # Web Push (TK006): encryption and VAPID signing build the request, reqwest sends it.
-serde_json = { version = "1.0.157", optional = true }
+serde_json = "1.0.157"
+# The type of a request method, in the protocols of `src/tasks/calls.rs`.
+http = "1"
 web-push-native = { version = "=0.6.0", optional = true }
+# The user guide at /doc (DOC001): its files, built by Jekyll, are served as they are.
+tower-http = { version = "0.6", features = ["fs"], optional = true }
 reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls-webpki-roots"], optional = true }
 
 [features]
 # Browser build (WebAssembly): hydrates the server-rendered page.
-hydrate = ["leptos/hydrate", "dep:console_error_panic_hook", "dep:wasm-bindgen"]
-# Server build: axum + database.
+hydrate = [
+    "leptos/hydrate",
+    "dep:console_error_panic_hook",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:send_wrapper",
+    "dep:js-sys",
+]
+# Server build: axum and the storage.
 ssr = [
     "dep:axum",
     "dep:tokio",
     "dep:leptos_axum",
-    "dep:sqlx",
+    "dep:redb",
+    "dep:jiff",
     "dep:dotenvy",
     "dep:argon2",
     "dep:sha2",
     "dep:base64",
     "dep:getrandom",
-    "dep:serde_json",
     "dep:web-push-native",
     "dep:reqwest",
-    # The user guide (DOC001) is rendered to HTML on the server only.
-    "pulldown-cmark/html",
+    "dep:tower-http",
     "leptos/ssr",
     "leptos_meta/ssr",
     "leptos_router/ssr",
@@ -92,3 +104,8 @@ opt-level = 3
 [dev-dependencies]
 # In-process HTTP tests of the router (`Router` as a one-shot service).
 tower = { version = "0.5", features = ["util"] }
+
+# Line numbers for error traces, without the rest of the debug information: with all of it
+# the test program passes 4 GiB and can't be linked.
+[profile.dev]
+debug = "line-tables-only"

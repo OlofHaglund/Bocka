@@ -22,6 +22,7 @@ use super::{
     tag_chips::TypedText,
     tag_dialogs::{TagDialog, TagDialogState},
     template_dialogs::{EventTemplateDialog, TaskTemplateDialog},
+    template_lines::TemplateLines,
     template_menu::{TemplateSavedBanner, TemplateSaving},
     view_dialog::{ViewDialog, ViewDialogState},
 };
@@ -43,6 +44,9 @@ struct DeleteTarget {
     name: String,
 }
 
+/// Most top-level task lines of an event template whose list is open at first.
+const OPEN_LINES: usize = 5;
+
 /// The length of an event template: "N days", "1 day", or "Any length" without one.
 fn days(length: Option<i32>) -> String {
     match length {
@@ -57,6 +61,7 @@ fn days(length: Option<i32>) -> String {
 #[component]
 pub fn TemplatesPage() -> impl IntoView {
     let refresh = RwSignal::new(0u32);
+    super::local::follow_other_tabs(refresh);
     let reload = RwSignal::new(0u32);
     let pane = Resource::new(move || refresh.get(), |_| list_tasks("today".to_owned()));
     let menu = MenuState::new();
@@ -243,7 +248,10 @@ fn TaskTemplateSection(
 }
 
 /// Event templates: heading, New button and the list (name, length and number of
-/// tasks, then Edit, Delete and Use).
+/// tasks, then Edit, Delete and Use). Under a template with task lines, its lines
+/// grouped by phase ([`TemplateLines`], EV002 update) in a `<details>` with the
+/// summary "N tasks" (top-level lines), open when there are at most
+/// [`OPEN_LINES`] of them.
 #[component]
 fn EventTemplateSection(
     templates: Vec<EventTemplate>,
@@ -267,12 +275,22 @@ fn EventTemplateSection(
                 name: template.name.clone(),
             };
             let id = template.id.clone();
-            let summary = match template.tasks.iter().filter(|line| !line.subtask).count() {
+            let count = template.tasks.iter().filter(|line| !line.subtask).count();
+            let summary = match count {
                 0 => days(template.length_days),
                 1 => format!("{} · 1 task", days(template.length_days)),
                 n => format!("{} · {n} tasks", days(template.length_days)),
             };
             let name = template.name.clone();
+            let lines = (!template.tasks.is_empty()).then(|| {
+                let tasks = if count == 1 { "1 task".to_owned() } else { format!("{count} tasks") };
+                view! {
+                    <details class="template-lines" open=count <= OPEN_LINES>
+                        <summary>{tasks}</summary>
+                        <TemplateLines lines=template.tasks.clone()/>
+                    </details>
+                }
+            });
             view! {
                 <li class="template-item">
                     <span id=name_id class="template-text">{name}</span>
@@ -285,6 +303,7 @@ fn EventTemplateSection(
                         <button type="button" id=use_id class="secondary" aria-labelledby=use_label
                             on:click=move |_| on_use.run(id.clone())>"Use"</button>
                     </span>
+                    {lines}
                 </li>
             }
         })

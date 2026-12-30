@@ -16,6 +16,10 @@ An event template can hold the tasks that belong to the event. Open **Templates*
 
 For each task, choose when it belongs to the event (**Before**, **On the start day**, **During** or **After**) and fill in **Days** to give it a due date. Before counts days before the start, During counts days after the start, and After counts days after the end, where 0 is the day after the end. Leave **Days** empty for no due date.
 
+The Templates page lists the tasks of each event template under it, grouped by phase. Press the number of tasks to show or hide the list.
+
+When you choose a template in **Create new Event**, its tasks are listed under the template. Once you have chosen the dates, each task shows the due date it will get.
+
 ## Subtasks in templates
 
 Templates can hold subtasks. When you use the template, the task is created with its subtasks.

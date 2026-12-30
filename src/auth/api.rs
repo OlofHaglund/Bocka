@@ -76,7 +76,7 @@ pub async fn logout(endpoint: Option<String>) -> Result<(), ServerFnError> {
     use crate::auth::{http, service, session};
     match http::guard().await {
         Ok(g) => match service::logout(
-            &g.state.pool,
+            &g.state.storage,
             g.token.as_deref(),
             &endpoint.unwrap_or_default(),
         )

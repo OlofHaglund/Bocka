@@ -12,12 +12,17 @@
 // The create and dates functions carry the repeat and reminder fields as form fields.
 #![allow(clippy::too_many_arguments)]
 
+use super::{
+    book::{Book, Moment},
+    calls::{Ask, Change, Submit},
+    error::TaskError,
+};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::{actions::TaskAction, recurrence::RecurSpec};
 
-/// A tag as sent to the browser: its handle and display name. Database ids are
+/// A tag as sent to the browser: its handle and display name. Internal details are
 /// deliberately not included.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct TagView {
@@ -319,7 +324,7 @@ pub struct TaskList {
 /// `view` is only used for the redirect. The owner comes from the session. Runs the
 /// `Origin` guard first; without a valid session it writes nothing and redirects
 /// to `/login`.
-#[server]
+#[server(protocol = crate::tasks::calls::Submits)]
 pub async fn create_task(
     title: String,
     due_date: String,
@@ -336,13 +341,13 @@ pub async fn create_task(
     remind_at: Option<String>,
     event: Option<String>,
     phase: Option<String>,
-) -> Result<(), ServerFnError> {
-    use crate::tasks::{http, recurrence::RecurText, service, views::View};
-    let view = View::parse(&view);
-    let Some(caller) = http::begin(&view).await else {
-        return Ok(());
-    };
-    let recur = RecurText::from_request(
+) -> Result<bool, ServerFnError> {
+    crate::tasks::http::submit(CreateTask {
+        title,
+        due_date,
+        start_date,
+        tags,
+        view,
         recur,
         recur_n,
         recur_unit,
@@ -350,24 +355,65 @@ pub async fn create_task(
         recur_month,
         recur_day,
         recur_until,
-    );
-    let new = service::NewTask {
-        title: &title,
-        due: &due_date,
-        start: &start_date,
-        tags: tags.as_deref().unwrap_or_default(),
-        recur: recur.as_fields(),
-        remind: remind_at.as_deref().unwrap_or_default(),
-    };
-    let in_event = service::InEvent {
-        event: event.as_deref().unwrap_or_default(),
-        phase: phase.as_deref().unwrap_or_default(),
-    };
-    match service::create_in_event(&caller.state.pool, &new, &in_event, None).await {
-        Ok(_) => http::done(&view),
-        Err(e) => http::fail(&e, &view),
+        remind_at,
+        event,
+        phase,
+    })
+    .await
+}
+
+impl Change<()> for CreateTask {
+    fn change(self, book: &mut Book, now: Moment<'_>) -> Result<(), TaskError> {
+        use crate::tasks::{
+            book::create::{InEvent, NewTask},
+            recurrence::RecurText,
+        };
+        let Self {
+            title,
+            due_date,
+            start_date,
+            tags,
+            recur,
+            recur_n,
+            recur_unit,
+            recur_weekday,
+            recur_month,
+            recur_day,
+            recur_until,
+            remind_at,
+            event,
+            phase,
+            ..
+        } = self;
+        let recur = RecurText::from_request(
+            recur,
+            recur_n,
+            recur_unit,
+            recur_weekday,
+            recur_month,
+            recur_day,
+            recur_until,
+        );
+        let new = NewTask {
+            title: &title,
+            due: &due_date,
+            start: &start_date,
+            tags: tags.as_deref().unwrap_or_default(),
+            recur: recur.as_fields(),
+            remind: remind_at.as_deref().unwrap_or_default(),
+        };
+        let in_event = InEvent {
+            event: event.as_deref().unwrap_or_default(),
+            phase: phase.as_deref().unwrap_or_default(),
+        };
+        book.create_task_in_event(&new, &in_event, now.at).map(drop)
     }
-    Ok(())
+}
+
+impl Submit for CreateTask {
+    fn view(&self) -> &str {
+        &self.view
+    }
 }
 
 /// Checks (`completed = true`) or unchecks the task named by the handle `task`
@@ -381,32 +427,47 @@ pub async fn create_task(
 /// done?"): it then completes the open subtasks too; without it nothing is written
 /// and the error is `subtask_open`. Runs the `Origin` guard first;
 /// without a valid session it writes nothing and redirects to `/login`.
-#[server]
+#[server(protocol = crate::tasks::calls::Submits)]
 pub async fn set_task_completed(
     task: String,
     completed: bool,
     view: String,
     due_date: Option<String>,
     complete_subtasks: Option<bool>,
-) -> Result<(), ServerFnError> {
-    use crate::tasks::{http, service, views::View};
-    let view = View::parse(&view);
-    let Some(caller) = http::begin(&view).await else {
-        return Ok(());
-    };
-    let zone = http::request_zone(&caller.state.pool).await;
-    let shown = due_date.unwrap_or_default();
-    let check = service::Check {
+) -> Result<bool, ServerFnError> {
+    crate::tasks::http::submit(SetTaskCompleted {
+        task,
         completed,
-        complete_subtasks: complete_subtasks.unwrap_or(false),
-        shown_due: &shown,
-        zone: &zone,
-    };
-    match service::set_completed_with(&caller.state.pool, &task, &check, None).await {
-        Ok(()) => http::done(&view),
-        Err(e) => http::fail(&e, &view),
+        view,
+        due_date,
+        complete_subtasks,
+    })
+    .await
+}
+
+impl Change<()> for SetTaskCompleted {
+    fn change(self, book: &mut Book, now: Moment<'_>) -> Result<(), TaskError> {
+        let Self {
+            task,
+            completed,
+            due_date,
+            complete_subtasks,
+            ..
+        } = self;
+        let shown = due_date.unwrap_or_default();
+        let complete_subtasks = complete_subtasks.unwrap_or(false);
+        if completed {
+            book.check_task(&task, &shown, complete_subtasks, now)
+        } else {
+            book.uncheck_task(&task, now)
+        }
     }
-    Ok(())
+}
+
+impl Submit for SetTaskCompleted {
+    fn view(&self) -> &str {
+        &self.view
+    }
 }
 
 /// Returns the signed-in user's tasks for `view` (unknown values mean Today),
@@ -414,57 +475,65 @@ pub async fn set_task_completed(
 /// `Origin` check. Being logged in comes from the request's `Option<Authenticated>`
 /// extension and the time zone from the `tz` cookie; without a session this is an
 /// error with status 401 and no rows are read.
-#[server]
+#[server(protocol = crate::tasks::calls::Asks)]
 pub async fn list_tasks(view: String) -> Result<TaskList, ServerFnError> {
-    use crate::tasks::{http, list, views::View};
-    let caller = http::read_caller().await?;
-    let zone = http::request_zone(&caller.state.pool).await;
-    http::remember_zone(&caller.state.pool).await;
-    list::list(&caller.state.pool, View::parse(&view), &zone, None)
-        .await
-        .map_err(|e| {
-            leptos::logging::warn!("task list failed: {e}");
-            ServerFnError::new("server")
-        })
+    crate::tasks::http::ask_from_page(ListTasks { view }).await
+}
+
+impl Ask<TaskList> for ListTasks {
+    fn ask(self, book: &Book, now: Moment<'_>) -> Result<TaskList, TaskError> {
+        use crate::tasks::views::View;
+        let Self { view } = self;
+        Ok(book.list(&View::parse(&view), now))
+    }
 }
 
 /// Returns the detail of the task named by the handle `task` (title, description,
 /// dates, tags, completion, and its parent or its subtasks, TK009). Read-only. A malformed or unknown handle is
 /// the error `task_gone` (status 404), the same in both cases; no session is
 /// status 401.
-#[server]
+#[server(protocol = crate::tasks::calls::Asks)]
 pub async fn get_task_detail(task: String) -> Result<TaskDetail, ServerFnError> {
-    use crate::tasks::{edit, http};
-    let caller = http::read_caller().await?;
-    edit::get_detail(&caller.state.pool, &task)
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::ask(GetTaskDetail { task }).await
+}
+
+impl Ask<TaskDetail> for GetTaskDetail {
+    fn ask(self, book: &Book, _: Moment<'_>) -> Result<TaskDetail, TaskError> {
+        let Self { task } = self;
+        book.get_detail(&task)
+    }
 }
 
 /// Saves a new title for the task `task` and returns the task as saved. `#word`
 /// tokens in the title become tags added to the task and leave the title; a title
 /// of only tags is `title_empty`. Runs the `Origin` guard first.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn update_task_title(task: String, title: String) -> Result<TaskDetail, ServerFnError> {
-    use crate::tasks::{edit, http};
-    let caller = http::begin_api().await?;
-    edit::update_title(&caller.state.pool, &task, &title, None)
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::change(UpdateTaskTitle { task, title }).await
+}
+
+impl Change<TaskDetail> for UpdateTaskTitle {
+    fn change(self, book: &mut Book, now: Moment<'_>) -> Result<TaskDetail, TaskError> {
+        let Self { task, title } = self;
+        book.update_title(&task, &title, now.at)
+    }
 }
 
 /// Saves the description of the task `task` (empty clears it) and returns the task
 /// as saved, with the description normalised. Runs the `Origin` guard first.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn update_task_description(
     task: String,
     description: String,
 ) -> Result<TaskDetail, ServerFnError> {
-    use crate::tasks::{edit, http};
-    let caller = http::begin_api().await?;
-    edit::update_description(&caller.state.pool, &task, &description)
-        .await
-        .map_err(http::reject)
+    crate::tasks::http::change(UpdateTaskDescription { task, description }).await
+}
+
+impl Change<TaskDetail> for UpdateTaskDescription {
+    fn change(self, book: &mut Book, _: Moment<'_>) -> Result<TaskDetail, TaskError> {
+        let Self { task, description } = self;
+        book.update_description(&task, &description)
+    }
 }
 
 /// Saves the due date and the start date of the task `task` together (empty text
@@ -473,7 +542,7 @@ pub async fn update_task_description(
 /// time `remind_at` (`HH:MM`; missing or empty removes it) and returns the task
 /// as saved. A rule on a subtask is `subtask_recur` (TK009). Runs the `Origin`
 /// guard first.
-#[server]
+#[server(protocol = crate::tasks::calls::Changes)]
 pub async fn update_task_dates(
     task: String,
     due_date: String,
@@ -487,9 +556,10 @@ pub async fn update_task_dates(
     recur_until: Option<String>,
     remind_at: Option<String>,
 ) -> Result<TaskDetail, ServerFnError> {
-    use crate::tasks::{edit, http, recurrence::RecurText};
-    let caller = http::begin_api().await?;
-    let recur = RecurText::from_request(
+    crate::tasks::http::change(UpdateTaskDates {
+        task,
+        due_date,
+        start_date,
         recur,
         recur_n,
         recur_unit,
@@ -497,17 +567,39 @@ pub async fn update_task_dates(
         recur_month,
         recur_day,
         recur_until,
-    );
-    edit::update_dates(
-        &caller.state.pool,
-        &task,
-        &due_date,
-        &start_date,
-        &recur.as_fields(),
-        remind_at.as_deref().unwrap_or_default(),
-    )
+        remind_at,
+    })
     .await
-    .map_err(http::reject)
+}
+
+impl Change<TaskDetail> for UpdateTaskDates {
+    fn change(self, book: &mut Book, _: Moment<'_>) -> Result<TaskDetail, TaskError> {
+        use crate::tasks::recurrence::RecurText;
+        let Self {
+            task,
+            due_date,
+            start_date,
+            recur,
+            recur_n,
+            recur_unit,
+            recur_weekday,
+            recur_month,
+            recur_day,
+            recur_until,
+            remind_at,
+        } = self;
+        let recur = RecurText::from_request(
+            recur,
+            recur_n,
+            recur_unit,
+            recur_weekday,
+            recur_month,
+            recur_day,
+            recur_until,
+        );
+        let remind = remind_at.as_deref().unwrap_or_default();
+        book.update_dates(&task, &due_date, &start_date, &recur.as_fields(), remind)
+    }
 }
 
 /// The error code carried by a failed dialog call (`task_gone`, `title_empty`,

@@ -44,21 +44,20 @@ fn raw(text: &str) -> Vec<u8> {
 }
 
 /// Puts a key pair into the instance as if an earlier version had stored it.
-async fn store_pair(pool: &PgPool, private: &str, public: &str) {
-    sqlx::query("UPDATE instance SET vapid_private = $1, vapid_public = $2 WHERE id = 1")
-        .bind(private)
-        .bind(public)
-        .execute(pool)
-        .await
-        .unwrap();
+async fn store_pair(storage: &Storage, private: &str, public: &str) {
+    let pair = serde_json::json!({ "private": private, "public": public }).to_string();
+    change_stored(storage, move |tx| {
+        tx.put_text(keys::KEYS.name(), keys::KEYS_ID, &pair)
+    })
+    .await;
 }
 
 /// The stored key pair, private half first.
-async fn stored_pair(pool: &PgPool) -> (String, String) {
-    sqlx::query_as("SELECT vapid_private, vapid_public FROM instance WHERE id = 1")
-        .fetch_one(pool)
-        .await
-        .unwrap()
+async fn stored_pair(storage: &Storage) -> (String, String) {
+    let text = stored_texts(storage, &keys::KEYS).await.remove(0).1;
+    let pair: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let half = |name: &str| pair[name].as_str().unwrap().to_owned();
+    (half("private"), half("public"))
 }
 
 /// The public half of a signing key in the stored format.
@@ -90,13 +89,14 @@ fn open(body: &[u8]) -> Vec<u8> {
 
 /// A key pair stored by the old version is kept as it is and still signs as the
 /// public key the browsers subscribed with.
-#[sqlx::test]
-async fn a_key_pair_of_the_old_version_still_works(pool: PgPool) {
-    store_pair(&pool, OLD_PRIVATE, OLD_PUBLIC).await;
-    let keys = keys::load_or_create(&pool).await.unwrap();
+#[tokio::test]
+async fn a_key_pair_of_the_old_version_still_works() {
+    let storage = Storage::in_memory();
+    store_pair(&storage, OLD_PRIVATE, OLD_PUBLIC).await;
+    let keys = keys::load_or_create(&storage).await.unwrap();
     assert_eq!(keys.public, OLD_PUBLIC);
     assert_eq!(
-        stored_pair(&pool).await,
+        stored_pair(&storage).await,
         (OLD_PRIVATE.to_owned(), OLD_PUBLIC.to_owned())
     );
     let key = keys.signing_key().unwrap();
@@ -107,10 +107,11 @@ async fn a_key_pair_of_the_old_version_still_works(pool: PgPool) {
 
 /// A new key pair has the stored format: a 32-byte private key and the matching
 /// 65-byte uncompressed public point.
-#[sqlx::test]
-async fn a_new_key_pair_has_the_stored_format(pool: PgPool) {
-    let keys = keys::load_or_create(&pool).await.unwrap();
-    let (private, public) = stored_pair(&pool).await;
+#[tokio::test]
+async fn a_new_key_pair_has_the_stored_format() {
+    let storage = Storage::in_memory();
+    let keys = keys::load_or_create(&storage).await.unwrap();
+    let (private, public) = stored_pair(&storage).await;
     assert_eq!(raw(&private).len(), 32);
     assert_eq!((raw(&public).len(), raw(&public)[0]), (65, 4));
     assert_eq!(public_of(&keys.signing_key().unwrap()), public);
@@ -118,10 +119,11 @@ async fn a_new_key_pair_has_the_stored_format(pool: PgPool) {
 
 /// The request carries a VAPID token that verifies with the stored public key, and
 /// the headers a push service needs.
-#[sqlx::test]
-async fn the_request_is_signed_with_the_stored_key(pool: PgPool) {
-    store_pair(&pool, OLD_PRIVATE, OLD_PUBLIC).await;
-    let key = keys::load_or_create(&pool)
+#[tokio::test]
+async fn the_request_is_signed_with_the_stored_key() {
+    let storage = Storage::in_memory();
+    store_pair(&storage, OLD_PRIVATE, OLD_PUBLIC).await;
+    let key = keys::load_or_create(&storage)
         .await
         .unwrap()
         .signing_key()
@@ -193,10 +195,11 @@ fn the_body_decrypts_to_the_payload() {
 }
 
 /// The real sender refuses malformed subscription keys before any request is made,
-/// also when they were changed in the database.
-#[sqlx::test]
-async fn the_real_sender_refuses_malformed_subscription_keys(pool: PgPool) {
-    let keys = keys::load_or_create(&pool).await.unwrap();
+/// also when they were changed in the storage.
+#[tokio::test]
+async fn the_real_sender_refuses_malformed_subscription_keys() {
+    let storage = Storage::in_memory();
+    let keys = keys::load_or_create(&storage).await.unwrap();
     let sender = WebPushSender::new(&keys, None).unwrap();
     let zeros = |n: usize| URL_SAFE_NO_PAD.encode(vec![0u8; n]);
     let off_curve = URL_SAFE_NO_PAD.encode([4u8; 65]);
@@ -216,7 +219,6 @@ async fn the_real_sender_refuses_malformed_subscription_keys(pool: PgPool) {
         (UA_PUBLIC, &long_auth),
     ] {
         let subscription = store::Subscription {
-            id: 1,
             endpoint: "https://bocka-test.invalid.push.apple.com/x".into(),
             p256dh: p256dh.into(),
             auth: auth.into(),
@@ -231,8 +233,9 @@ async fn the_real_sender_refuses_malformed_subscription_keys(pool: PgPool) {
 
 /// A malformed stored private key is an error for the sender, never a panic, and is
 /// not silently replaced (that would cut off every subscribed device).
-#[sqlx::test]
-async fn a_malformed_stored_private_key_is_an_error(pool: PgPool) {
+#[tokio::test]
+async fn a_malformed_stored_private_key_is_an_error() {
+    let storage = Storage::in_memory();
     let padded = format!("{OLD_PRIVATE}=");
     let bytes = |byte: u8, n: usize| URL_SAFE_NO_PAD.encode(vec![byte; n]);
     for private in [
@@ -247,10 +250,10 @@ async fn a_malformed_stored_private_key_is_an_error(pool: PgPool) {
         bytes(0, 32),
         bytes(0xff, 32),
     ] {
-        store_pair(&pool, &private, OLD_PUBLIC).await;
-        let keys = keys::load_or_create(&pool).await.unwrap();
+        store_pair(&storage, &private, OLD_PUBLIC).await;
+        let keys = keys::load_or_create(&storage).await.unwrap();
         assert!(keys.signing_key().is_none(), "{private:?} accepted");
         assert!(WebPushSender::new(&keys, None).is_err());
-        assert_eq!(stored_pair(&pool).await.0, private);
+        assert_eq!(stored_pair(&storage).await.0, private);
     }
 }

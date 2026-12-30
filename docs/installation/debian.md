@@ -6,9 +6,11 @@ nav_order: container
 
 # Bocka on Debian with Podman
 
-This will run Bocka containers on Debian with Podman.
+This will run Bocka in a container on Debian with Podman.
 
 **Requires Debian 13 (trixie) or newer**
+
+Do you have Bocka 0.4 or older? Then follow [Move from version 0.4](move.md).
 
 ## Prepare Debian
 
@@ -23,7 +25,7 @@ sudo dpkg-reconfigure unattended-upgrades
 Install dependencies needed.
 
 ```
-sudo apt update && sudo apt install -y podman passt uidmap dbus-user-session systemd-container openssl
+sudo apt update && sudo apt install -y podman passt uidmap dbus-user-session systemd-container
 ```
 
 `systemd-container` provides `machinectl`. If you switch to the Bocka user from another account, use `sudo machinectl shell <user>@` instead of `su`, so that `systemctl --user` works.
@@ -35,67 +37,31 @@ Create the environment file for Bocka.
 ```bash
 mkdir -p ~/.config/bocka
 cat > ~/.config/bocka/bocka.env <<EOF
-POSTGRES_USER=todo
-POSTGRES_PASSWORD=$(openssl rand -hex 24)
-POSTGRES_DB=todo
+DATA_FILE=/data/bocka.redb
 TRUST_PROXY=false
 EOF
 chmod 600 ~/.config/bocka/bocka.env
 ```
 
-Then we create systemd files for the containers so they autostart.
+Then we create a systemd file for the container so it autostarts.
 
 ```bash
 mkdir -p ~/.config/containers/systemd
 ```
 
 ```bash
-cat > ~/.config/containers/systemd/bocka.pod <<'EOF'
-[Pod]
-PodName=bocka
-PublishPort=127.0.0.1:3000:3000
-
-[Install]
-WantedBy=default.target
-EOF
-```
-
-```bash
-cat > ~/.config/containers/systemd/bocka-postgres.container <<'EOF'
-[Unit]
-Description=Bocka database
-
-[Container]
-ContainerName=bocka-postgres
-Pod=bocka.pod
-Image=docker.io/library/postgres:17-alpine
-Exec=postgres -c listen_addresses=localhost
-EnvironmentFile=%h/.config/bocka/bocka.env
-Volume=bocka-pgdata:/var/lib/postgresql/data
-NoNewPrivileges=true
-AutoUpdate=registry
-
-[Service]
-Restart=always
-
-[Install]
-WantedBy=default.target
-EOF
-```
-
-```bash
 cat > ~/.config/containers/systemd/bocka-app.container <<'EOF'
 [Unit]
 Description=Bocka
-Requires=bocka-postgres.service
-After=bocka-postgres.service
 
 [Container]
 ContainerName=bocka-app
-Pod=bocka.pod
 Image=docker.io/j0ffe/bocka:latest
+PublishPort=127.0.0.1:3000:3000
+Volume=bocka-data:/data
 EnvironmentFile=%h/.config/bocka/bocka.env
 User=10001
+Group=10001
 ReadOnly=true
 DropCapability=ALL
 NoNewPrivileges=true
@@ -117,15 +83,15 @@ sudo loginctl enable-linger "$USER"
 loginctl show-user "$USER" --property=Linger   # should say Linger=yes
 ```
 
-Now we can start the app. Podman should automatically pull the images from Docker Hub.
+Now we can start the app. Podman should automatically pull the image from Docker Hub.
 
 ```bash
 systemctl --user daemon-reload
-systemctl --user start bocka-pod
+systemctl --user start bocka-app
 systemctl --user status bocka-app
 ```
 
-`AutoUpdate=registry` only takes effect when Podman's auto-update timer is enabled. Turn it on so the containers are updated to the newest images daily:
+`AutoUpdate=registry` only takes effect when Podman's auto-update timer is enabled. Turn it on so Bocka is updated to the newest image daily:
 
 ```bash
 systemctl --user enable --now podman-auto-update.timer
@@ -139,7 +105,7 @@ To update right away, run this as the user that runs Bocka:
 podman auto-update
 ```
 
-Add `--dry-run` to only check whether there are new images.
+Add `--dry-run` to only check whether there is a new image.
 
 Verify that Bocka is running on http://localhost:3000
 ```bash

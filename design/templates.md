@@ -84,7 +84,7 @@ Templates are listed by their text, ignoring case; duplicates are allowed.
 - The Templates page has a **Use** button on every event template that opens
   the same dialog with the template chosen.
 - `create_event` gets an optional `template` handle. With it, after the event
-  is created in the same transaction, one task is created for each task line:
+  is created in the same change, one task is created for each task line:
   the line's text and tags plus **all the event's tags** (so the task is part
   of the event; duplicates once; more than 10 tags in all is `tag_count`), due
   by the line's phase (Before start − N, On the start day the start, During
@@ -154,7 +154,7 @@ them; they are edited on the Templates page. Chosen by the team:
 - "Save as template" from an event: each task of the event is followed by its
   subtasks. A subtask that is part of the event is saved only under its parent; one
   whose parent isn't part of the event is a task line of its own.
-- Use: parent and subtasks are created in order in one transaction, all or nothing,
+- Use: parent and subtasks are created in order, all or nothing,
   with every task limit. The per-minute `task_rate` is checked once, for the
   task itself; the tasks created count in the window, so the next use within a minute
   may be refused.
@@ -190,9 +190,31 @@ them; they are edited on the Templates page. Chosen by the team:
   line of text only mean Before).
 - Server functions: `list_templates()` and `list_task_choices()` (read only), `save_task_template(id?,
   …)`, `save_event_template(id?, …)` (no id: create; with id: replace all
-  fields in one transaction; unknown id `template_gone`), `delete_template(id)`.
+  fields at once; unknown id `template_gone`), `delete_template(id)`.
   All writing functions are dialog functions with the Origin guard and the
   session.
+
+### Listing the task lines (EV002 update)
+
+Owner (2026-12-22): the tasks of an event template are listed on the Templates
+page and in the create-event dialog when the template is chosen. Chosen by the team:
+
+- One shared component shows the lines **grouped by phase** in phase order
+  (Before, On the start day, During, After; a phase without lines is left out),
+  each line as its text with its tags (`TypedText`), the days text of its phase
+  ("3 days before", "On the start day", …; nothing for a line without days), and
+  its subtask lines indented under it. Texts are text nodes only.
+- **Templates page:** under each event template's summary line, the list
+  collapsed in a `<details>` with the summary "N tasks" (open by default when
+  there are at most 5 top-level lines). A template without lines shows no list.
+- **Create-event dialog:** the existing "These tasks will be created:" list uses
+  the component and, once a start date is chosen (and for After, an end date),
+  shows each line's due date as the create would compute it (the same rule:
+  During at most the last day), instead of the days text. It changes when the
+  dates change. The list is shown directly under the Template select.
+- Nothing new on the server: `list_templates` already returns the lines with
+  phase, days and subtasks. The due dates are computed in the browser with the
+  shared rule function of `phases.rs`, so dialog and server can't disagree.
 
 ## Limits (per instance)
 
@@ -203,7 +225,7 @@ count.
 
 ## Identifying and storage
 
-Every template has a random `public_id` (UUID) as its handle; database ids
+Every template has a random `public_id` (UUID) as its handle; internal ids
 never reach the browser (conventions). Tables:
 
 - `task_templates(id, public_id unique, text, description, due_offset,
@@ -264,3 +286,12 @@ codes are reused where the rule is the same.
 
 - "Save as template" copies an active rule only and the tags in name order. With only a start date, its offset counts from today.
 - "Create task" on the Templates page goes to the All view. Choosing the same template again in the event dialog does not fill the fields again.
+
+### Decisions of the developer (EV002 update)
+
+- Before the end date is chosen, the dialog shows the dates of Before and On
+  the start day, During as start + N (the last-day cap needs the end), and the
+  days text for After. Dates are shown relative to today, like the task rows.
+- With the lines grouped by phase, the During text is "N days after the start"
+  (no "During, " in front), and a line without days shows nothing.
+- Every group has its phase name, also when all lines are in Before.

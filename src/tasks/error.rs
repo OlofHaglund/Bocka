@@ -72,7 +72,7 @@ pub enum TaskError {
     OriginRejected,
     /// How long completed tasks are kept is not `month` or `never` (TK016).
     KeepInvalid,
-    /// Database failure; details stay in the log.
+    /// Storage failure; details stay in the log.
     Internal(String),
 }
 
@@ -210,12 +210,13 @@ impl From<TitleInputError> for TaskError {
     }
 }
 
-impl From<sqlx::Error> for TaskError {
-    fn from(err: sqlx::Error) -> Self {
-        Self::Internal(format!("database: {err}"))
+impl From<crate::storage::StorageError> for TaskError {
+    fn from(err: crate::storage::StorageError) -> Self {
+        Self::Internal(err.to_string())
     }
 }
 
+#[cfg(feature = "ssr")]
 impl From<crate::auth::error::AuthError> for TaskError {
     /// Origin rejections keep their meaning; anything else is internal.
     fn from(err: crate::auth::error::AuthError) -> Self {

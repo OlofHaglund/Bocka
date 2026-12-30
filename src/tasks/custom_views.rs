@@ -104,7 +104,7 @@ impl WindowBasis {
 }
 
 /// An inclusive date range with an optional start and an optional end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct DateRange {
     /// First day (inclusive); `None`: no lower bound.
     pub from: Option<CalDate>,
@@ -116,6 +116,18 @@ impl DateRange {
     /// True when at least one end is set: the range is a condition.
     pub fn is_set(&self) -> bool {
         self.from.is_some() || self.to.is_some()
+    }
+
+    /// True when `day` lies in the range; no day lies in none.
+    pub fn contains(&self, day: Option<CalDate>) -> bool {
+        day.is_some_and(|day| {
+            self.from.is_none_or(|from| day >= from) && self.to.is_none_or(|to| day <= to)
+        })
+    }
+
+    /// The day, when the range is exactly one.
+    pub fn single_day(&self) -> Option<CalDate> {
+        self.from.filter(|_| self.from == self.to)
     }
 }
 
@@ -239,7 +251,7 @@ pub fn parse_tag_handles(raw: &str) -> Result<Vec<String>, TaskError> {
 
 /// Validates all `create_view` values in the order of `design/views.md`: name,
 /// mode, window, dates (due range, then start range), tags, then at least one
-/// condition ([`ViewError::Empty`]). Nothing here touches the database.
+/// condition ([`ViewError::Empty`]).
 pub fn validate_view(form: &ViewForm<'_>) -> Result<NewView, TaskError> {
     let name = validate_name(form.name)?;
     let mode = parse_mode(form.match_mode)?;

@@ -710,7 +710,7 @@ where = check_required(checks, "PB001-A4", {
                          rf"cargo clippy{LOCKED} --lib --features hydrate"
                          r" --target wasm32-unknown-unknown -- -D warnings"),
     "build": (r"\bcargo leptos build\b", r"cargo leptos build"),
-    "tests": (r"\bscripts/db\.sh test\b", rf"scripts/db\.sh test{LOCKED}"),
+    "tests": (r"\bcargo test\b", rf"cargo test --features ssr{LOCKED}"),
 })
 if "build" in where and "tests" in where:
     check(where["build"][0] == where["tests"][0] and where["build"][1] < where["tests"][1], "PB001-A4",

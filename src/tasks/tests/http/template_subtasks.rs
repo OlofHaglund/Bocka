@@ -2,11 +2,15 @@
 //! `save_task_template` and the `sub` lines of `save_event_template` through the
 //! real router (status and error codes, JSON), the TK008/EV002 guards with subtask
 //! payloads (TK015-A4: Origin, session, nothing written), and the Templates page.
-//! Database rules are in `../template_subtasks.rs`.
+//! The rules of the data are in `../template_subtasks.rs`.
 
+use crate::auth::tests::data::{
+    NOW, add, add_subtask, create_event, insert_tag, link, save_event_template, save_task_template,
+    seed, task, tasks,
+};
+use crate::storage::file::Storage;
 use axum::http::StatusCode;
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
 use super::{
     BAD_ORIGINS, Call, api, enc, invalid_cookies, login, pages::markup, redirects_to, send, world,
@@ -17,49 +21,8 @@ use crate::tasks::{
         CreateTaskFromTemplate, SaveEventAsTemplate, SaveEventTemplate, SaveTaskAsTemplate,
         SaveTaskTemplate,
     },
-    template_store as ts,
     templates::{EventTemplateForm, TaskTemplateForm},
-    tests::{NOW, add, insert_tag, link},
 };
-
-/// [`world`] plus the template tables with their subtask rows and the events.
-async fn sub_world(pool: &PgPool) -> String {
-    let texts: Vec<(String, f64)> = sqlx::query_as(
-        "SELECT text, extract(epoch FROM updated_at)::float8 FROM task_templates ORDER BY id",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    let subs: Vec<(i64, i32, String)> = sqlx::query_as(
-        "SELECT template_id, position, text FROM task_template_subtasks
-          ORDER BY template_id, position",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    let lines: Vec<(i64, i32, String, bool)> = sqlx::query_as(
-        "SELECT template_id, position, text, subtask FROM event_template_tasks
-          ORDER BY template_id, position",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    let parents: Vec<(i64, Option<i64>)> =
-        sqlx::query_as("SELECT id, parent_id FROM tasks ORDER BY id")
-            .fetch_all(pool)
-            .await
-            .unwrap();
-    let c: (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM event_templates), (SELECT count(*) FROM events)",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    format!(
-        "{} {texts:?} {subs:?} {lines:?} {parents:?} {c:?}",
-        world(pool).await
-    )
-}
 
 /// The body of `save_task_template` with subtasks.
 fn tt_body(id: &str, text: &str, subtasks: &str) -> String {
@@ -83,48 +46,35 @@ fn et_body(id: &str, name: &str, tag: &str, lines: &str) -> String {
 }
 
 /// A task template with subtasks, saved directly; returns its handle.
-async fn task_template(pool: &PgPool, text: &str, subtasks: &str) -> String {
-    ts::save_task_template(
-        pool,
-        "",
-        &TaskTemplateForm {
-            text,
-            subtasks,
-            ..Default::default()
-        },
-        Some(NOW - 100_000),
-    )
-    .await
-    .unwrap()
-    .id
+async fn task_template(storage: &Storage, text: &str, subtasks: &str) -> String {
+    let form = TaskTemplateForm {
+        text,
+        subtasks,
+        ..Default::default()
+    };
+    save_task_template(storage, &form).await
 }
 
 /// An event template saved directly; returns its handle.
-async fn event_template(pool: &PgPool, name: &str, tag: &str, lines: &str) -> String {
-    ts::save_event_template(
-        pool,
-        "",
-        &EventTemplateForm {
-            name,
-            length: "3",
-            tags: tag,
-            pauses: "",
-            tasks: lines,
-        },
-        Some(NOW - 99_000),
-    )
-    .await
-    .unwrap()
-    .id
+async fn event_template(storage: &Storage, name: &str, tag: &str, lines: &str) -> String {
+    let form = EventTemplateForm {
+        name,
+        length: "3",
+        tags: tag,
+        pauses: "",
+        tasks: lines,
+    };
+    save_event_template(storage, &form).await
 }
 
 /// TK015: `save_task_template` stores the `subtasks` field (one per line) and
 /// returns it; without the field (an older page) the template has none; every bad
 /// value is 400 with its code only and writes nothing.
-#[sqlx::test]
-async fn save_task_template_with_subtasks_over_http(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn save_task_template_with_subtasks_over_http() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     let r = send(
         &router,
         api(
@@ -145,7 +95,7 @@ async fn save_task_template_with_subtasks_over_http(pool: PgPool) {
     let r = send(&router, api(SaveTaskTemplate::PATH, old_page, &token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert!(r.body.contains("\"subtasks\":[]"), "{}", r.body);
-    let before = sub_world(&pool).await;
+    let before = world(&storage).await;
     let secret = "SECRET<b>";
     let fifty_one = (1..=51)
         .map(|i| format!("{secret}{i}"))
@@ -172,17 +122,18 @@ async fn save_task_template_with_subtasks_over_http(pool: PgPool) {
             assert_eq!(r.body, format!("ServerError|{code}"));
         }
     }
-    assert_eq!(sub_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK015: `save_event_template` takes `sub\t\t<text>` lines and returns them with
 /// `subtask: true`; a first or a dated subtask line is 400 `template_subtask`, 51
 /// lines with subtasks 400 `template_tasks`; nothing is written.
-#[sqlx::test]
-async fn save_event_template_with_subtask_lines_over_http(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, tag) = insert_tag(&pool, "Trip").await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn save_event_template_with_subtask_lines_over_http() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "Trip").await;
+    let router = super::app(&storage);
     let r = send(
         &router,
         api(
@@ -201,7 +152,7 @@ async fn save_event_template_with_subtask_lines_over_http(pool: PgPool) {
             { "text": "Socks #bag", "days_before": null, "phase": "before", "subtask": true }
         ])
     );
-    let before = sub_world(&pool).await;
+    let before = world(&storage).await;
     let fifty_one = format!("1\tA{}", "\nsub\t\ts".repeat(50));
     for (lines, code) in [
         ("sub\t\tSECRET", "template_subtask"),
@@ -224,7 +175,7 @@ async fn save_event_template_with_subtask_lines_over_http(pool: PgPool) {
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{code}: {}", r.body);
         assert_eq!(r.body, format!("ServerError|{code}"));
     }
-    assert_eq!(sub_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// One call of every writing function with subtasks in play, as (label, path,
@@ -283,22 +234,16 @@ fn writing_calls(
 
 /// Templates and tasks with subtasks for the guard tests: (task template, event
 /// template, parent task, tag, event).
-async fn fixtures(pool: &PgPool) -> (String, String, String, String, String) {
-    let (tag_id, tag) = insert_tag(pool, "T").await;
-    let tpl = task_template(pool, "tpl", "one\ntwo").await;
-    let etpl = event_template(pool, "Etpl", &tag, "1\tline\nsub\t\tunder").await;
-    let (parent, task) = add(pool, "a task", None, None).await;
-    let child: i64 = sqlx::query_scalar(
-        "INSERT INTO tasks (title, parent_id) VALUES ('child', $1) RETURNING id",
-    )
-    .bind(parent)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    link(pool, parent, tag_id).await;
-    link(pool, child, tag_id).await;
-    let ev = crate::tasks::event_store::create_event(
-        pool,
+async fn fixtures(storage: &Storage) -> (String, String, String, String, String) {
+    let tag = insert_tag(storage, "T").await;
+    let tpl = task_template(storage, "tpl", "one\ntwo").await;
+    let etpl = event_template(storage, "Etpl", &tag, "1\tline\nsub\t\tunder").await;
+    let task = add(storage, "a task", None, None).await;
+    let child = add_subtask(storage, &task, "child", 0).await;
+    link(storage, &task, &tag).await;
+    link(storage, child, &tag).await;
+    let ev = create_event(
+        storage,
         &crate::tasks::events::EventForm {
             name: "Ev",
             start: "2026-12-01",
@@ -306,22 +251,21 @@ async fn fixtures(pool: &PgPool) -> (String, String, String, String, String) {
             tags: &tag,
             pauses: "",
         },
-        Some(NOW),
+        NOW,
     )
-    .await
-    .unwrap()
-    .id;
+    .await;
     (tpl, etpl, task, tag, ev)
 }
 
 /// TK015-A4 "CSRF": with subtasks in every payload, a foreign, `null` or missing
 /// `Origin` writes nothing: 403 `origin`, the form action a redirect.
-#[sqlx::test]
-async fn subtask_payloads_refuse_foreign_origins(pool: PgPool) {
-    let token = login(&pool).await;
-    let (tpl, etpl, task, tag, ev) = fixtures(&pool).await;
-    let before = sub_world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn subtask_payloads_refuse_foreign_origins() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let (tpl, etpl, task, tag, ev) = fixtures(&storage).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     for origin in BAD_ORIGINS {
         for (label, path, body) in writing_calls(&tpl, &etpl, &task, &tag, &ev) {
             let r = send(&router, api(path, body, &token).origin(origin)).await;
@@ -340,17 +284,18 @@ async fn subtask_payloads_refuse_foreign_origins(pool: PgPool) {
         .await;
         assert!(redirects_to(&r, "/?view=all&error=origin"), "{origin:?}");
     }
-    assert_eq!(sub_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK015-A4 "Session": with subtasks in every payload, no valid session writes
 /// nothing: 401, the form action a redirect to `/login`.
-#[sqlx::test]
-async fn subtask_payloads_without_a_session_write_nothing(pool: PgPool) {
-    let (tpl, etpl, task, tag, ev) = fixtures(&pool).await;
-    let cookies = invalid_cookies(&pool).await;
-    let before = sub_world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn subtask_payloads_without_a_session_write_nothing() {
+    let storage = Storage::in_memory();
+    let (tpl, etpl, task, tag, ev) = fixtures(&storage).await;
+    let cookies = invalid_cookies(&storage).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     for cookie in cookies {
         for (label, path, body) in writing_calls(&tpl, &etpl, &task, &tag, &ev) {
             let mut call = Call::post(path, body).json();
@@ -370,16 +315,17 @@ async fn subtask_payloads_without_a_session_write_nothing(pool: PgPool) {
         let r = send(&router, call).await;
         assert!(redirects_to(&r, "/login"), "{cookie:?}: {}", r.location());
     }
-    assert_eq!(sub_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK015 "Use" over HTTP: the form action creates the task with its subtasks; a
 /// limit reached at a subtask redirects with its code and writes nothing.
-#[sqlx::test]
-async fn create_task_from_template_with_subtasks_over_http(pool: PgPool) {
-    let token = login(&pool).await;
-    let tpl = task_template(&pool, "Clean", "Kitchen\nBath").await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn create_task_from_template_with_subtasks_over_http() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tpl = task_template(&storage, "Clean", "Kitchen\nBath").await;
+    let router = super::app(&storage);
     let r = send(
         &router,
         Call::post(
@@ -395,12 +341,14 @@ async fn create_task_from_template_with_subtasks_over_http(pool: PgPool) {
         r.status,
         r.location()
     );
-    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
-        "SELECT t.title, p.title FROM tasks t LEFT JOIN tasks p ON p.id = t.parent_id ORDER BY t.id",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let mut rows: Vec<(String, Option<String>)> = Vec::new();
+    for (_, record) in tasks(&storage).await {
+        let parent = match record.parent {
+            Some(parent) => Some(task(&storage, parent).await.title),
+            None => None,
+        };
+        rows.push((record.title, parent));
+    }
     assert_eq!(
         rows,
         [
@@ -410,14 +358,8 @@ async fn create_task_from_template_with_subtasks_over_http(pool: PgPool) {
         ]
     );
     // 497 active: the second subtask would be the 501st.
-    sqlx::query(
-        "INSERT INTO tasks (title, created_at)
-         SELECT 's' || g, '2020-01-01' FROM generate_series(1, 495) g",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let before = sub_world(&pool).await;
+    seed(&storage, 495, "s").await;
+    let before = world(&storage).await;
     let r = send(
         &router,
         Call::post(
@@ -433,38 +375,40 @@ async fn create_task_from_template_with_subtasks_over_http(pool: PgPool) {
         r.status,
         r.location()
     );
-    assert_eq!(sub_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK015 "Rendering": the Templates page shows the number of subtasks of a task
 /// template and counts only the task lines of an event template; subtask texts
 /// never appear as markup.
-#[sqlx::test]
-async fn templates_page_counts_subtasks(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, tag) = insert_tag(&pool, "T").await;
-    task_template(&pool, "One", "<img src=x onerror=alert(1)>").await;
-    ts::save_task_template(
-        &pool,
-        "",
+#[tokio::test]
+async fn templates_page_counts_subtasks() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let tag = insert_tag(&storage, "T").await;
+    task_template(&storage, "One", "<img src=x onerror=alert(1)>").await;
+    save_task_template(
+        &storage,
         &TaskTemplateForm {
             text: "Two",
             due_offset: "3",
             subtasks: "a\nb",
             ..Default::default()
         },
-        Some(NOW - 50_000),
     )
-    .await
-    .unwrap();
+    .await;
     event_template(
-        &pool,
+        &storage,
         "Ev",
         &tag,
         "1\tA\nsub\t\t<script>x</script>\nsub\t\tc\n\tB",
     )
     .await;
-    let r = send(&super::app(&pool), Call::get("/templates").session(&token)).await;
+    let r = send(
+        &super::app(&storage),
+        Call::get("/templates").session(&token),
+    )
+    .await;
     assert_eq!(r.status, StatusCode::OK);
     let html = markup(&r.body);
     for needle in [

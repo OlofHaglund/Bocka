@@ -13,7 +13,7 @@ Design in [release.md](../design/release.md); the image itself in
 - The release candidate from main is published too (tags `main` and
   `main-<short sha>`), never as `latest`.
 - Minimal means distroless: no shell and no package manager in the image. The
-  `sh` wrapper that built `DATABASE_URL` is replaced by the app itself.
+  app needs no `sh` wrapper.
 - One architecture: `linux/amd64`.
 - The code checks and the tests run on GitHub, for pull requests too; an image is
   only published when they pass.
@@ -105,4 +105,4 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
   - `actionlint` passes (run through its container image when not installed).
 - Tag logic (`scripts/image-tags.sh`, used by the workflow): for `refs/heads/main` it prints `main` and `main-<7 hex>`; for `v1.2.3` it prints `v1.2.3` and `latest`; for `v1.2.3-rc.1` it prints only `v1.2.3-rc.1`; for `v1.2`, `1.2.3`, `latest`, `v1.2.3$(id)` or a branch other than main it fails without output.
 - Image (smoke test, adapted for distroless): non-root (UID 10001); no `/bin/sh` or other shell, no package manager; no `.env`, sources or toolchain; OCI labels `source`, `revision` and `version` are set; `/healthz`, setup redirect, restart and `reset-password` still pass in compose and kube.
-- Configuration (`src/config.rs` unit tests): `DATABASE_URL` wins when set; without it the URL is built from `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` with host `127.0.0.1:5432`; any of them missing is `Missing(..)`; special characters are percent-encoded; the `change-me` placeholder is still refused; `Debug` hides the built URL.
+- Configuration (`src/config.rs` unit tests): `DATA_FILE` is required; with the settings of an older version instead, the message says how to move and shows no value of them; `Debug` hides secrets.

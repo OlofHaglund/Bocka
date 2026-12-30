@@ -1,8 +1,4 @@
 # cargo-audit configuration. Every ignored advisory is explained here.
 # Not ignored, only a notice: paste is unmaintained (used by Leptos). Review this list on every dependency update.
 [advisories]
-ignore = [
-  # libsqlite3-sys (C SQLite CVE): only present in Cargo.lock as an optional
-  # sqlx dependency; the sqlite feature is not enabled, so it is never compiled.
-  "RUSTSEC-2026-0459",
-]
+ignore = []

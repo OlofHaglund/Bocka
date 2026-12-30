@@ -1,11 +1,14 @@
 //! HTTP tests for deleting (TK007, VL003): `delete_task`, `undo_delete_task`,
 //! `delete_view` and `delete_event` through the real router (session, Origin,
 //! status codes) and the markup of the left pane and the task rows (context-menu
-//! hooks, escaping). Database rules are in `tests/delete.rs`.
+//! hooks, escaping). The rules of the data are in `tests/delete.rs`.
 
+use crate::auth::tests::data::{
+    NOW, UNKNOWN, add, count, create_event, create_view, date_in, insert_tag, link, task_called,
+};
+use crate::storage::file::Storage;
 use axum::http::{StatusCode, header};
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
 use super::{
     BAD_ORIGINS, BODY_LIMIT, Call, MALFORMED, api, enc, invalid_cookies, login,
@@ -17,7 +20,6 @@ use crate::tasks::{
     delete_api::{DeleteEvent, DeleteTask, DeleteView, UndoDeleteTask},
     event_api::DeleteOldEvents,
     events::EventForm,
-    tests::{NOW, UNKNOWN, add, insert_tag, link},
 };
 
 /// `delete_task` call body.
@@ -26,7 +28,7 @@ fn task_body(handle: &str) -> String {
 }
 
 /// A view made directly; returns its handle.
-pub(super) async fn direct_view(pool: &PgPool, name: &str, k: i64) -> String {
+pub(super) async fn direct_view(storage: &Storage, name: &str, k: i64) -> String {
     let form = ViewForm {
         name,
         match_mode: "all",
@@ -38,16 +40,13 @@ pub(super) async fn direct_view(pool: &PgPool, name: &str, k: i64) -> String {
         window_basis: "",
         window_days: "",
     };
-    crate::tasks::view_store::create_view(pool, &form, Some(NOW + k * 100))
-        .await
-        .unwrap()
-        .id
+    create_view(storage, &form, NOW + k * 100).await
 }
 
 /// An event made directly (with a fresh tag named after it); returns its handle. It lies
 /// far ahead, so the pane never hides it as an old one (EV004).
-pub(super) async fn direct_event(pool: &PgPool, name: &str, k: i64) -> String {
-    let (_, tag) = insert_tag(pool, &format!("tag{k}")).await;
+pub(super) async fn direct_event(storage: &Storage, name: &str, k: i64) -> String {
+    let tag = insert_tag(storage, &format!("tag{k}")).await;
     let form = EventForm {
         name,
         start: "2090-12-01",
@@ -55,22 +54,7 @@ pub(super) async fn direct_event(pool: &PgPool, name: &str, k: i64) -> String {
         tags: &tag,
         pauses: "",
     };
-    crate::tasks::event_store::create_event(pool, &form, Some(NOW + k * 100))
-        .await
-        .unwrap()
-        .id
-}
-
-/// `world` plus events, pauses and snapshots.
-async fn full_world(pool: &PgPool) -> String {
-    let c: (i64, i64, i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM events), (SELECT count(*) FROM event_tags),
-                (SELECT count(*) FROM event_pauses), (SELECT count(*) FROM deleted_tasks)",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    format!("{} {c:?}", world(pool).await)
+    create_event(storage, &form, NOW + k * 100).await
 }
 
 /// The token inside the JSON string answer of `delete_task`.
@@ -81,18 +65,19 @@ fn token_of(body: &str) -> String {
 /// TK007: `delete_task` answers with a token (JSON string, `private, no-store`),
 /// removes the task; `undo_delete_task` brings it back with the same handle; a
 /// second undo is 404 `undo_gone`; a second delete is 404 `task_gone`.
-#[sqlx::test]
-async fn delete_and_undo_over_http(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, handle) = add(&pool, "precious", Some("2026-11-09"), None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn delete_and_undo_over_http() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let handle = add(&storage, "precious", Some("2026-11-09"), None).await;
+    let router = super::app(&storage);
     let r = send(&router, api(DeleteTask::PATH, task_body(&handle), &token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(r.headers[header::CACHE_CONTROL], "private, no-store");
     let undo = token_of(&r.body);
     assert_eq!(undo.len(), 36, "{}", r.body);
     assert!(!r.body.contains(&handle));
-    assert_eq!(super::all_tasks(&pool).await, 0);
+    assert_eq!(count(&storage).await, 0);
     let again = send(&router, api(DeleteTask::PATH, task_body(&handle), &token)).await;
     assert_eq!(again.status, StatusCode::NOT_FOUND);
     assert_eq!(again.body, "ServerError|task_gone");
@@ -107,11 +92,7 @@ async fn delete_and_undo_over_http(pool: PgPool) {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    let back: String =
-        sqlx::query_scalar("SELECT public_id::text FROM tasks WHERE title = 'precious'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
+    let (back, _) = task_called(&storage, "precious").await;
     assert_eq!(back, handle);
     let twice = send(
         &router,
@@ -124,17 +105,18 @@ async fn delete_and_undo_over_http(pool: PgPool) {
     .await;
     assert_eq!(twice.status, StatusCode::NOT_FOUND);
     assert_eq!(twice.body, "ServerError|undo_gone");
-    assert_eq!(super::all_tasks(&pool).await, 1);
+    assert_eq!(count(&storage).await, 1);
 }
 
 /// TK007-A5: malformed and unknown handles and tokens are 404 with the same
 /// code, never a 500, and nothing is written.
-#[sqlx::test]
-async fn malformed_handles_and_tokens_answer_404(pool: PgPool) {
-    let token = login(&pool).await;
-    add(&pool, "keep", None, None).await;
-    let router = super::app(&pool);
-    let before = full_world(&pool).await;
+#[tokio::test]
+async fn malformed_handles_and_tokens_answer_404() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    add(&storage, "keep", None, None).await;
+    let router = super::app(&storage);
+    let before = world(&storage).await;
     let long = "A".repeat(10_000);
     let junk = [
         "",
@@ -168,17 +150,18 @@ async fn malformed_handles_and_tokens_answer_404(pool: PgPool) {
             h
         );
     }
-    assert_eq!(full_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK007-A5: a missing field or a body over the limit sent to the delete functions
 /// is a 400 with the fixed text, and writes nothing.
-#[sqlx::test]
-async fn malformed_bodies_are_not_a_server_error(pool: PgPool) {
-    let token = login(&pool).await;
-    add(&pool, "keep", None, None).await;
-    let router = super::app(&pool);
-    let before = full_world(&pool).await;
+#[tokio::test]
+async fn malformed_bodies_are_not_a_server_error() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    add(&storage, "keep", None, None).await;
+    let router = super::app(&storage);
+    let before = world(&storage).await;
     let big = "A".repeat(BODY_LIMIT + 1);
     for body in [String::new(), "other=1".to_owned(), format!("x={big}")] {
         for path in [
@@ -193,26 +176,27 @@ async fn malformed_bodies_are_not_a_server_error(pool: PgPool) {
             assert_eq!(r.body, MALFORMED, "{path} {body:.10}");
         }
     }
-    assert_eq!(full_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK007-A1, VL003-A1: a foreign, `null` or missing `Origin` on any of the
 /// delete functions is 403 `origin`, and nothing is deleted or restored (an undo
 /// token stays valid).
-#[sqlx::test]
-async fn a_bad_origin_deletes_and_restores_nothing(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, handle) = add(&pool, "task", None, None).await;
-    let (_, gone) = add(&pool, "deleted", None, None).await;
-    let view = direct_view(&pool, "V", 1).await;
-    let event = direct_event(&pool, "E", 2).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn a_bad_origin_deletes_and_restores_nothing() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let handle = add(&storage, "task", None, None).await;
+    let gone = add(&storage, "deleted", None, None).await;
+    let view = direct_view(&storage, "V", 1).await;
+    let event = direct_event(&storage, "E", 2).await;
+    let router = super::app(&storage);
     let undo = token_of(
         &send(&router, api(DeleteTask::PATH, task_body(&gone), &token))
             .await
             .body,
     );
-    let before = full_world(&pool).await;
+    let before = world(&storage).await;
     let calls = [
         (DeleteTask::PATH, task_body(&handle)),
         (UndoDeleteTask::PATH, format!("token={undo}")),
@@ -232,7 +216,7 @@ async fn a_bad_origin_deletes_and_restores_nothing(pool: PgPool) {
             assert_eq!(r.body, "ServerError|origin", "{path} {origin:?}");
         }
     }
-    assert_eq!(full_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
     // The token was not consumed.
     let ok = send(
         &router,
@@ -243,21 +227,22 @@ async fn a_bad_origin_deletes_and_restores_nothing(pool: PgPool) {
 }
 
 /// TK007-A1, VL003-A1: without a valid session they all answer 401 and write nothing.
-#[sqlx::test]
-async fn without_a_session_nothing_is_deleted_or_restored(pool: PgPool) {
-    let owner = login(&pool).await;
-    let (_, handle) = add(&pool, "task", None, None).await;
-    let (_, gone) = add(&pool, "deleted", None, None).await;
-    let view = direct_view(&pool, "V", 1).await;
-    let event = direct_event(&pool, "E", 2).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn without_a_session_nothing_is_deleted_or_restored() {
+    let storage = Storage::in_memory();
+    let owner = login(&storage).await;
+    let handle = add(&storage, "task", None, None).await;
+    let gone = add(&storage, "deleted", None, None).await;
+    let view = direct_view(&storage, "V", 1).await;
+    let event = direct_event(&storage, "E", 2).await;
+    let router = super::app(&storage);
     let undo = token_of(
         &send(&router, api(DeleteTask::PATH, task_body(&gone), &owner))
             .await
             .body,
     );
-    let cookies = invalid_cookies(&pool).await;
-    let before = full_world(&pool).await;
+    let cookies = invalid_cookies(&storage).await;
+    let before = world(&storage).await;
     for cookie in cookies {
         for (path, body) in [
             (DeleteTask::PATH, task_body(&handle)),
@@ -275,21 +260,22 @@ async fn without_a_session_nothing_is_deleted_or_restored(pool: PgPool) {
             assert_eq!(r.body, "ServerError|unauthenticated");
         }
     }
-    assert_eq!(full_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// VL003-A2: over HTTP every wrong kind of handle is 404 `view_gone` for
 /// `delete_view` and `delete_event`, and nothing is deleted.
-#[sqlx::test]
-async fn wrong_handles_over_http_are_view_gone(pool: PgPool) {
-    let token = login(&pool).await;
-    let (task_id, task) = add(&pool, "task", None, None).await;
-    let (tag_id, tag) = insert_tag(&pool, "tagx").await;
-    link(&pool, task_id, tag_id).await;
-    let view = direct_view(&pool, "V", 1).await;
-    let event = direct_event(&pool, "E", 2).await;
-    let router = super::app(&pool);
-    let before = full_world(&pool).await;
+#[tokio::test]
+async fn wrong_handles_over_http_are_view_gone() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let task = add(&storage, "task", None, None).await;
+    let tag = insert_tag(&storage, "tagx").await;
+    link(&storage, &task, &tag).await;
+    let view = direct_view(&storage, "V", 1).await;
+    let event = direct_event(&storage, "E", 2).await;
+    let router = super::app(&storage);
+    let before = world(&storage).await;
     let common = [
         "today".to_owned(),
         "tomorrow".to_owned(),
@@ -330,19 +316,20 @@ async fn wrong_handles_over_http_are_view_gone(pool: PgPool) {
             h
         );
     }
-    assert_eq!(full_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// VL003: deleting a view and an event over HTTP removes them; their URLs then show
 /// Today exactly like an unknown view, and the pane no longer lists them.
-#[sqlx::test]
-async fn deleted_view_and_event_urls_show_today_and_leave_the_pane(pool: PgPool) {
-    let token = login(&pool).await;
-    let today = super::db_date(&pool, "UTC", 0).await;
-    add(&pool, "TODAY-ROW", Some(&today), None).await;
-    let view = direct_view(&pool, "Doomed view", 1).await;
-    let event = direct_event(&pool, "Doomed event", 2).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn deleted_view_and_event_urls_show_today_and_leave_the_pane() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let today = date_in("UTC", 0);
+    add(&storage, "TODAY-ROW", Some(&today), None).await;
+    let view = direct_view(&storage, "Doomed view", 1).await;
+    let event = direct_event(&storage, "Doomed event", 2).await;
+    let router = super::app(&storage);
     let get = |path: String| {
         let (router, token) = (router.clone(), token.clone());
         async move { send(&router, Call::get(&path).session(&token)).await }
@@ -391,10 +378,11 @@ fn menu_items(html: &str) -> usize {
 /// VL003, VL004, TK007: only custom views, events, tags and task rows carry the
 /// context-menu hook (`data-menu`); the default views and the buttons do not. Checked on `/`
 /// and `/settings`.
-#[sqlx::test]
-async fn only_views_events_tags_and_task_rows_have_the_menu_hook(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn only_views_events_tags_and_task_rows_have_the_menu_hook() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     let page = |path: &'static str| {
         let (router, token) = (router.clone(), token.clone());
         async move { markup(&send(&router, Call::get(path).session(&token)).await.body) }
@@ -402,13 +390,13 @@ async fn only_views_events_tags_and_task_rows_have_the_menu_hook(pool: PgPool) {
     // Nothing custom: no hook in the pane.
     let html = page("/").await;
     assert_eq!(menu_items(nav(&html)), 0);
-    let (tid, _) = add(&pool, "row one", None, None).await;
-    add(&pool, "row two", None, None).await;
-    add(&pool, "row three", None, None).await;
-    let (tag_id, _) = insert_tag(&pool, "sometag").await;
-    link(&pool, tid, tag_id).await;
-    direct_view(&pool, "Custom one", 1).await;
-    direct_event(&pool, "Event one", 2).await;
+    let tid = add(&storage, "row one", None, None).await;
+    add(&storage, "row two", None, None).await;
+    add(&storage, "row three", None, None).await;
+    let tag_id = insert_tag(&storage, "sometag").await;
+    link(&storage, tid, tag_id).await;
+    direct_view(&storage, "Custom one", 1).await;
+    direct_event(&storage, "Event one", 2).await;
     let html = page("/?view=all").await;
     let pane = nav(&html);
     // The view, the event and two tags (the event has its own).
@@ -430,9 +418,10 @@ async fn only_views_events_tags_and_task_rows_have_the_menu_hook(pool: PgPool) {
 
 /// VL003-A3: a hostile view or event name is escaped in the pane markup, in the
 /// header and in no attribute.
-#[sqlx::test]
-async fn hostile_names_are_escaped_in_the_menu_markup(pool: PgPool) {
-    let token = login(&pool).await;
+#[tokio::test]
+async fn hostile_names_are_escaped_in_the_menu_markup() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
     let names = [
         "<img src=x onerror=alert(1)>",
         "\" onmouseover=alert(1) x=\"",
@@ -440,12 +429,12 @@ async fn hostile_names_are_escaped_in_the_menu_markup(pool: PgPool) {
     ];
     let mut paths = vec!["/".to_owned(), "/settings".to_owned()];
     for (i, name) in names.iter().enumerate() {
-        let v = direct_view(&pool, &format!("{name}v"), i as i64).await;
-        let e = direct_event(&pool, &format!("{name}e"), 10 + i as i64).await;
+        let v = direct_view(&storage, &format!("{name}v"), i as i64).await;
+        let e = direct_event(&storage, &format!("{name}e"), 10 + i as i64).await;
         paths.push(format!("/?view=custom:{v}"));
         paths.push(format!("/?view=event:{e}"));
     }
-    let router = super::app(&pool);
+    let router = super::app(&storage);
     for path in paths {
         let page = send(&router, Call::get(&path).session(&token)).await;
         assert_eq!(page.status, StatusCode::OK, "{path}");

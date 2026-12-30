@@ -21,7 +21,7 @@ TK013, with the actions of TK014. Actions and triggers in general are in
 - The server notices it within 5 seconds, also when no device is open (owner). If the
   server was off, it happens when it is on again, once.
 - The trigger `timer_ended` runs the task's actions for it, in order, in one
-  transaction that also marks the timer as ended, so it can't run twice.
+  change that also marks the timer as ended, so it can't run twice.
 - An open page shows "Time is up: <title>" in the popup of the reminders, also when the
   task has no actions.
 - If the actions can't run because of a limit, none of them is saved, the timer still

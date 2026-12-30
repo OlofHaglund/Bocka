@@ -14,6 +14,8 @@ The application is small enough to be hosted on free-tier solutions in the cloud
 
 Other services have not been tested but should work.
 
+Do you only want to use Bocka in one browser? Then it can run [without a password or stored data](local.md) on the server.
+
 ## On your own computer
 
 Without HTTPS, Bocka only works on the computer it runs on, at `http://localhost:3000`, and not in every browser. Firefox and Chrome work. Browsers built on WebKit, such as Safari and GNOME Web, don't keep you logged in there: use another browser, or set up HTTPS.
@@ -26,10 +28,10 @@ Bocka limits failed logins by itself. If your reverse proxy can also limit the n
 
 ## Good to know
 
-- **Short breaks:** Bocka and its database run together as one unit. While you restart or upgrade it, it can't be reached.
+- **Short breaks:** While you restart or upgrade it, it can't be reached.
 - **Notifications** are sent through the service of your browser: Google, Mozilla, Apple or Microsoft. The content is encrypted, but they can see your server's address and when a notification is sent, and how big it is. Your server must be able to reach them over HTTPS. Browsers that use another service can't get notifications.
 - **No shell:** the container has no shell, so you can't log in to it to look around. Use the container's logs. You can still run Bocka's own commands, such as `bocka reset-password`.
 
 ## Backups
 
-Bocka does not make backups by itself. Backing up your data is your own responsibility: everything is stored in one database, and if that disk fails without a backup, your tasks are gone. How to make and restore a backup is described in [Settings](../settings.md#backup-and-restore).
+Bocka does not make backups by itself. Backing up your data is your own responsibility: everything is stored in one file, and if that disk fails without a backup, your tasks are gone. How to make and restore a backup is described in [Settings](../settings.md#backup-and-restore).

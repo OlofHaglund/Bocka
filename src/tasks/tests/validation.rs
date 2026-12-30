@@ -2,11 +2,10 @@
 //! parsing (TK003-A6),
 //! view parsing (VL001-A2) and time zone choice (VL001-A3). No database.
 
-use std::collections::HashSet;
-
 use crate::tasks::{
+    book::zone::Zone,
     error::TaskError,
-    timezone::{candidate_from_cookies, pick},
+    timezone::candidate_from_cookies,
     validation::{
         CalDate, DATE_MAX, DATE_MIN, DESCRIPTION_MAX, DateError, DescriptionError, TITLE_MAX,
         TitleError, parse_date, parse_handle, validate_dates, validate_description, validate_title,
@@ -406,40 +405,29 @@ fn view_values_labels_and_order() {
 
 // ---------------------------------------------------------------- time zone
 
-/// VL001-A3: the zone is accepted only if it is in the allow-list, at most 64
-/// characters, exact case; everything else is UTC.
+/// VL001-A3: the zone is accepted only by its exact name; everything else is refused.
 #[test]
-fn zone_pick_uses_the_allow_list_only() {
-    let known: HashSet<String> = ["Pacific/Auckland", "America/Los_Angeles", "UTC", "EST5EDT"]
-        .into_iter()
-        .map(String::from)
-        .collect();
-    assert_eq!(pick(&known, Some("Pacific/Auckland")), "Pacific/Auckland");
-    assert_eq!(
-        pick(&known, Some("America/Los_Angeles")),
-        "America/Los_Angeles"
-    );
+fn only_known_zones_are_accepted() {
+    for good in ["Pacific/Auckland", "America/Los_Angeles", "UTC"] {
+        assert_eq!(Zone::named(good).unwrap().name(), good);
+    }
     let long = "A".repeat(4096);
     for bad in [
-        None,
-        Some(""),
-        Some("Europe/Nowhere"),
-        Some("'; DROP TABLE tasks;--"),
-        Some("EST5EDT,M3.2.0,M11.1.0"),
-        Some("+99:00"),
-        Some("pacific/auckland"),
-        Some("PACIFIC/AUCKLAND"),
-        Some(" Pacific/Auckland"),
-        Some("Pacific/Auckland\0"),
-        Some(long.as_str()),
+        "",
+        "Europe/Nowhere",
+        "'; DROP TABLE tasks;--",
+        "EST5EDT,M3.2.0,M11.1.0",
+        "+99:00",
+        "pacific/auckland",
+        "PACIFIC/AUCKLAND",
+        " Pacific/Auckland",
+        "Pacific/Auckland\0",
+        &long,
     ] {
-        assert_eq!(pick(&known, bad), "UTC", "{bad:?}");
+        assert!(Zone::named(bad).is_none(), "{bad:.40}");
+        assert_eq!(Zone::or_utc(Some(bad)).name(), "UTC", "{bad:.40}");
     }
-    // A known name longer than 64 characters is still refused.
-    let long_name = "A".repeat(65);
-    let mut with_long = known.clone();
-    with_long.insert(long_name.clone());
-    assert_eq!(pick(&with_long, Some(&long_name)), "UTC");
+    assert_eq!(Zone::or_utc(None).name(), "UTC");
 }
 
 /// VL001-A3: with two `tz` cookies (in one header or in two headers) the first

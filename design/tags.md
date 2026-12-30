@@ -29,7 +29,7 @@ Used by create (TK001, TA001) and by editing the title (TK004). The title is the
 2. Find the tag tokens; `tag_long`, `tag_count`.
 3. Remove them; the remaining title must be non-empty (`title_empty`) and passes the title rules again.
 4. Dates (create only).
-5. In the `instance`-locked transaction (conventions): limits and rate, resolve or create the tags, write the task and the links. Everything happens in one transaction: on any error nothing is written, including tags.
+5. In one change: limits and rate, resolve or create the tags, write the task and the links. On any error nothing is written, including tags.
 
 ## Storage
 
@@ -43,9 +43,9 @@ Schema:
 ## Creating, finding and removing
 
 - **Resolve or create** (one rule for the title, for the detail view and for the pane): look up `name_key`; if missing, insert with `ON CONFLICT (name_key) DO NOTHING` and read the row again. Two concurrent requests that create `#Work` and `#work` end with one tag. It runs under the `instance` lock as well.
-- **Limits (per instance):** at most **10 tags on a task** (`tag_count`), at most **100 tags** (`tag_limit`), at most **20 new tags per rolling minute** (`tag_rate`, counted from `tags.created_at`). Checked in the locked transaction after the task limits (`task_total`, `task_limit`, `task_rate`).
-- **Removal:** removing a tag from a task deletes the link. If the tag then has no task, custom view (`view_tags`), event (`event_tags`) or event template (`event_template_tags`, [templates.md](templates.md)), the tag row is deleted in the same transaction, so unused tags do not use up the 100. A tag that only has completed tasks stays until those tasks are deleted (TK007).
-- A tag handle (`public_id`) names a tag in requests, never the database id (conventions). Selecting an existing tag by name (typing) resolves it by `name_key`, so a name never creates a second tag.
+- **Limits (per instance):** at most **10 tags on a task** (`tag_count`), at most **100 tags** (`tag_limit`), at most **20 new tags per rolling minute** (`tag_rate`, counted from `tags.created_at`). Checked after the task limits (`task_total`, `task_limit`, `task_rate`).
+- **Removal:** removing a tag from a task deletes the link. If the tag then has no task, custom view (`view_tags`), event (`event_tags`) or event template (`event_template_tags`, [templates.md](templates.md)), the tag is deleted in the same change, so unused tags do not use up the 100. A tag that only has completed tasks stays until those tasks are deleted (TK007).
+- A tag handle (`public_id`) names a tag in requests. Selecting an existing tag by name (typing) resolves it by `name_key`, so a name never creates a second tag.
 
 ## Listing and autocomplete
 
@@ -70,10 +70,10 @@ The rest was chosen by the team:
 A tag name may contain `/` to make a **sub tag**: `#åka-iväg/hemkomst` is a sub tag of `#åka-iväg` (owner). Owner decisions: only main tags are listed in the pane; the view of a tag shows its own tasks and the tasks of all its sub tags, with links to the sub tags above the list. Everything else here was chosen by the team.
 
 - **Syntax:** a tag name is 1 to **3 segments** separated by single `/`; each segment is 1 to 30 allowed characters (letters, digits, `_`, `-`); the whole name is at most **60 characters**. A token with a leading, trailing or doubled `/` (`#/a`, `#a/`, `#a//b`) is not a tag token and stays plain text, like `#a.b`. A segment over 30 characters or a name over 60 is `tag_long`; a fourth segment is `tag_depth`. The same rules apply to `add_task_tag`, the views and events dialogs, templates and restore (all use the tag rule functions).
-- **The parent** of `a/b/c` is `a/b`, whose parent is `a`. The **main tag** is the first segment. Creating a sub tag (resolve or create) also resolves or creates each missing ancestor, in the same locked transaction; the ancestors are not linked to the task. They count against the 100 tags and the 20 per minute (so a new `#a/b/c` can create 3 tags). Ancestors are found by `name_key`, so `#Work/x` reuses an existing `#work`. Each tag keeps its own display name.
+- **The parent** of `a/b/c` is `a/b`, whose parent is `a`. The **main tag** is the first segment. Creating a sub tag (resolve or create) also resolves or creates each missing ancestor, in the same change; the ancestors are not linked to the task. They count against the 100 tags and the 20 per minute (so a new `#a/b/c` can create 3 tags). Ancestors are found by `name_key`, so `#Work/x` reuses an existing `#work`. Each tag keeps its own display name.
 - **Storage:** `tags.parent_id bigint null references tags(id) deferrable initially deferred` (no cascade: a tag with sub tags cannot be deleted, second layer), set for every sub tag and null for a main tag; the name checks become `char_length(name) between 1 and 60` and `name_key` up to 180; a check that `parent_id is null` exactly when the name has no `/`. New migration (append-only).
-- **Orphan cleanup:** a tag is also kept while it has a sub tag. When a cleanup deletes a sub tag, its parent is checked again in the same transaction (up to the main tag).
-- **Matching:** wherever tasks are matched by a tag (tag views, custom view tag conditions, event tags), the tag **includes its sub tags**: a task matches tag `T` when it has `T` or any tag whose `name_key` starts with `T.name_key || '/'`. The SQL stays fixed text with bound parameters; prefix matching uses `starts_with` (never `LIKE`). Listing a tag view, view or event that includes sub tags is bounded by the 100 tags.
+- **Orphan cleanup:** a tag is also kept while it has a sub tag. When a cleanup deletes a sub tag, its parent is checked again in the same change (up to the main tag).
+- **Matching:** wherever tasks are matched by a tag (tag views, custom view tag conditions, event tags), the tag **includes its sub tags**: a task matches tag `T` when it has `T` or any tag whose `name_key` starts with `T.name_key || '/'`. Listing a tag view, view or event that includes sub tags is bounded by the 100 tags.
 - **Pane:** the Tags list shows **only main tags** (`parent_id is null`). Autocomplete (`search_tags`) lists every tag, sub tags included (a prefix `åka-iväg/` finds the sub tags).
 - **Tag view:** above the list, a "Sub tags" line with a link to each descendant (full display name, sorted by `name_key`, text nodes, `href` from the handle). A sub tag's view also has a link to its parent ("in parent"). No line when there are none.
 - **Rows and chips** show the full name (`åka-iväg/hemkomst`).

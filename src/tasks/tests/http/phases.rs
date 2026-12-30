@@ -3,26 +3,33 @@
 //! codes, Origin, session, hostile values), `create_task` with `event` and
 //! `phase`, `get_task_detail`, and the event page (four sections with headings,
 //! "No tasks.", "Add task", the Phase select with the hidden event field, markers
-//! per phase, the 500-row cap). Database rules are in `../phases.rs`.
+//! per phase, the 500-row cap). The rules of the data are in `../phases.rs`.
 
+use crate::auth::tests::data::{
+    UNKNOWN, add, add_many, add_task, count, create_event, day, insert_tag, link, phases,
+    task_called,
+};
+use crate::storage::file::Storage;
 use axum::http::StatusCode;
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
 use super::{
     BAD_ORIGINS, Call, MALFORMED, api, enc, invalid_cookies, login,
     pages::{attr, markup, tag_with, tags},
     redirects_to, send, world,
 };
+use crate::clock::{self, DAY, MINUTE};
 use crate::tasks::{
     api::{CreateTask, GetTaskDetail},
+    book::records::Task,
     event_api::SetTaskEventPhase,
-    tests::{LIST_LIMIT, UNKNOWN, add, insert_tag, link},
+    phases::Phase,
+    tests::LIST_LIMIT,
 };
 
 /// Creates an event directly (no pauses); `k` spaces the creations out so the
 /// rate never applies. Returns its handle.
-async fn event(pool: &PgPool, name: &str, start: &str, end: &str, tag: &str, k: i64) -> String {
+async fn event(storage: &Storage, name: &str, start: &str, end: &str, tag: &str, k: i64) -> String {
     let form = crate::tasks::events::EventForm {
         name,
         start,
@@ -30,29 +37,7 @@ async fn event(pool: &PgPool, name: &str, start: &str, end: &str, tag: &str, k: 
         tags: tag,
         pauses: "",
     };
-    crate::tasks::event_store::create_event(pool, &form, Some(1_700_000_000 + k * 100))
-        .await
-        .unwrap()
-        .id
-}
-
-/// Every stored phase row as (event handle, task handle, phase), sorted.
-async fn rows(pool: &PgPool) -> Vec<(String, String, String)> {
-    sqlx::query_as(
-        "SELECT e.public_id::text, t.public_id::text, p.phase
-           FROM event_task_phases p
-           JOIN events e ON e.id = p.event_id
-           JOIN tasks t ON t.id = p.task_id
-          ORDER BY 1, 2",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap()
-}
-
-/// `world` plus the phase rows: proves a request wrote nothing.
-async fn ph_world(pool: &PgPool) -> String {
-    format!("{} {:?}", world(pool).await, rows(pool).await)
+    create_event(storage, &form, 1_700_000_000 + k * 100).await
 }
 
 /// The body of a `set_task_event_phase` call.
@@ -102,14 +87,15 @@ fn section<'a>(html: &'a str, word: &str) -> &'a str {
 
 /// EV001 phases: a valid call returns the task as JSON with its events and the
 /// new phase, writes the row, and Before deletes it again.
-#[sqlx::test]
-async fn set_phase_returns_the_task_and_stores_the_row(pool: PgPool) {
-    let token = login(&pool).await;
-    let (trip_id, trip) = insert_tag(&pool, "Trip").await;
-    let ev = event(&pool, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
-    let (id, task) = add(&pool, "Pack", Some("2026-12-11"), None).await;
-    link(&pool, id, trip_id).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn set_phase_returns_the_task_and_stores_the_row() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "Trip").await;
+    let ev = event(&storage, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
+    let task = add(&storage, "Pack", Some("2026-12-11"), None).await;
+    link(&storage, &task, &trip).await;
+    let router = super::app(&storage);
     let r = send(
         &router,
         api(SetTaskEventPhase::PATH, body(&task, &ev, "during"), &token),
@@ -126,7 +112,7 @@ async fn set_phase_returns_the_task_and_stores_the_row(pool: PgPool) {
     );
     assert!(!r.body.contains("event_id") && !r.body.contains("task_id"));
     assert_eq!(
-        rows(&pool).await,
+        phases(&storage).await,
         [(ev.clone(), task.clone(), "during".into())]
     );
     // get_task_detail shows the same.
@@ -144,23 +130,24 @@ async fn set_phase_returns_the_task_and_stores_the_row(pool: PgPool) {
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert!(r.body.contains("\"phase\":\"before\""));
-    assert!(rows(&pool).await.is_empty());
+    assert!(phases(&storage).await.is_empty());
 }
 
 /// EV001-A7: guessed, malformed or mixed handles, a non-member task, and bad
 /// phase values answer with their code and status (no 500), the code only, and
 /// write nothing.
-#[sqlx::test]
-async fn set_phase_refusals_over_http(pool: PgPool) {
-    let token = login(&pool).await;
-    let (trip_id, trip) = insert_tag(&pool, "Trip").await;
-    let (work_id, _) = insert_tag(&pool, "Work").await;
-    let ev = event(&pool, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
-    let (m, member) = add(&pool, "member", None, None).await;
-    link(&pool, m, trip_id).await;
-    let (o, outsider) = add(&pool, "outsider", None, None).await;
-    link(&pool, o, work_id).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn set_phase_refusals_over_http() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "Trip").await;
+    let work_id = insert_tag(&storage, "Work").await;
+    let ev = event(&storage, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
+    let member = add(&storage, "member", None, None).await;
+    link(&storage, &member, &trip).await;
+    let outsider = add(&storage, "outsider", None, None).await;
+    link(&storage, &outsider, work_id).await;
+    let router = super::app(&storage);
     // An existing row must survive every refusal.
     let r = send(
         &router,
@@ -168,7 +155,7 @@ async fn set_phase_refusals_over_http(pool: PgPool) {
     )
     .await;
     assert_eq!(r.status, StatusCode::OK);
-    let before = ph_world(&pool).await;
+    let before = world(&storage).await;
     let long = "x".repeat(10_000);
     let (bad, gone) = (StatusCode::BAD_REQUEST, StatusCode::NOT_FOUND);
     let cases: Vec<(String, StatusCode, &str)> = vec![
@@ -196,7 +183,7 @@ async fn set_phase_refusals_over_http(pool: PgPool) {
         let r = send(&router, api(SetTaskEventPhase::PATH, b, &token)).await;
         assert_eq!(r.status, status, "{code}: {}", r.body);
         assert_eq!(r.body, format!("ServerError|{code}"));
-        assert_eq!(ph_world(&pool).await, before, "{code}");
+        assert_eq!(world(&storage).await, before, "{code}");
     }
     // Missing fields are a 400 with the fixed text, nothing written.
     for b in ["task=x", "", "phase=during"] {
@@ -204,20 +191,21 @@ async fn set_phase_refusals_over_http(pool: PgPool) {
         assert_eq!(r.status, StatusCode::BAD_REQUEST, "{b:?}");
         assert_eq!(r.body, MALFORMED, "{b:?}");
     }
-    assert_eq!(ph_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// EV001-A7 / A3: a foreign, `null` or missing `Origin` is 403 `origin` and
 /// nothing is written; without a valid session it is 401 and nothing is written.
-#[sqlx::test]
-async fn set_phase_needs_origin_and_session(pool: PgPool) {
-    let token = login(&pool).await;
-    let (trip_id, trip) = insert_tag(&pool, "Trip").await;
-    let ev = event(&pool, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
-    let (id, task) = add(&pool, "member", None, None).await;
-    link(&pool, id, trip_id).await;
-    let before = ph_world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn set_phase_needs_origin_and_session() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "Trip").await;
+    let ev = event(&storage, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
+    let task = add(&storage, "member", None, None).await;
+    link(&storage, &task, &trip).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     for origin in BAD_ORIGINS {
         let r = send(
             &router,
@@ -227,7 +215,7 @@ async fn set_phase_needs_origin_and_session(pool: PgPool) {
         assert_eq!(r.status, StatusCode::FORBIDDEN, "{origin:?}");
         assert_eq!(r.body, "ServerError|origin", "{origin:?}");
     }
-    for cookie in invalid_cookies(&pool).await {
+    for cookie in invalid_cookies(&storage).await {
         let mut call = Call::post(SetTaskEventPhase::PATH, body(&task, &ev, "during")).json();
         if let Some(c) = &cookie {
             call = call.cookie(c.clone());
@@ -237,21 +225,22 @@ async fn set_phase_needs_origin_and_session(pool: PgPool) {
         assert_eq!(r.body, "ServerError|unauthenticated", "{cookie:?}");
         assert!(!r.body.contains("member"));
     }
-    assert_eq!(ph_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// EV001-A7 path 2: the create form in an event view with phase After writes the
 /// After row; with another event's handle, a task without the event's tags, a
 /// hostile event or phase value, it creates the task (redirect) and writes no row.
-#[sqlx::test]
-async fn create_task_with_event_and_phase(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, trip) = insert_tag(&pool, "Trip").await;
-    let (_, work) = insert_tag(&pool, "Work").await;
-    let ev = event(&pool, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
-    let other = event(&pool, "Conference", "2027-01-10", "2027-01-12", &work, 2).await;
+#[tokio::test]
+async fn create_task_with_event_and_phase() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "Trip").await;
+    let work = insert_tag(&storage, "Work").await;
+    let ev = event(&storage, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
+    let other = event(&storage, "Conference", "2027-01-10", "2027-01-12", &work, 2).await;
     let view = format!("event:{ev}");
-    let router = super::app(&pool);
+    let router = super::app(&storage);
     let r = send(
         &router,
         Call::post(
@@ -266,12 +255,11 @@ async fn create_task_with_event_and_phase(pool: PgPool) {
         "{}",
         r.location()
     );
-    let unpack: String =
-        sqlx::query_scalar("SELECT public_id::text FROM tasks WHERE title = 'Unpack'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(rows(&pool).await, [(ev.clone(), unpack, "after".into())]);
+    let (unpack, _) = task_called(&storage, "Unpack").await;
+    assert_eq!(
+        phases(&storage).await,
+        [(ev.clone(), unpack, "after".into())]
+    );
     let long = "e".repeat(10_000);
     let cases = [
         (trip.as_str(), other.as_str(), "after"),
@@ -284,7 +272,7 @@ async fn create_task_with_event_and_phase(pool: PgPool) {
         (trip.as_str(), ev.as_str(), long.as_str()),
         (trip.as_str(), ev.as_str(), ""),
     ];
-    let before = rows(&pool).await;
+    let before = phases(&storage).await;
     for (i, (tags, event, phase)) in cases.into_iter().enumerate() {
         let r = send(
             &router,
@@ -301,13 +289,10 @@ async fn create_task_with_event_and_phase(pool: PgPool) {
             r.status,
             r.location()
         );
-        assert_eq!(rows(&pool).await, before, "case {i}");
+        assert_eq!(phases(&storage).await, before, "case {i}");
     }
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(n, 10);
+
+    assert_eq!(count(&storage).await, 10);
     // A create without the new fields (an old page) still works.
     let r = send(
         &router,
@@ -327,13 +312,14 @@ async fn create_task_with_event_and_phase(pool: PgPool) {
 
 /// EV001-A7: a create with event and phase from a foreign Origin or without a
 /// session writes neither a task nor a row.
-#[sqlx::test]
-async fn create_with_phase_needs_origin_and_session(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, trip) = insert_tag(&pool, "Trip").await;
-    let ev = event(&pool, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
-    let before = ph_world(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn create_with_phase_needs_origin_and_session() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "Trip").await;
+    let ev = event(&storage, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     let form = create_form("x", "", &trip, &format!("event:{ev}"), &ev, "after");
     for origin in BAD_ORIGINS {
         send(
@@ -344,14 +330,14 @@ async fn create_with_phase_needs_origin_and_session(pool: PgPool) {
         )
         .await;
     }
-    for cookie in invalid_cookies(&pool).await {
+    for cookie in invalid_cookies(&storage).await {
         let mut call = Call::post(CreateTask::PATH, form.clone());
         if let Some(c) = &cookie {
             call = call.cookie(c.clone());
         }
         send(&router, call).await;
     }
-    assert_eq!(ph_world(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// EV001 phases, the event page: four sections in phase order with headings
@@ -359,28 +345,21 @@ async fn create_with_phase_needs_origin_and_session(pool: PgPool) {
 /// tasks."; tasks are in their phase's section (newest first) with the markers
 /// of the story; the completed area is one list below; the create form has the
 /// Phase select (Before selected, four options) and the hidden event field.
-#[sqlx::test]
-async fn event_page_has_four_sections_with_markers(pool: PgPool) {
-    let token = login(&pool).await;
-    let (trip_id, trip) = insert_tag(&pool, "Trip").await;
-    let ev = event(&pool, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
-    let mk = |title: &'static str, due: Option<&'static str>, k: i32| {
-        let pool = pool.clone();
-        async move {
-            let (id, h): (i64, String) = sqlx::query_as(
-                "INSERT INTO tasks (title, due_date, created_at)
-                 VALUES ($1, $2::date, now() - interval '1 day' + $3 * interval '1 minute')
-                 RETURNING id, public_id::text",
-            )
-            .bind(title)
-            .bind(due)
-            .bind(k)
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-            link(&pool, id, trip_id).await;
-            h
-        }
+#[tokio::test]
+async fn event_page_has_four_sections_with_markers() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "Trip").await;
+    let ev = event(&storage, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
+    let mk = |title: &'static str, due: Option<&'static str>, k: i64| {
+        let task = Task {
+            title: title.into(),
+            due: due.map(day),
+            created_at: clock::now() - DAY + k * MINUTE,
+            tags: vec![trip.clone()],
+            ..Task::default()
+        };
+        add_task(&storage, task)
     };
     // Before: one fits, one on the start (outside), one without due date.
     mk("B-FIT", Some("2026-12-09"), 1).await;
@@ -392,7 +371,7 @@ async fn event_page_has_four_sections_with_markers(pool: PgPool) {
     // After: one on the end (outside), one fits; newest first.
     let a_end = mk("A-ONEND", Some("2026-12-14"), 6).await;
     let a_fit = mk("A-FIT", Some("2026-12-15"), 7).await;
-    let router = super::app(&pool);
+    let router = super::app(&storage);
     for (task, phase) in [
         (&d_fit, "during"),
         (&d_out, "during"),
@@ -494,14 +473,15 @@ async fn event_page_has_four_sections_with_markers(pool: PgPool) {
 }
 
 /// Other views have no sections, no Phase select and no event field.
-#[sqlx::test]
-async fn other_views_have_no_phase_controls(pool: PgPool) {
-    let token = login(&pool).await;
-    let (trip_id, trip) = insert_tag(&pool, "Trip").await;
-    event(&pool, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
-    let (id, _) = add(&pool, "t", None, None).await;
-    link(&pool, id, trip_id).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn other_views_have_no_phase_controls() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "Trip").await;
+    event(&storage, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
+    let id = add(&storage, "t", None, None).await;
+    link(&storage, id, &trip).await;
+    let router = super::app(&storage);
     for path in [
         "/".to_owned(),
         "/?view=all".to_owned(),
@@ -517,13 +497,14 @@ async fn other_views_have_no_phase_controls(pool: PgPool) {
 }
 
 /// An event view without tasks shows four "No tasks." sections.
-#[sqlx::test]
-async fn an_empty_event_view_shows_four_empty_sections(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, trip) = insert_tag(&pool, "Trip").await;
-    let ev = event(&pool, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
+#[tokio::test]
+async fn an_empty_event_view_shows_four_empty_sections() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "Trip").await;
+    let ev = event(&storage, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
     let page = send(
-        &super::app(&pool),
+        &super::app(&storage),
         Call::get(&format!("/?view=event:{ev}")).session(&token),
     )
     .await;
@@ -535,35 +516,27 @@ async fn an_empty_event_view_shows_four_empty_sections(pool: PgPool) {
 
 /// The 500-row cap applies to the whole sectioned view: 501 tasks in four phases
 /// render 500 rows in all.
-#[sqlx::test]
-async fn the_sectioned_view_renders_at_most_500_rows(pool: PgPool) {
-    let token = login(&pool).await;
-    let (trip_id, trip) = insert_tag(&pool, "Trip").await;
-    let ev = event(&pool, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
-    sqlx::query(
-        "INSERT INTO tasks (title, created_at)
-         SELECT 'seeded ' || g, now() - interval '1 hour' - g * interval '1 second'
-           FROM generate_series(1, $1::bigint) g",
-    )
-    .bind(LIST_LIMIT as i64 + 1)
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO task_tags (task_id, tag_id) SELECT id, $1 FROM tasks")
-        .bind(trip_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO event_task_phases (event_id, task_id, phase)
-         SELECT e.id, t.id, (ARRAY['start_day','during','after'])[t.id % 4]
-           FROM events e, tasks t WHERE t.id % 4 <> 0",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+#[tokio::test]
+async fn the_sectioned_view_renders_at_most_500_rows() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "Trip").await;
+    let ev = event(&storage, "Holiday", "2026-12-10", "2026-12-14", &trip, 1).await;
+    let (tag, event) = (trip.clone(), ev.clone());
+    let make = move |i| {
+        let phase = Phase::ALL[(i % 4) as usize];
+        let phases = (phase != Phase::Before).then(|| (event.clone(), phase));
+        Task {
+            title: format!("seeded {i}"),
+            tags: vec![tag.clone()],
+            phases: phases.into_iter().collect(),
+            ..Task::default()
+        }
+    };
+    add_many(&storage, LIST_LIMIT as i64 + 1, make).await;
+
     let page = send(
-        &super::app(&pool),
+        &super::app(&storage),
         Call::get(&format!("/?view=event:{ev}")).session(&token),
     )
     .await;
@@ -582,19 +555,20 @@ async fn the_sectioned_view_renders_at_most_500_rows(pool: PgPool) {
 /// EV001-A2 with phases: hostile event names reach the detail as JSON data only;
 /// the detail's label puts the name in a text node after "Phase in " (never an
 /// attribute), and the select's id is built from the event handle only.
-#[sqlx::test]
-async fn hostile_event_names_in_the_detail(pool: PgPool) {
-    let token = login(&pool).await;
-    let (trip_id, trip) = insert_tag(&pool, "Trip").await;
+#[tokio::test]
+async fn hostile_event_names_in_the_detail() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let trip = insert_tag(&storage, "Trip").await;
     let name = "<img src=x onerror=alert(1)>";
-    let ev = event(&pool, name, "2026-12-10", "2026-12-14", &trip, 1).await;
-    let (id, task) = add(&pool, "t", None, None).await;
-    link(&pool, id, trip_id).await;
+    let ev = event(&storage, name, "2026-12-10", "2026-12-14", &trip, 1).await;
+    let task = add(&storage, "t", None, None).await;
+    link(&storage, &task, &trip).await;
     let mut read = Call::post(GetTaskDetail::PATH, format!("task={task}"))
         .json()
         .session(&token);
     read.origin = None;
-    let r = send(&super::app(&pool), read).await;
+    let r = send(&super::app(&storage), read).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let detail: serde_json::Value = serde_json::from_str(&r.body).unwrap();
     assert_eq!(detail["events"][0]["name"], name);

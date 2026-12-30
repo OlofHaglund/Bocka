@@ -5,8 +5,8 @@
 //! is `backup_refs`, an unknown word or a task listed twice `backup_values`, and
 //! nothing changes on a refusal.
 
+use crate::storage::file::Storage;
 use serde_json::{Value, json};
-use sqlx::PgPool;
 
 use super::*;
 use crate::backup::{check::check, format};
@@ -26,17 +26,33 @@ fn check_error(file: &Value) -> Option<(String, String)> {
 }
 
 /// Every stored phase row as (event id, task id, phase), sorted.
-async fn rows(pool: &PgPool) -> Vec<(String, String, String)> {
-    sqlx::query_as(
-        "SELECT e.public_id::text, t.public_id::text, p.phase
-           FROM event_task_phases p
-           JOIN events e ON e.id = p.event_id
-           JOIN tasks t ON t.id = p.task_id
-          ORDER BY 1, 2",
-    )
-    .fetch_all(pool)
+async fn rows(storage: &Storage) -> Vec<(String, String, String)> {
+    let mut rows = Vec::new();
+    for (task, record) in data::tasks(storage).await {
+        for (event, phase) in record.phases {
+            rows.push((event, task.clone(), phase.as_str().to_owned()));
+        }
+    }
+    rows.sort();
+    rows
+}
+
+/// The task lines of the only event template: text, days and phase.
+async fn template_lines(storage: &Storage) -> Vec<(String, Option<i32>, String)> {
+    data::look(storage, |book| {
+        let (_, template) = book.event_templates.iter().next().expect("a template");
+        let lines = template.lines.iter();
+        lines
+            .map(|line| {
+                (
+                    line.text.clone(),
+                    line.days_before,
+                    line.phase.as_str().to_owned(),
+                )
+            })
+            .collect()
+    })
     .await
-    .unwrap()
 }
 
 /// The rich fixture with phases in the Conference event (tags Work, Urgent):
@@ -77,9 +93,10 @@ async fn refused(router: &axum::Router, token: &str, before: &Value, file: &Valu
 /// EV001-A7 check 8: a backup round trip keeps the phases (event phases and
 /// template line phases); the export lists only non-Before phases and leaves the
 /// `phase` of Before lines out; export, restore, export is stable.
-#[sqlx::test]
-async fn phases_round_trip_through_a_backup(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn phases_round_trip_through_a_backup() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = restore(&router, Restore::new(&token, bytes(&with_phases()))).await;
     assert!(
         reply.location().starts_with("/settings?notice=restored"),
@@ -87,7 +104,7 @@ async fn phases_round_trip_through_a_backup(pool: PgPool) {
         reply.location()
     );
     assert_eq!(
-        rows(&pool).await,
+        rows(&storage).await,
         [
             (id(402), id(101), "during".into()),
             (id(402), id(110), "after".into())
@@ -113,52 +130,50 @@ async fn phases_round_trip_through_a_backup(pool: PgPool) {
     assert_eq!(lines[3]["phase"], "after");
     assert_eq!(lines[4]["phase"], "start_day");
     assert_eq!(lines[4]["days_before"], Value::Null);
-    let stored: Vec<(String, Option<i32>, String)> = sqlx::query_as(
-        "SELECT text, days_before, phase FROM event_template_tasks ORDER BY position",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let stored = template_lines(&storage).await;
     assert_eq!(stored[0], ("Pack".into(), Some(3), "before".into()));
     assert_eq!(stored[2], ("Swim".into(), Some(2), "during".into()));
     let reply = restore(&router, Restore::new(&token, bytes(&first))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
     assert_eq!(exported(&router, &token).await, first);
-    assert_eq!(rows(&pool).await.len(), 2);
+    assert_eq!(rows(&storage).await.len(), 2);
 }
 
 /// A phase set in the app is exported and restored.
-#[sqlx::test]
-async fn phases_set_in_the_app_are_exported(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn phases_set_in_the_app_are_exported() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = restore(&router, Restore::new(&token, bytes(&rich()))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
-    crate::tasks::phase_store::set_phase(&pool, &id(110), &id(402), "start_day")
-        .await
-        .unwrap();
+    data::change(&storage, |book| {
+        book.set_phase(&id(110), &id(402), "start_day").unwrap();
+    })
+    .await;
     let first = exported(&router, &token).await;
     assert_eq!(
         first["events"][1]["phases"],
         json!([{ "task": id(110), "phase": "start_day" }])
     );
     // Wipe the phase, restore the export: it comes back.
-    sqlx::query("DELETE FROM event_task_phases")
-        .execute(&pool)
-        .await
-        .unwrap();
+    data::edit_tasks(&storage, |task| task.phases.clear()).await;
     let reply = restore(&router, Restore::new(&token, bytes(&first))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
-    assert_eq!(rows(&pool).await, [(id(402), id(110), "start_day".into())]);
+    assert_eq!(
+        rows(&storage).await,
+        [(id(402), id(110), "start_day".into())]
+    );
 }
 
 /// A file without `phases` (and template lines without `phase`) restores every
 /// task as Before (no rows) and every line as `before`; it replaces stored phases.
-#[sqlx::test]
-async fn a_file_without_phases_restores_all_as_before(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn a_file_without_phases_restores_all_as_before() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = restore(&router, Restore::new(&token, bytes(&with_phases()))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
-    assert_eq!(rows(&pool).await.len(), 2);
+    assert_eq!(rows(&storage).await.len(), 2);
     let mut plain = with_phases();
     plain["events"][1].as_object_mut().unwrap().remove("phases");
     for line in plain["event_templates"][0]["tasks"].as_array_mut().unwrap() {
@@ -171,12 +186,10 @@ async fn a_file_without_phases_restores_all_as_before(pool: PgPool) {
         "{}",
         reply.location()
     );
-    assert!(rows(&pool).await.is_empty());
-    let phases: Vec<String> = sqlx::query_scalar("SELECT DISTINCT phase FROM event_template_tasks")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-    assert_eq!(phases, ["before"]);
+    assert!(rows(&storage).await.is_empty());
+    let lines = template_lines(&storage).await;
+    assert_eq!(lines.len(), 5);
+    assert!(lines.iter().all(|line| line.2 == "before"), "{lines:?}");
     // An empty list and `null` are the same as no list.
     for empty in [json!([]), Value::Null] {
         let mut f = with_phases();
@@ -189,9 +202,10 @@ async fn a_file_without_phases_restores_all_as_before(pool: PgPool) {
 /// position, and nothing changes: a task not in the file or malformed
 /// (`backup_refs`), an unknown or missing word or a task listed twice
 /// (`backup_values`). `before` is accepted and not stored.
-#[sqlx::test]
-async fn hostile_phases_are_refused(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn hostile_phases_are_refused() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = restore(&router, Restore::new(&token, bytes(&with_phases()))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
     let before = exported(&router, &token).await;
@@ -296,7 +310,7 @@ async fn hostile_phases_are_refused(pool: PgPool) {
     assert_eq!(check_error(&file), None);
     let reply = restore(&router, Restore::new(&token, bytes(&file))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
-    let stored = rows(&pool).await;
+    let stored = rows(&storage).await;
     assert!(stored.contains(&(id(401), id(111), "after".into())));
     assert!(!stored.iter().any(|r| r.0 == id(401) && r.1 == id(110)));
 }
@@ -305,9 +319,10 @@ async fn hostile_phases_are_refused(pool: PgPool) {
 /// `during` line with days ≥ the length and a `start_day` line with days other
 /// than 0 or none are `template_offset`, at the template's position; nothing
 /// changes.
-#[sqlx::test]
-async fn hostile_template_line_phases_are_refused(pool: PgPool) {
-    let (router, token) = owner(&pool).await;
+#[tokio::test]
+async fn hostile_template_line_phases_are_refused() {
+    let storage = Storage::in_memory();
+    let (router, token) = owner(&storage).await;
     let reply = restore(&router, Restore::new(&token, bytes(&with_phases()))).await;
     assert!(reply.location().starts_with("/settings?notice=restored"));
     let before = exported(&router, &token).await;

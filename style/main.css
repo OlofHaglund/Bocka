@@ -159,7 +159,9 @@ button.secondary:hover { color: var(--on-primary); background: var(--primary-hov
   grid-template-columns: 14rem minmax(0, 1fr);
   gap: 1.5rem;
   max-width: 64rem;
-  margin: 1rem auto;
+  /* No top or bottom margin: the body's padding is the space, so the pane
+     (100vh - 2rem high) makes the page exactly as high as the window. */
+  margin: 0 auto;
 }
 .left-pane h2 {
   margin: 1rem 0 0.25rem;
@@ -585,6 +587,10 @@ dialog.modal::backdrop { background: var(--backdrop); }
 .old-events { margin: 0 0 0.75rem; padding-left: 1.25rem; overflow-wrap: anywhere; }
 .old-events .muted { white-space: nowrap; }
 .settings-page .warning { color: var(--error); }
+/* Without a server (APP010): the notice about the backup on the home page. */
+.backup-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.backup-notice span { flex: 1 1 16rem; }
+.backup-notice button { margin: 0; }
 /* Completed tasks in the settings (TK016). */
 .settings-page #keep-completed { display: block; min-height: 2.75rem; margin: 0.25rem 0 0.5rem; padding: 0.5rem; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; }
 .completed-list summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; }
@@ -698,6 +704,10 @@ button.danger:hover { color: var(--error-bg); background: var(--error); }
 .template-actions button, .templates-page section > button { width: auto; margin: 0; }
 .template-lines ul { margin: 0.25rem 0 0; padding-left: 1.25rem; }
 .template-lines li { overflow-wrap: anywhere; }
+/* The task lines of an event template grouped by phase (EV002 update). */
+.template-item > .template-lines { flex: 1 1 100%; }
+.template-lines summary { cursor: pointer; }
+.template-phase-name { margin: 0.5rem 0 0; font-weight: 600; }
 .view-form .event-template-field:not([hidden]) { display: flex; flex-direction: column; gap: 0.5rem; }
 .view-form .template-lines { display: flex; flex-direction: column; align-items: stretch; gap: 0.5rem; }
 .template-line-list { display: flex; flex-direction: column; gap: 0.5rem; margin: 0; padding-left: 1.5rem; }
@@ -804,6 +814,9 @@ button.task-parent {
   border-radius: 4px;
 }
 .drop-zone.drop-hover { color: var(--on-primary); background: var(--primary); }
+/* Moving between phases (EV007): the other phase sections while a task is dragged. */
+.phase-section.drop-target { outline: 2px dashed var(--primary); outline-offset: 0.25rem; border-radius: 4px; }
+.phase-section.drop-target.drop-hover { outline-style: solid; background: var(--surface); }
 .move-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; overflow-wrap: anywhere; }
 .move-banner button { width: auto; margin: 0; min-height: 2rem; }
 .parent-choices { max-height: 50vh; margin: 0.5rem 0 0; padding: 0; overflow-y: auto; list-style: none; }
@@ -815,33 +828,4 @@ button.task-parent {
   color: var(--text);
   text-align: left;
   overflow-wrap: anywhere;
-}
-
-/* The user guide at /doc (DOC001, design/documentation.md): the list of pages next
-   to the text; under it on a narrow screen, with a link to it at the top. */
-.doc-layout {
-  display: grid;
-  grid-template-columns: 14rem minmax(0, 1fr);
-  gap: 1.5rem;
-  max-width: 64rem;
-  margin: 1rem auto;
-}
-.doc-sub-page { padding-left: 1rem; }
-.doc-bar { display: flex; gap: 1rem; margin: 0 0 1rem; }
-.doc-menu-link { display: none; }
-.doc-text {
-  padding: 0 1.5rem 0.5rem;
-  overflow-wrap: anywhere;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-}
-.doc-text code { padding: 0 0.2rem; font-size: 0.875em; background: var(--bg); border-radius: 3px; }
-.doc-text pre { padding: 0.75rem; overflow-x: auto; background: var(--bg); border-radius: 4px; }
-.doc-text pre code { padding: 0; overflow-wrap: normal; background: transparent; }
-@media (max-width: 700px) {
-  .doc-layout { grid-template-columns: minmax(0, 1fr); }
-  .doc-menu { order: 2; }
-  .doc-menu-link { display: inline; }
-  .doc-text { padding: 0 1rem 0.5rem; }
 }

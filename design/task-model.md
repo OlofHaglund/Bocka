@@ -29,7 +29,7 @@ Optional text for details (TK005). Plain text, may have several lines. Applied i
 1. Normalise line breaks: `\r\n` and `\r` become `\n`.
 2. Trim leading and trailing Unicode whitespace. Empty after trimming: no description (stored as `NULL`); this is not an error.
 3. More than **2000 characters** (Unicode scalar values, after step 1): error `description_long`.
-4. Contains a control character (Cc) other than newline (`\n`) and tab, or any format character (Cf) except joining characters (above): error `description_chars` (NUL is a Cc character, which Postgres cannot store).
+4. Contains a control character (Cc) other than newline (`\n`) and tab, or any format character (Cf) except joining characters (above): error `description_chars`.
 
 It is stored as typed (the Markdown source) and edited as plain text in a `<textarea>` (set as the element's content or property, never as an attribute). When it is **not being edited** it is shown rendered as Markdown (TK005, below). It is **not** part of the task list payload (rows do not show it); only the detail view loads it. It is never logged (length only).
 
@@ -49,7 +49,7 @@ The owner writes the description in Markdown and sees it rendered when it is not
 
 ## Dates (due date, start date)
 
-Both are optional. A date is a calendar day without a time or zone (Postgres `date`). Applied per field, due date first, then start date (`tasks::validation`):
+Both are optional. A date is a calendar day without a time or zone. Applied per field, due date first, then start date (`tasks::validation`):
 
 1. Trim ASCII whitespace. Empty (or the field is missing): no date.
 2. The text must be exactly `YYYY-MM-DD`: four, two and two ASCII digits (`0-9` only, not other Unicode digits) separated by `-`, and a real calendar day (`2026-02-30` is not). Otherwise `date_invalid`.
@@ -67,10 +67,10 @@ Dates are shown as `YYYY-MM-DD`, without the year (`MM-DD`) when it is the curre
 All fields can be edited on active and on completed tasks: title (with tags), description, due date, start date, tags, and the completion state. Rules for every edit function:
 
 - **One function per field group**, each changing only its own columns: `update_task_title`, `update_task_description`, `update_task_dates`, `add_task_tag`, `remove_task_tag`; the completion state keeps using `set_task_completed`. None of them touches `completed_at`, `created_at` or `public_id`, so an edit never moves a task into or out of the completed-today area. `get_task_detail(task)` (read-only) returns the task's fields, description and tags.
-- **Order inside:** `guard()` (Origin), session via `session::authenticate` (none: write nothing and return the unauthenticated result), validation, then one statement `UPDATE tasks SET ... , updated_at = clock_timestamp() WHERE public_id = $1` (tags: the link statements inside the `instance`-locked transaction, with the task looked up the same way). No row: `task_gone`, the same for malformed and unknown handles.
+- **Order inside:** `guard()` (Origin), session via `session::authenticate` (none: write nothing and return the unauthenticated result), validation, then the change, all of it or nothing. No such task: `task_gone`, the same for malformed and unknown handles.
 - **Dates are saved together** in `update_task_dates(task, due_date, start_date)`: both texts are sent and validated by the rules above (so a start date after the due date is `date_order` whatever the stored values are), and both are written. Empty text clears a date.
-- **Validation** is the same as at creation (title, tags, dates, description), including the check constraints in the database as the second layer. Invalid input writes nothing.
-- **Concurrent edits:** the last write wins, per field group. There is no version check and no warning: one owner rarely edits the same task on two devices at the same time (owner decision, 2026-12-20). Each function is one atomic statement or one transaction, so a reader never sees half of a change.
+- **Validation** is the same as at creation (title, tags, dates, description). Invalid input writes nothing.
+- **Concurrent edits:** the last write wins, per field group. There is no version check and no warning: one owner rarely edits the same task on two devices at the same time (owner decision, 2026-12-20). Each function is one change, so a reader never sees half of a change.
 - **Result:** these functions return the saved values (so the form shows the trimmed or normalised value) or an error code. They do not redirect; the page stays where it is (conventions, "Auto-save").
 - **Not limited by a rate limit** ([conventions.md](conventions.md) "State changes that can be repeated"): each call changes one row and adds no rows. Tag creation has its own limit ([tags.md](tags.md)).
 - Editing does not count against any task limit (it creates no task).
@@ -88,12 +88,12 @@ The context menu of an active task ([deleting.md](deleting.md)) has **"Delay to 
 
 ## Completion
 
-`completed_at` is null for an active task and the moment of checking for a completed one. Checking sets it to the database clock; checking an already completed task keeps the original value. Unchecking sets it back to null. The rules for the checkbox are in [TK003](../user-stories/TK003-Check-Tasks.md); which completed tasks are shown is in [views.md](views.md). A parent with open subtasks is checked only after "Are all subtasks done?" (TK009, [subtasks.md](subtasks.md) "Checking"; otherwise `subtask_open`).
+`completed_at` is null for an active task and the moment of checking for a completed one. Checking sets it to the time of the server; checking an already completed task keeps the original value. Unchecking sets it back to null. The rules for the checkbox are in [TK003](../user-stories/TK003-Check-Tasks.md); which completed tasks are shown is in [views.md](views.md). A parent with open subtasks is checked only after "Are all subtasks done?" (TK009, [subtasks.md](subtasks.md) "Checking"; otherwise `subtask_open`).
 
 ## Limits (per instance)
 
 - At most **500 active tasks** (`completed_at is null`). Creating the 501st active task, or unchecking a task when 500 are active, fails with `task_limit`. Nothing is written and no task is removed.
-- At most **2000 tasks in total**, active and completed. Creating beyond it fails with `task_total`. This bounds storage because completed tasks stay in the database after they leave the completed area, until they are removed after a month (TK016). Deleting tasks (TK007) frees room.
+- At most **2000 tasks in total**, active and completed. Creating beyond it fails with `task_total`. This bounds storage because completed tasks stay stored after they leave the completed area, until they are removed after a month (TK016). Deleting tasks (TK007) frees room.
 - Checks run in this order inside the `instance` lock (conventions): `task_total`, then `task_limit`, then `task_rate`.
 
 ## Identifying a task from the browser
@@ -129,12 +129,14 @@ the team:
 - After the upgrade to 0.4.0 the first removal waits 24 hours (`instance.cleanup_after`),
   and so does switching from Never back to One month, so the owner can download a
   backup or change the setting. A new instance has nothing old.
-- The setting is in `instance.keep_completed` and not in the backup: a restore keeps
+- The setting is in the settings record (`Settings::keep_completed`) and not in the backup: a restore keeps
   the setting of the instance it is restored into, and old completed tasks in the file
-  are removed at the next run.
+  are removed at the first run a day later. The wait (since 0.5.0) is there because
+  everyone moves from 0.4.0 with a backup, and the new instance doesn't know about a
+  "Never remove" of the old one.
 - The list follows the rule, not what is stored: during the 24-hour wait, tasks older
   than a month are still stored but not listed, and old completed subtasks kept by
-  their parent are not listed either. The month is counted in the database session's
-  time zone (UTC in the images); the day shown is the owner's.
+  their parent are not listed either. The month is counted in UTC; the day shown
+  is the owner's.
 - Server functions: `list_completed` (read-only), `set_keep_completed` (`keep_invalid`),
   `reopen_task`; Origin guard and session as usual.

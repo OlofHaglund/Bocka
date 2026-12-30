@@ -129,9 +129,9 @@ fn is_documentation(path: &str) -> bool {
     path == "/doc" || path.starts_with("/doc/")
 }
 
-/// Looks the token up; database trouble is logged and treated as logged out.
+/// Looks the token up; storage trouble is logged and treated as logged out.
 async fn lookup(state: &AuthState, token: Option<&str>) -> Option<Authenticated> {
-    match session::authenticate(&state.pool, token?).await {
+    match session::authenticate(&state.storage, token?).await {
         Ok(found) => found,
         Err(e) => {
             warn!("session lookup failed: {e}");
@@ -140,10 +140,10 @@ async fn lookup(state: &AuthState, token: Option<&str>) -> Option<Authenticated>
     }
 }
 
-/// Whether a password is set. Database trouble is logged and counts as set up, so
+/// Whether a password is set. Storage trouble is logged and counts as set up, so
 /// an outage never opens `/setup`.
 async fn is_set_up(state: &AuthState) -> bool {
-    match instance::is_set_up(&state.pool).await {
+    match instance::is_set_up(&state.storage).await {
         Ok(set_up) => set_up,
         Err(e) => {
             warn!("setup state lookup failed: {e}");

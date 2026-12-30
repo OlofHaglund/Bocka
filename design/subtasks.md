@@ -67,10 +67,8 @@ Related: [task-model.md](task-model.md), [views.md](views.md),
 - A subtask is never listed twice.
 - A parent row shows a count of its subtasks, "2/5" (completed/all), with an
   accessible name "2 of 5 subtasks done".
-- The 500-row cap counts every row shown, subtasks included. List queries stay
-  fixed SQL: the view's own rows, plus the subtasks of the parents in it,
-  read with `parent_id = any($ids)` (bounded by 500 × 50 in theory, in
-  practice by the 500 active tasks).
+- The 500-row cap counts every row shown, subtasks included. The list has
+  the view's own rows, plus the subtasks of the parents in it.
 - Completed-today area: completed subtasks are shown under their parent if the
   parent is there, otherwise as rows with the "in:" note.
 

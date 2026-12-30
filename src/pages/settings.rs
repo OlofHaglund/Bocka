@@ -4,6 +4,9 @@
 //! on this device (the switch, [`super::notifications`]), Appearance (the theme),
 //! Old events ([`super::old_events`]), Log out and About (the version).
 //!
+//! Without a server (APP010) the parts for the password, notifications and logout are left
+//! out, and backup and restore are those of [`super::local`].
+//!
 //! Banners at the top come from `?notice=` and `?error=` codes only; no request
 //! text is echoed and password fields are never refilled. The restore form is a plain
 //! multipart `POST` to `/settings/restore` (a route, not a server function; it
@@ -19,6 +22,7 @@ use super::{
     deleting::{ConfirmDeleteView, Deleting},
     event_dialog::{EventDialog, EventDialogState},
     left_pane::{LeftPane, MenuButton, PANE_ID},
+    local::{self, LocalBackupSection, LocalRestoreSection, PlaceSection},
     notifications::NotificationsSection,
     old_events::OldEventsSection,
     pinning::{PinError, Pinning},
@@ -250,6 +254,8 @@ fn AboutSection() -> impl IntoView {
 #[component]
 pub fn SettingsPage() -> impl IntoView {
     let refresh = RwSignal::new(0u32);
+    let is_local = local::is_local();
+    local::follow_other_tabs(refresh);
     let pane = Resource::new(move || refresh.get(), |_| list_tasks("today".to_owned()));
     let menu = MenuState::new();
     let deleting = Deleting::new(refresh);
@@ -284,14 +290,20 @@ pub fn SettingsPage() -> impl IntoView {
                 <Notice/>
                 <ErrorNotice/>
                 <h1>"Settings"</h1>
-                <BackupSection/>
-                <RestoreSection/>
-                <PasswordSection/>
-                <NotificationsSection/>
+                {if is_local {
+                    view! { <PlaceSection/><LocalBackupSection/><LocalRestoreSection/> }.into_any()
+                } else {
+                    view! {
+                        <BackupSection/>
+                        <RestoreSection/>
+                        <PasswordSection/>
+                        <NotificationsSection/>
+                    }.into_any()
+                }}
                 <ThemeSection/>
                 <OldEventsSection refresh=refresh today=today/>
                 <CompletedSection refresh=refresh/>
-                <LogoutSection/>
+                {(!is_local).then(|| view! { <LogoutSection/> })}
                 <AboutSection/>
             </div>
         </div>

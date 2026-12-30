@@ -8,11 +8,12 @@
 
 use std::time::Duration;
 
-use leptos::{form::ActionForm, prelude::*, web_sys::Element};
+use leptos::{prelude::*, web_sys::Element};
 
 use super::{
     browser,
-    connecting::{Connecting, Dragged, Target},
+    call_form::CallForm,
+    connecting::{Connecting, Dragged, PHASE_TARGET, Target},
     context_menu::{DelayOffer, MenuRequest, MenuTarget},
     date_picker::short_date,
     subtasks::SubtaskConfirm,
@@ -109,11 +110,18 @@ fn TaskRow(
     } = task;
     let connecting = use_context::<Connecting>().filter(|_| !checked);
     let is_subtask = parent.is_some() || parent_id.is_some();
+    // Its phase in the event of the view (EV007): only an active task that is not
+    // a subtask can move between the phase sections.
+    let own_phase = phase
+        .as_deref()
+        .and_then(Phase::parse)
+        .filter(|_| !checked && !is_subtask);
     let target = Target::new(id.clone(), is_subtask, subtasks_total);
     let dragged = Dragged {
         id: id.clone(),
         parent: parent_id.or_else(|| parent.as_ref().map(|p| p.id.clone())),
         movable: subtasks_total == 0 && recurrence.is_none(),
+        phase: own_phase,
     };
     if let Some(state) = connecting {
         state.register(id.clone(), title.clone());
@@ -171,6 +179,7 @@ fn TaskRow(
         id: id.clone(),
         subtask: is_subtask,
         delay,
+        phase: own_phase,
     };
     let (mouse_target, key_target) = (menu_target.clone(), menu_target);
     view! {
@@ -202,7 +211,7 @@ fn TaskRow(
                 on_menu.run(MenuRequest::from_mouse(&ev, mouse_target.clone()));
             }>
             {drag_handle}
-            <ActionForm action=check attr:class="task-check">
+            <CallForm action=check attr:class="task-check">
                 <input type="hidden" name="task" value=id/>
                 <input type="hidden" name="completed" value=(!checked).to_string()/>
                 <input type="hidden" name="view" value=view/>
@@ -228,7 +237,7 @@ fn TaskRow(
                     }>
                     {title}
                 </button>
-            </ActionForm>
+            </CallForm>
             <span class="task-meta">
                 {parent.map(|parent| view! { <ParentNote parent=parent open_task=open_task/> })}
                 {(subtasks_total > 0).then(|| view! {
@@ -307,7 +316,8 @@ const PRESS_SLOP: i32 = 8;
 /// [`LONG_PRESS`] with pointer events starts the drag; the stylesheet gives only
 /// the handle `touch-action: none`, so the list still scrolls everywhere else;
 /// moving the finger shows the target under it (`drop-hover`), lifting it drops
-/// there (a row that is a valid target, or the zone), anywhere else cancels. A
+/// there (a row that is a valid target, the zone, or a phase section of an event
+/// view, EV007), anywhere else cancels. A
 /// touch never starts an HTML drag, and the handle opens no context menu.
 #[component]
 fn DragHandle(state: Connecting, dragged: Dragged) -> impl IntoView {
@@ -377,7 +387,15 @@ fn DragHandle(state: Connecting, dragged: Dragged) -> impl IntoView {
                     return;
                 }
                 touch_drag.set_value(false);
-                match browser::drop_target_at(ev.client_x(), ev.client_y()).as_str() {
+                let target = browser::drop_target_at(ev.client_x(), ev.client_y());
+                if let Some(word) = target.strip_prefix(PHASE_TARGET) {
+                    match Phase::parse(word) {
+                        Some(phase) => state.drop_on_phase(phase),
+                        None => state.cancel(),
+                    }
+                    return;
+                }
+                match target.as_str() {
                     "zone" => state.drop_on_zone(),
                     "" => state.cancel(),
                     parent => state.drop_on(parent.to_owned()),

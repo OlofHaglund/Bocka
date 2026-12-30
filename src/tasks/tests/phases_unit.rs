@@ -357,3 +357,112 @@ fn during_days_are_limited_by_the_length() {
         "template_offset"
     );
 }
+
+/// EV002 update (`design/templates.md` "Listing the task lines"): with an end date
+/// the dialog's due date of a line is exactly the date `create_event` gives the
+/// task ([`Phase::line_due`]), for every phase, every number of days 0–20 and no
+/// number, every start over two months across a year end and a leap day, and every
+/// event length 1–12 days (so During lines longer than the event are included).
+#[test]
+fn line_due_preview_equals_line_due_when_the_end_is_known() {
+    use crate::tasks::recurrence::add_days;
+    let first = d(2027, 12, 20);
+    let mut checked = 0;
+    for offset in 0..75 {
+        let start = add_days(first, offset).unwrap();
+        for length in 1..=12 {
+            let end = add_days(start, length - 1).unwrap();
+            for phase in Phase::ALL {
+                for days in std::iter::once(None).chain((0..=20).map(Some)) {
+                    assert_eq!(
+                        phase.line_due_preview(days, start, Some(end)),
+                        phase.line_due(days, start, end),
+                        "{phase:?} {days:?} {start} {end}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert_eq!(checked, 75 * 12 * 4 * 22);
+    // Around the leap day of 2028 and at the calendar's ends.
+    for (start, end) in [
+        (d(2028, 2, 27), d(2028, 3, 1)),
+        (d(2000, 1, 1), d(2000, 1, 3)),
+        (d(2100, 12, 20), d(2100, 12, 31)),
+    ] {
+        for phase in Phase::ALL {
+            for days in [None, Some(0), Some(1), Some(2), Some(365)] {
+                assert_eq!(
+                    phase.line_due_preview(days, start, Some(end)),
+                    phase.line_due(days, start, end),
+                    "{phase:?} {days:?} {start} {end}"
+                );
+            }
+        }
+    }
+}
+
+/// EV002 update: before an end date is chosen, Before and On the start day show
+/// their date already, During start + N without the cap (the end is not known),
+/// After nothing; a line without days shows nothing in every phase.
+#[test]
+fn line_due_preview_without_an_end() {
+    let start = d(2027, 1, 30);
+    let preview = |phase: Phase, days| {
+        phase
+            .line_due_preview(days, start, None)
+            .map(|d| d.to_string())
+    };
+    assert_eq!(
+        preview(Phase::Before, Some(3)).as_deref(),
+        Some("2027-01-27")
+    );
+    assert_eq!(
+        preview(Phase::Before, Some(0)).as_deref(),
+        Some("2027-01-30")
+    );
+    assert_eq!(
+        preview(Phase::Before, Some(365)).as_deref(),
+        Some("2026-01-30")
+    );
+    assert_eq!(
+        preview(Phase::StartDay, Some(0)).as_deref(),
+        Some("2027-01-30")
+    );
+    assert_eq!(
+        preview(Phase::During, Some(0)).as_deref(),
+        Some("2027-01-30")
+    );
+    assert_eq!(
+        preview(Phase::During, Some(2)).as_deref(),
+        Some("2027-02-01")
+    );
+    assert_eq!(
+        preview(Phase::During, Some(200)).as_deref(),
+        Some("2027-08-18")
+    );
+    assert_eq!(
+        preview(Phase::During, Some(365)).as_deref(),
+        Some("2028-01-30")
+    );
+    for days in [Some(0), Some(1), Some(365)] {
+        assert_eq!(preview(Phase::After, days), None, "{days:?}");
+    }
+    for phase in Phase::ALL {
+        assert_eq!(preview(phase, None), None, "{phase:?}");
+        assert_eq!(
+            phase.line_due_preview(None, start, Some(d(2027, 2, 2))),
+            None,
+            "{phase:?} with an end"
+        );
+    }
+    // Once the end is chosen, During is capped at it.
+    assert_eq!(
+        Phase::During
+            .line_due_preview(Some(200), start, Some(d(2027, 2, 1)))
+            .map(|d| d.to_string())
+            .as_deref(),
+        Some("2027-02-01")
+    );
+}

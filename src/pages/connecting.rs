@@ -4,7 +4,13 @@
 //! own" zone, the notice banner "Moved to subtasks of <parent>." with Undo, and
 //! the "Make subtask of…" dialog of the context menu (the keyboard path).
 //!
-//! Every change goes through `set_task_parent`, which checks every rule again on
+//! In an event view it also moves a task between the phase sections (EV007,
+//! `design/events.md` "Moving between phases"): while a task (not a subtask) is
+//! dragged, the other sections are drop targets, and a drop there or "Move to
+//! <phase>" in the context menu calls `set_task_event_phase` for the event of the
+//! view; the banner "Moved to <phase>." offers Undo.
+//!
+//! Every change of a parent goes through `set_task_parent`, which checks every rule again on
 //! the server, so a stale page can only be refused, never break a rule. The
 //! highlight of valid targets is a hint built from what the page knows. Titles are
 //! text nodes only; the only identifiers in the page are task handles.
@@ -16,10 +22,16 @@ use leptos::{prelude::*, task::spawn_local};
 use super::dialog::Modal;
 use crate::tasks::{
     api::{TaskRef, error_code},
+    event_api::set_task_event_phase,
     messages::task_error_message,
+    phases::Phase,
     subtask_api::{list_parent_candidates, set_task_parent},
     subtasks::MAX_SUBTASKS,
 };
+
+/// The prefix of a phase section's touch target (`phase:<word>`), as
+/// `browser::drop_target_at` returns it.
+pub const PHASE_TARGET: &str = "phase:";
 
 /// How long the banner after a move stays.
 const BANNER_SECS: u64 = 10;
@@ -38,6 +50,9 @@ pub struct Dragged {
     /// False for a parent or a repeating task: it cannot become a subtask, so no
     /// row is a valid target.
     pub movable: bool,
+    /// Its phase in the event of the view (EV007); `None` outside an event view
+    /// and for a subtask, which no phase section accepts.
+    pub phase: Option<Phase>,
 }
 
 /// What a row knows about itself as a drop target.
@@ -82,6 +97,17 @@ enum MoveBanner {
         /// The previous parent, for Undo.
         previous: Option<String>,
     },
+    /// "Moved to <phase>." with Undo (EV007).
+    Phase {
+        /// The moved task.
+        task: String,
+        /// The event whose phase changed.
+        event: String,
+        /// The new phase.
+        phase: Phase,
+        /// The phase before, for Undo.
+        previous: Phase,
+    },
     /// A failure, by error code.
     Failed(String),
 }
@@ -103,6 +129,8 @@ pub struct Connecting {
     picker_task: RwSignal<Option<String>>,
     /// Whether that dialog is open.
     picker_open: RwSignal<bool>,
+    /// The handle of the event the page shows, if it is an event view (EV007).
+    event: StoredValue<Option<String>>,
     /// The page's counter that makes the list fetch again.
     refresh: RwSignal<u32>,
 }
@@ -117,8 +145,15 @@ impl Connecting {
             banner: RwSignal::new(None),
             picker_task: RwSignal::new(None),
             picker_open: RwSignal::new(false),
+            event: StoredValue::new(None),
             refresh,
         }
+    }
+
+    /// Remembers the event of the view (`None` outside an event view), for phase
+    /// moves (EV007).
+    pub fn set_event(self, event: Option<String>) {
+        self.event.set_value(event);
     }
 
     /// Remembers the title of the row `id` for the banner.
@@ -157,6 +192,55 @@ impl Connecting {
     pub fn accepts_untracked(self, target: &Target) -> bool {
         self.dragged
             .with_untracked(|dragged| dragged.as_ref().is_some_and(|d| allowed(d, target)))
+    }
+
+    /// Whether the phase section `phase` accepts a drop (EV007): a task that is
+    /// not a subtask is dragged in an event view and its phase is another one.
+    /// Tracked, for the `drop-target` class.
+    pub fn accepts_phase(self, phase: Phase) -> bool {
+        self.dragged
+            .with(|dragged| dragged.as_ref().is_some_and(|d| phase_allowed(d, phase)))
+    }
+
+    /// [`Self::accepts_phase`] without tracking, for event handlers.
+    pub fn accepts_phase_untracked(self, phase: Phase) -> bool {
+        self.dragged
+            .with_untracked(|dragged| dragged.as_ref().is_some_and(|d| phase_allowed(d, phase)))
+    }
+
+    /// A drop on the phase section `phase`: the dragged task moves there, when the
+    /// section accepts it; otherwise the drag just ends.
+    pub fn drop_on_phase(self, phase: Phase) {
+        let Some(dragged) = self.dragged.get_untracked() else {
+            return;
+        };
+        self.cancel();
+        if let Some(previous) = dragged.phase.filter(|_| phase_allowed(&dragged, phase)) {
+            self.move_phase(dragged.id, previous, phase);
+        }
+    }
+
+    /// Moves `task` from the phase `previous` to `phase` in the event of the view
+    /// (EV007: a drop on a section, and "Move to <phase>" in the context menu) and
+    /// shows the banner or the failure; the list reloads either way. Nothing
+    /// happens outside an event view.
+    pub fn move_phase(self, task: String, previous: Phase, phase: Phase) {
+        let Some(event) = self.event.get_value() else {
+            return;
+        };
+        spawn_local(async move {
+            match set_task_event_phase(task.clone(), event.clone(), phase.as_str().to_owned()).await
+            {
+                Ok(_) => self.show(MoveBanner::Phase {
+                    task,
+                    event,
+                    phase,
+                    previous,
+                }),
+                Err(e) => self.show(MoveBanner::Failed(error_code(&e))),
+            }
+            self.refresh.update(|n| *n += 1);
+        });
     }
 
     /// True while a subtask is dragged: the zone that makes it independent shows.
@@ -248,6 +332,17 @@ impl Connecting {
         );
     }
 
+    /// Undo of a phase move: puts `task` back in `previous` in `event`.
+    fn undo_phase(self, task: String, event: String, previous: Phase) {
+        self.banner.set(None);
+        spawn_local(async move {
+            if let Err(e) = set_task_event_phase(task, event, previous.as_str().to_owned()).await {
+                self.show(MoveBanner::Failed(error_code(&e)));
+            }
+            self.refresh.update(|n| *n += 1);
+        });
+    }
+
     /// Undo: gives `task` its previous parent back (none: independent).
     fn undo(self, task: String, previous: Option<String>) {
         self.banner.set(None);
@@ -269,9 +364,16 @@ fn allowed(dragged: &Dragged, target: &Target) -> bool {
         && dragged.parent.as_deref() != Some(target.id.as_str())
 }
 
+/// The page-side rule of a phase section that accepts a drop (see
+/// [`Connecting::accepts_phase`]).
+fn phase_allowed(dragged: &Dragged, phase: Phase) -> bool {
+    dragged.parent.is_none() && dragged.phase.is_some_and(|own| own != phase)
+}
+
 /// The banner after a move: "Moved to subtasks of <parent>." (the title as a text
 /// node) or "Now a task of its own.", each with an Undo button that restores the
-/// previous parent; or the error text of a refused move.
+/// previous parent; "Moved to <phase>." with an Undo button that restores the
+/// previous phase (EV007); or the error text of a refused move.
 #[component]
 pub fn MoveNotice(state: Connecting) -> impl IntoView {
     move || {
@@ -293,6 +395,19 @@ pub fn MoveNotice(state: Connecting) -> impl IntoView {
                     <span>"Now a task of its own."</span>
                     <button type="button" class="secondary"
                         on:click=move |_| state.undo(task.clone(), previous.clone())>"Undo"</button>
+                </p>
+            }
+            .into_any(),
+            MoveBanner::Phase {
+                task,
+                event,
+                phase,
+                previous,
+            } => view! {
+                <p class="notice-banner move-banner" role="status">
+                    <span>"Moved to "{phase.label()}"."</span>
+                    <button type="button" class="secondary"
+                        on:click=move |_| state.undo_phase(task.clone(), event.clone(), previous)>"Undo"</button>
                 </p>
             }
             .into_any(),

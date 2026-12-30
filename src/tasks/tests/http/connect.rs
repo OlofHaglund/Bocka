@@ -2,56 +2,31 @@
 //! `list_parent_candidates` through the real router (Origin, session, status
 //! codes, JSON answers, nothing written on errors, parallel calls), and the
 //! server-rendered hooks of dragging (the drag handle on active rows only, no tab
-//! stop, no handle in attributes, no drop zone). Database rules are in
+//! stop, no handle in attributes, no drop zone). The rules of the data are in
 //! `tests/connect.rs`; dragging itself is tested by `scripts/browser-test.py`.
 
+use crate::auth::tests::data::{
+    UNKNOWN, add, add_many, add_subtask, change, complete_at, edit_task, mondays, task, tasks,
+};
+use crate::storage::file::Storage;
 use axum::http::StatusCode;
 use leptos::server_fn::ServerFn;
-use sqlx::PgPool;
 
 use super::{
     BAD_ORIGINS, Call, api, enc, invalid_cookies, login,
     pages::{attr, markup, tags},
     send, world,
 };
+use crate::clock::{self, DAY, MINUTE};
 use crate::tasks::{
+    book::records::Task,
     subtask_api::{ListParentCandidates, SetTaskParent},
-    tests::{UNKNOWN, add, bounded, complete_at},
+    tests::bounded,
 };
 
-/// Inserts a subtask of `parent` directly, `n` seconds after an hour ago;
-/// returns (id, handle).
-async fn sub(pool: &PgPool, parent: i64, title: &str, n: i64) -> (i64, String) {
-    sqlx::query_as(
-        "INSERT INTO tasks (title, parent_id, created_at)
-         VALUES ($1, $2, now() - interval '1 hour' + $3 * interval '1 second')
-         RETURNING id, public_id::text",
-    )
-    .bind(title)
-    .bind(parent)
-    .bind(n as f64)
-    .fetch_one(pool)
-    .await
-    .unwrap()
-}
-
-/// [`world`] plus every task's parent, so a link change is seen too.
-async fn state(pool: &PgPool) -> String {
-    let parents: Vec<(i64, Option<i64>)> =
-        sqlx::query_as("SELECT id, parent_id FROM tasks ORDER BY id")
-            .fetch_all(pool)
-            .await
-            .unwrap();
-    format!("{} {parents:?}", world(pool).await)
-}
-
-/// The internal parent id of the task with this handle.
-async fn parent_of(pool: &PgPool, handle: &str) -> Option<i64> {
-    sqlx::query_scalar("SELECT parent_id FROM tasks WHERE public_id = $1::uuid")
-        .bind(handle)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+/// The handle of the parent of the task with this handle.
+async fn parent_of(storage: &Storage, handle: &str) -> Option<String> {
+    task(storage, handle).await.parent
 }
 
 /// The body of a `set_task_parent` call.
@@ -68,43 +43,45 @@ fn list_body(task: &str) -> String {
 /// links the task; making it independent answers the previous parent's handle
 /// as a JSON string; sending it back (Undo) restores the link. The answer holds no
 /// internal id.
-#[sqlx::test]
-async fn set_task_parent_returns_the_previous_parent(pool: PgPool) {
-    let token = login(&pool).await;
-    let (bid, b) = add(&pool, "B", None, None).await;
-    let (_, a) = add(&pool, "A", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn set_task_parent_returns_the_previous_parent() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let b = add(&storage, "B", None, None).await;
+    let a = add(&storage, "A", None, None).await;
+    let router = super::app(&storage);
     let r = send(&router, api(SetTaskParent::PATH, move_body(&a, &b), &token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(
         serde_json::from_str::<serde_json::Value>(&r.body).unwrap(),
         serde_json::Value::Null
     );
-    assert_eq!(parent_of(&pool, &a).await, Some(bid));
+    assert_eq!(parent_of(&storage, &a).await.as_ref(), Some(&b));
     let r = send(&router, api(SetTaskParent::PATH, move_body(&a, ""), &token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let v: serde_json::Value = serde_json::from_str(&r.body).unwrap();
     assert_eq!(v, serde_json::json!(b));
-    assert_eq!(parent_of(&pool, &a).await, None);
+    assert_eq!(parent_of(&storage, &a).await, None);
     // Undo.
     let r = send(&router, api(SetTaskParent::PATH, move_body(&a, &b), &token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert_eq!(parent_of(&pool, &a).await, Some(bid));
+    assert_eq!(parent_of(&storage, &a).await.as_ref(), Some(&b));
     assert!(!r.body.contains("parent_id"));
 }
 
 /// TK010-A2: a foreign, `null` or missing `Origin` is 403 `origin`; without a
 /// valid session 401 `unauthenticated`; for linking and for detaching, nothing is
 /// written.
-#[sqlx::test]
-async fn set_task_parent_needs_origin_and_session(pool: PgPool) {
-    let token = login(&pool).await;
-    let (pid, p) = add(&pool, "P", None, None).await;
-    let (_, s) = sub(&pool, pid, "S", 1).await;
-    let (_, x) = add(&pool, "X", None, None).await;
-    let cookies = invalid_cookies(&pool).await;
-    let before = state(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn set_task_parent_needs_origin_and_session() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let p = add(&storage, "P", None, None).await;
+    let s = add_subtask(&storage, &p, "S", 1).await;
+    let x = add(&storage, "X", None, None).await;
+    let cookies = invalid_cookies(&storage).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     for body in [move_body(&x, &p), move_body(&s, ""), move_body(&s, &x)] {
         for origin in BAD_ORIGINS {
             let r = send(
@@ -125,27 +102,28 @@ async fn set_task_parent_needs_origin_and_session(pool: PgPool) {
             assert_eq!(r.body, "ServerError|unauthenticated", "{cookie:?}");
         }
     }
-    assert_eq!(state(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK010-A3: malformed, numeric, unknown and deleted handles in either field are
 /// 404 `task_gone` with the same body; nothing written.
-#[sqlx::test]
-async fn set_task_parent_bad_handles_are_identical_404(pool: PgPool) {
-    let token = login(&pool).await;
-    let (xid, x) = add(&pool, "X", None, None).await;
-    let (_, y) = add(&pool, "Y", None, None).await;
-    let (gone_id, gone) = add(&pool, "gone", None, None).await;
-    sqlx::query("DELETE FROM tasks WHERE id = $1")
-        .bind(gone_id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let before = state(&pool).await;
-    let router = super::app(&pool);
-    let db_id = xid.to_string();
+#[tokio::test]
+async fn set_task_parent_bad_handles_are_identical_404() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let x = add(&storage, "X", None, None).await;
+    let y = add(&storage, "Y", None, None).await;
+    let gone = add(&storage, "gone", None, None).await;
+    change(&storage, {
+        let gone = gone.clone();
+        move |book| book.tasks.remove(&gone)
+    })
+    .await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
+    let cut = &x[1..];
     let mut bodies = Vec::new();
-    for h in [UNKNOWN, "1", "abc", db_id.as_str(), gone.as_str(), " "] {
+    for h in [UNKNOWN, "1", "abc", cut, gone.as_str(), " "] {
         bodies.push(move_body(h, &y));
         bodies.push(move_body(h, ""));
         bodies.push(move_body(&x, h));
@@ -156,38 +134,36 @@ async fn set_task_parent_bad_handles_are_identical_404(pool: PgPool) {
         assert_eq!(r.status, StatusCode::NOT_FOUND, "{body}");
         assert_eq!(r.body, "ServerError|task_gone", "{body}");
     }
-    assert_eq!(state(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK010-A1, A5: the rules are 400 with their code (`subtask_self`,
 /// `subtask_depth`, `subtask_recur`, `subtask_limit`); nothing written; no title
 /// is echoed.
-#[sqlx::test]
-async fn set_task_parent_rule_errors_are_400(pool: PgPool) {
-    let token = login(&pool).await;
-    let (pid, p) = add(&pool, "SECRET-P", None, None).await;
-    let (_, s) = sub(&pool, pid, "SECRET-S", 1).await;
-    let (_, x) = add(&pool, "SECRET-X", None, None).await;
-    let (rid, r) = add(&pool, "SECRET-R", None, None).await;
-    sqlx::query(
-        "INSERT INTO task_recurrence (task_id, kind, weekday, anchor)
-         VALUES ($1, 'weekly', 1, DATE '2026-11-09')",
-    )
-    .bind(rid)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let (qid, q) = add(&pool, "SECRET-FULL", None, None).await;
-    sqlx::query(
-        "INSERT INTO tasks (title, parent_id, created_at)
-         SELECT 'f' || g, $1, now() - interval '1 hour' FROM generate_series(1, 50) g",
-    )
-    .bind(qid)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let before = state(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn set_task_parent_rule_errors_are_400() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let p = add(&storage, "SECRET-P", None, None).await;
+    let s = add_subtask(&storage, &p, "SECRET-S", 1).await;
+    let x = add(&storage, "SECRET-X", None, None).await;
+    let r = add(&storage, "SECRET-R", None, None).await;
+    edit_task(&storage, &r, |task| {
+        task.repeat = Some(mondays("2026-11-09"))
+    })
+    .await;
+    let q = add(&storage, "SECRET-FULL", None, None).await;
+    add_many(&storage, 50, {
+        let q = q.clone();
+        move |i| Task {
+            title: format!("f{i}"),
+            parent: Some(q.clone()),
+            ..Task::default()
+        }
+    })
+    .await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     for (task, parent, want) in [
         (&x, &x, "subtask_self"),
         (&p, &x, "subtask_depth"),
@@ -205,18 +181,19 @@ async fn set_task_parent_rule_errors_are_400(pool: PgPool) {
         assert_eq!(resp.body, format!("ServerError|{want}"));
         assert!(!resp.body.contains("SECRET"));
     }
-    assert_eq!(state(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK010-A1: parallel `(A, B)` and `(B, A)` over HTTP: one 200, the other 400
 /// `subtask_depth`, never a 500; one level remains. Repeated rounds.
-#[sqlx::test]
-async fn parallel_cross_moves_over_http(pool: PgPool) {
-    let token = login(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn parallel_cross_moves_over_http() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let router = super::app(&storage);
     for round in 0..5 {
-        let (_, a) = add(&pool, &format!("A{round}"), None, None).await;
-        let (_, b) = add(&pool, &format!("B{round}"), None, None).await;
+        let a = add(&storage, &format!("A{round}"), None, None).await;
+        let b = add(&storage, &format!("B{round}"), None, None).await;
         let (one, two) = bounded(async {
             tokio::join!(
                 send(&router, api(SetTaskParent::PATH, move_body(&a, &b), &token)),
@@ -231,15 +208,15 @@ async fn parallel_cross_moves_over_http(pool: PgPool) {
         results.sort();
         assert!(results[0].starts_with("200 "), "{results:?}");
         assert_eq!(results[1], "400 ServerError|subtask_depth", "{results:?}");
-        let linked = [parent_of(&pool, &a).await, parent_of(&pool, &b).await];
+        let linked = [parent_of(&storage, &a).await, parent_of(&storage, &b).await];
         assert_eq!(linked.iter().filter(|p| p.is_some()).count(), 1);
-        let deep: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM tasks t JOIN tasks p ON p.id = t.parent_id
-              WHERE p.parent_id IS NOT NULL",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let all = tasks(&storage).await;
+        let parents: Vec<_> = all
+            .iter()
+            .filter_map(|(_, task)| task.parent.clone())
+            .collect();
+        let is_deep = |(id, task): &&(String, Task)| task.parent.is_some() && parents.contains(id);
+        let deep = all.iter().filter(is_deep).count();
         assert_eq!(deep, 0);
     }
 }
@@ -247,25 +224,28 @@ async fn parallel_cross_moves_over_http(pool: PgPool) {
 /// TK010: `list_parent_candidates` answers 200 with `[{id, title}]`, newest
 /// first, without the task, its subtasks or completed tasks; a title with markup
 /// comes back as plain JSON string data; nothing written.
-#[sqlx::test]
-async fn candidates_over_http_are_json_data(pool: PgPool) {
-    let token = login(&pool).await;
+#[tokio::test]
+async fn candidates_over_http_are_json_data() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
     let hostile = "<script>alert(1)</script><img src=x onerror=alert(2)>";
-    let (_, h) = add(&pool, hostile, None, None).await;
-    let (cid, _) = add(&pool, "DONE", None, None).await;
-    complete_at(&pool, cid, "2026-11-01 10:00+00").await;
-    let (pid, p) = add(&pool, "PLAIN", None, None).await;
-    sub(&pool, pid, "CHILD", 1).await;
-    let (_, t) = add(&pool, "T", None, None).await;
-    sqlx::query(
-        "UPDATE tasks SET created_at = TIMESTAMPTZ '2026-01-01 00:00+00' + id * interval '1 minute'
-          WHERE parent_id IS NULL",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let before = state(&pool).await;
-    let router = super::app(&pool);
+    let h = add(&storage, hostile, None, None).await;
+    let cid = add(&storage, "DONE", None, None).await;
+    complete_at(&storage, cid, "2026-11-01 10:00+00").await;
+    let p = add(&storage, "PLAIN", None, None).await;
+    add_subtask(&storage, &p, "CHILD", 1).await;
+    let t = add(&storage, "T", None, None).await;
+    let start = clock::now() - DAY;
+    for (n, (id, record)) in (0..).zip(tasks(&storage).await) {
+        if record.parent.is_none() {
+            edit_task(&storage, id, move |task| {
+                task.created_at = start + n * MINUTE
+            })
+            .await;
+        }
+    }
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     let r = send(
         &router,
         api(ListParentCandidates::PATH, list_body(&t), &token),
@@ -281,30 +261,27 @@ async fn candidates_over_http_are_json_data(pool: PgPool) {
         ])
     );
     assert!(!r.body.contains("parent_id"));
-    assert_eq!(state(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK010: refusals of `list_parent_candidates`: a task with subtasks 400
 /// `subtask_depth`, a recurring task 400 `subtask_recur`, bad handles 404
 /// `task_gone` alike; without a valid session 401 `unauthenticated`.
-#[sqlx::test]
-async fn candidates_over_http_refusals_and_session(pool: PgPool) {
-    let token = login(&pool).await;
-    let (pid, p) = add(&pool, "SECRET-P", None, None).await;
-    sub(&pool, pid, "S", 1).await;
-    let (rid, r) = add(&pool, "SECRET-R", None, None).await;
-    sqlx::query(
-        "INSERT INTO task_recurrence (task_id, kind, weekday, anchor)
-         VALUES ($1, 'weekly', 1, DATE '2026-11-09')",
-    )
-    .bind(rid)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let (xid, x) = add(&pool, "SECRET-X", None, None).await;
-    let cookies = invalid_cookies(&pool).await;
-    let before = state(&pool).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn candidates_over_http_refusals_and_session() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let p = add(&storage, "SECRET-P", None, None).await;
+    add_subtask(&storage, &p, "S", 1).await;
+    let r = add(&storage, "SECRET-R", None, None).await;
+    edit_task(&storage, &r, |task| {
+        task.repeat = Some(mondays("2026-11-09"))
+    })
+    .await;
+    let x = add(&storage, "SECRET-X", None, None).await;
+    let cookies = invalid_cookies(&storage).await;
+    let before = world(&storage).await;
+    let router = super::app(&storage);
     for (task, status, want) in [
         (p.as_str(), StatusCode::BAD_REQUEST, "subtask_depth"),
         (r.as_str(), StatusCode::BAD_REQUEST, "subtask_recur"),
@@ -317,8 +294,8 @@ async fn candidates_over_http_refusals_and_session(pool: PgPool) {
         assert_eq!(resp.status, status, "{want}");
         assert_eq!(resp.body, format!("ServerError|{want}"));
     }
-    let db_id = xid.to_string();
-    for h in [UNKNOWN, "1", "abc", "", db_id.as_str()] {
+    let cut = &x[1..];
+    for h in [UNKNOWN, "1", "abc", "", cut] {
         let resp = send(
             &router,
             api(ListParentCandidates::PATH, list_body(h), &token),
@@ -337,7 +314,7 @@ async fn candidates_over_http_refusals_and_session(pool: PgPool) {
         assert_eq!(resp.body, "ServerError|unauthenticated", "{cookie:?}");
         assert!(!resp.body.contains("SECRET"));
     }
-    assert_eq!(state(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// True when the tag is a markup comment or hydration marker, not an element.
@@ -356,15 +333,16 @@ fn is_row(tag: &str) -> bool {
 /// with exactly `class`, `draggable="true"` and `aria-hidden="true"`, no
 /// `tabindex` and no handle; the completed-today area has none; no
 /// `data-task` attribute and no drop zone in the server HTML.
-#[sqlx::test]
-async fn page_has_drag_handles_on_active_rows_only(pool: PgPool) {
-    let token = login(&pool).await;
-    let (pid, p) = add(&pool, "PARENT-ROW", None, None).await;
-    let (_, s) = sub(&pool, pid, "SUB-ROW", 1).await;
-    let (_, a) = add(&pool, "ALONE-ROW", None, None).await;
-    let (did, d) = add(&pool, "DONE-ROW", None, None).await;
-    complete_at(&pool, did, "now").await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn page_has_drag_handles_on_active_rows_only() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let p = add(&storage, "PARENT-ROW", None, None).await;
+    let s = add_subtask(&storage, &p, "SUB-ROW", 1).await;
+    let a = add(&storage, "ALONE-ROW", None, None).await;
+    let d = add(&storage, "DONE-ROW", None, None).await;
+    complete_at(&storage, &d, "now").await;
+    let router = super::app(&storage);
     let page = send(&router, Call::get("/?view=all").session(&token)).await;
     assert_eq!(page.status, StatusCode::OK);
     let html = markup(&page.body);
@@ -418,12 +396,13 @@ async fn page_has_drag_handles_on_active_rows_only(pool: PgPool) {
 
 /// TK010: after `set_task_parent` over HTTP, the All page shows the moved task
 /// once, inside the parent's nested list.
-#[sqlx::test]
-async fn moved_task_is_nested_on_the_page(pool: PgPool) {
-    let token = login(&pool).await;
-    let (_, p) = add(&pool, "PARENT-ROW", None, None).await;
-    let (_, a) = add(&pool, "MOVED-ROW", None, None).await;
-    let router = super::app(&pool);
+#[tokio::test]
+async fn moved_task_is_nested_on_the_page() {
+    let storage = Storage::in_memory();
+    let token = login(&storage).await;
+    let p = add(&storage, "PARENT-ROW", None, None).await;
+    let a = add(&storage, "MOVED-ROW", None, None).await;
+    let router = super::app(&storage);
     let r = send(&router, api(SetTaskParent::PATH, move_body(&a, &p), &token)).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let page = send(&router, Call::get("/?view=all").session(&token)).await;

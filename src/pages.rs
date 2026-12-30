@@ -16,6 +16,7 @@ use crate::auth::{
 
 mod actions;
 pub mod browser;
+mod call_form;
 mod completed;
 mod connecting;
 mod context_menu;
@@ -26,6 +27,7 @@ mod dialog;
 mod event_dialog;
 mod home;
 mod left_pane;
+mod local;
 pub mod markdown;
 mod notifications;
 mod old_events;
@@ -41,6 +43,7 @@ mod task_choice;
 mod task_dialog;
 mod task_rows;
 mod template_dialogs;
+mod template_lines;
 mod template_menu;
 mod templates;
 mod timers;
