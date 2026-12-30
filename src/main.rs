@@ -37,8 +37,8 @@ async fn serve() {
 
     // A missing .env is fine: in Kubernetes the variables come from Secrets.
     let _ = dotenvy::dotenv();
-    let is_local =
-        config::is_local_only().unwrap_or_else(|err| panic!("configuration error: {err}"));
+    let is_local = config::is_local_only(|key| std::env::var(key).ok())
+        .unwrap_or_else(|err| panic!("configuration error: {err}"));
     if is_local && std::env::args().len() < 2 {
         let options = get_configuration(None).expect("invalid Leptos configuration");
         let options = options.leptos_options;

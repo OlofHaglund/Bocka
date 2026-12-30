@@ -86,6 +86,15 @@ instance on the internet.
 - The text of a deleted task stays in the data file for up to 60 seconds, so that
   it can be undone, and in copies of the file made during that time.
 
+**Without a server's data (`LOCAL_ONLY`)**
+
+- The tasks lie readable in the browser, without a password. Anyone with access to the
+  device's user account can read them, and so can scripts from other apps on the same
+  address (scheme, host and port): give Bocka an address of its own.
+- There is no copy anywhere else. Clearing the browser's data deletes the tasks.
+- Whoever runs the server delivers the code that reads the tasks, so only use an instance
+  you trust.
+
 **Images and libraries**
 
 - The container images are pinned to a major version, not to a digest, and compose

@@ -41,9 +41,9 @@ pub fn hydrate() {
     use crate::app::App;
     console_error_panic_hook::set_once();
     if device::is_local() {
-        leptos::mount::mount_to_body(App);
+        device::start();
     } else {
         leptos::mount::hydrate_body(App);
+        pages::browser::register_worker();
     }
-    pages::browser::register_worker();
 }

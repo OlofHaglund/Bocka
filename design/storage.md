@@ -130,8 +130,8 @@ Chosen by the team (2026-12-30), so that the pages work the same with and withou
 
 ## On a device
 
-`src/device/`, in use with `LOCAL_ONLY=true` (**not finished:** background work, backup,
-settings and starting without a connection are missing).
+`src/device/`, in use with `LOCAL_ONLY=true` (what the app then looks like:
+[local-first.md](local-first.md), "Local only, as built").
 
 - **One IndexedDB store** (`records` in the database `bocka`) has the text of every record
   under `[table, key]`, the same text as on the server. A new table needs no new version of
@@ -144,5 +144,8 @@ settings and starting without a connection are missing).
 - **Days and time zones** come from the browser, so the time zone data isn't in the download.
 - **The page is made in the browser.** The server sends the same empty document, marked with
   `data-local`, for every page and has no data, no login and no server functions.
-- **Download:** the rules make the WebAssembly file 3.9 MB instead of 3.2 MB (compressed: 1.45
-  instead of 1.21 MB), measured with the release build on 2026-12-30.
+- **Download:** the rules and backup make the WebAssembly file 4.1 MB instead of 3.2 MB
+  (compressed: 1.55 instead of 1.21 MB), measured with the release build on 2026-12-30.
+- **Speed** with 2,000 tasks (the limit), 450 of them open, in Firefox on a fast computer: the
+  app opens in 0.3 s, a checked task shows in the list after 0.2 s, and the background work is
+  not noticeable. Not measured on a phone.

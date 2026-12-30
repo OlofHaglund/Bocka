@@ -34,6 +34,7 @@ use super::{
     deleting::{ConfirmDeleteView, Deleting, UndoBanner},
     event_dialog::{EventDialog, EventDialogState},
     left_pane::{LeftPane, MenuButton},
+    local::{self, BackupNotice},
     notifications::renew_on_server,
     pinning::{PinError, Pinning},
     reminders::ReminderPopup,
@@ -130,6 +131,7 @@ pub fn HomePage() -> impl IntoView {
     // something: the list is fetched again.
     let zone_synced = RwSignal::new(0u32);
     let refresh = RwSignal::new(0u32);
+    local::follow_other_tabs(refresh);
     let tasks = Resource::new(
         move || {
             (
@@ -163,7 +165,8 @@ pub fn HomePage() -> impl IntoView {
     // that did not end in an error.
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
-        if super::browser::sync_time_zone() {
+        // Only a server has to be told.
+        if !local::is_local() && super::browser::sync_time_zone() {
             zone_synced.update(|n| *n += 1);
         }
     });
@@ -204,6 +207,9 @@ pub fn HomePage() -> impl IntoView {
     // After logging in again the server has forgotten this device's push address
     // (APP004, AU007); a device whose notifications are on tells it again.
     Effect::new(move |_| {
+        if local::is_local() {
+            return;
+        }
         browser::push_status(|status| {
             if status.starts_with("on\n") {
                 renew_on_server();
@@ -223,6 +229,7 @@ pub fn HomePage() -> impl IntoView {
                             on_create_event=open_event_dialog on_menu=on_menu/>
                         <section class="task-page">
                             <div class="pane-bar"><MenuButton menu_open=menu_open/></div>
+                            <BackupNotice/>
                             <ReminderPopup open_task=open_task/>
                             <TimerPopup timers=timers open_task=open_task/>
                             {move || query.read().get("notice").and_then(|code| task_notice_message(&code)).map(|text| view! {

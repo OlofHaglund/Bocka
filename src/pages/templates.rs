@@ -61,6 +61,7 @@ fn days(length: Option<i32>) -> String {
 #[component]
 pub fn TemplatesPage() -> impl IntoView {
     let refresh = RwSignal::new(0u32);
+    super::local::follow_other_tabs(refresh);
     let reload = RwSignal::new(0u32);
     let pane = Resource::new(move || refresh.get(), |_| list_tasks("today".to_owned()));
     let menu = MenuState::new();

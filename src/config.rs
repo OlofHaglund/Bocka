@@ -1,6 +1,9 @@
 //! Server configuration read from environment variables.
 
-use std::{fmt, path::PathBuf};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 /// Runtime settings for the server.
 #[derive(Debug, Clone)]
@@ -22,6 +25,8 @@ pub enum ConfigError {
     Placeholder(&'static str),
     /// `DATA_FILE` is missing and the settings of a version with Postgres are there.
     OldVersion,
+    /// `LOCAL_ONLY` is on, but this server has data.
+    LocalWithData,
     /// A variable has a value that cannot be understood.
     Invalid(&'static str),
 }
@@ -37,6 +42,13 @@ impl fmt::Display for ConfigError {
                  longer uses Postgres. To move your data, download a backup in the settings of \
                  the old version, and restore it in this one"
             ),
+            Self::LocalWithData => write!(
+                f,
+                "LOCAL_ONLY is on, but this server has tasks, which would no longer be shown. To \
+                 move them, turn it off, download a backup in the settings and remove DATA_FILE \
+                 (and the settings of Postgres); then turn it on and restore the backup in the \
+                 browser"
+            ),
             Self::Invalid(name) => write!(f, "{name} has an invalid value"),
         }
     }
@@ -45,9 +57,22 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 /// `LOCAL_ONLY=true` (APP010): the server only hands out the app, and the data of each visitor
-/// is in their browser. It then needs no other setting.
-pub fn is_local_only() -> Result<bool, ConfigError> {
-    optional_bool(&|key: &str| std::env::var(key).ok(), "LOCAL_ONLY")
+/// is in their browser. It then needs no other setting, but refuses to start over data that it
+/// would hide (APP010-A7): an existing `DATA_FILE`, or the settings of a version with Postgres.
+pub fn is_local_only(lookup: impl Fn(&str) -> Option<String>) -> Result<bool, ConfigError> {
+    if !optional_bool(&lookup, "LOCAL_ONLY")? {
+        return Ok(false);
+    }
+    match lookup("DATA_FILE").filter(|file| !file.trim().is_empty()) {
+        // Also when it can't be told whether it exists.
+        Some(file) if !matches!(Path::new(&file).try_exists(), Ok(false)) => {
+            Err(ConfigError::LocalWithData)
+        }
+        None if OLD_SETTINGS.iter().any(|name| is_set(&lookup, name)) => {
+            Err(ConfigError::LocalWithData)
+        }
+        _ => Ok(true),
+    }
 }
 
 impl Config {

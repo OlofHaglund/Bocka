@@ -5,7 +5,10 @@
 //! two tabs never work on the same data at once, and a change is saved whole or not at all:
 //! IndexedDB would save the first half of one that was left without ending it.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use js_sys::Array;
 use wasm_bindgen::{JsCast, JsValue, prelude::*};
@@ -107,6 +110,8 @@ pub async fn run<O: 'static>(
 ) -> Result<O, TaskError> {
     let answer = Rc::new(RefCell::new(None));
     let into = answer.clone();
+    let has_changes = Rc::new(Cell::new(false));
+    let saves = has_changes.clone();
     let work = Closure::once(move |keys: Array, texts: Array| -> JsValue {
         let is_new = keys.length() == 0;
         let mut changes = Array::new();
@@ -120,6 +125,7 @@ pub async fn run<O: 'static>(
         if result.is_ok() && is_new && changes.length() > 0 {
             changes.push(&entry((("format", String::new()), Some(FORMAT.into()))));
         }
+        saves.set(writes && changes.length() > 0);
         *into.borrow_mut() = Some(result);
         if writes {
             changes.into()
@@ -132,6 +138,9 @@ pub async fn run<O: 'static>(
         Err(e) => Err(e),
     };
     saved.map_err(|e| failed(&e))?;
+    if has_changes.get() {
+        super::tabs::announce();
+    }
     let answer = answer.borrow_mut().take();
     answer.unwrap_or_else(|| Err(StorageError::Failed("no answer".into()).into()))
 }

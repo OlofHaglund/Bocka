@@ -1,8 +1,11 @@
 //! Bocka without a server (APP010, `design/local-first.md`): the data is in the browser, and
 //! the calls of the pages are answered here, with the same rules as on the server.
 
+mod background;
+pub mod backup;
 mod calendar;
 mod storage;
+pub mod tabs;
 
 use leptos::{
     prelude::*,
@@ -14,13 +17,16 @@ use leptos::{
 use send_wrapper::SendWrapper;
 
 use crate::{
+    app::App,
     clock,
+    pages::browser,
     tasks::{
         book::{Book, Moment},
         calls::{Ask, Change, Submit, target},
         error::TaskError,
         views::View,
     },
+    theme::{self, Theme},
 };
 
 /// True when the page was made for use without a server: `<html data-local>`.
@@ -28,6 +34,20 @@ pub fn is_local() -> bool {
     document()
         .document_element()
         .is_some_and(|html| html.has_attribute("data-local"))
+}
+
+/// Makes the page and starts what a server would do for it: the theme, the files for opening
+/// without a connection, and the background work.
+pub fn start() {
+    // The page can be an older, stored one; the cookie has the theme chosen last.
+    let theme = Theme::from_cookies([browser::cookies().as_str()]);
+    if theme != theme::current() {
+        browser::set_theme(theme.as_str());
+    }
+    // Before the rest: it sets up what runs futures.
+    leptos::mount::mount_to_body(App);
+    browser::store_app();
+    background::start();
 }
 
 /// This moment, where the browser is.

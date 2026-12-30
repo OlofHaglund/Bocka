@@ -14,6 +14,7 @@ services:
     restart: unless-stopped
     environment:
       DATA_FILE: /data/bocka.redb
+      LOCAL_ONLY: ${LOCAL_ONLY:-false}
       TRUST_PROXY: ${TRUST_PROXY:-false}
       VAPID_CONTACT: ${VAPID_CONTACT:-}
     volumes:

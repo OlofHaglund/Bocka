@@ -1,6 +1,6 @@
 # Local-first (draft)
 
-**A draft from December 2026. The test in step 1 has been made, and step 2 is under way on a branch.** It describes what it would take to run Bocka on the device, with the server as an addition. The user story is [APP010](../user-stories/APP010-Local-First.md). What the owner has decided is listed first. Everything else is a suggestion by the team.
+**A draft from December 2026. Steps 1 to 3 are built, on a branch.** It describes what it would take to run Bocka on the device, with the server as an addition. The user story is [APP010](../user-stories/APP010-Local-First.md). What the owner has decided is listed first. Everything else is a suggestion by the team.
 
 ## Decided by the owner
 
@@ -112,6 +112,20 @@ The two kinds of instance (details chosen by the team):
 
 The app must show which kind it is, and with sync whether changes are still waiting to be sent.
 
+### Local only, as built
+
+Chosen by the team (2026-12-30). How calls and storage work: [storage.md](storage.md), "Calls" and "On a device".
+
+- **The setting** is `LOCAL_ONLY=true`. Another value than `true` or `false` stops the start. So does an existing `DATA_FILE`, or the settings of a version with Postgres without one: the server's tasks would no longer be shown. The log says which kind of instance starts.
+- **The server** sends one empty page for every address of the app, the app's files, the guide (without login) and `/healthz`. `/login`, `/setup` and `/password` lead to `/`. There are no server functions and no backup routes.
+- **While the app is open** a pass every 5 seconds ends timers, forgets deleted tasks and drops waiting push notifications; once an hour old completed tasks are removed. A timer that ran out while the app was closed ends at the next start.
+- **Other tabs** hear through a `BroadcastChannel` that something was saved, without what, and fetch their lists again.
+- **Without a connection:** the service worker `sw-local.js` stores the app's files, never tasks. A running page tells it which files it uses, and they are all stored at once or not at all, so they belong to one version. The server is asked first; the stored file is used when it doesn't start to answer within 4 seconds. The guide isn't stored and shows the offline page. A forced reload (Ctrl+Shift+R) skips service workers and therefore fails.
+- **Settings:** a section "Where your tasks are" first, and none for the password, notifications and logout. Restore asks for no password.
+- **Backup notice** on the home page: the tasks are only in this browser, and how old the last backup is. It is shown from the start until a backup is made or it is closed, and again 30 days later. Both times are in `localStorage`.
+- **The browser is asked to keep the data** only with a button in the settings, because Firefox then asks the user.
+- **"Notify my devices"** can't be chosen as an action. It stays where a restored task has it, and does nothing.
+
 ### 5. Security
 
 - The data lies readable in the browser. Anyone with access to the device's user account can read it, also after the session has ended. Logging out must delete it, after a warning if changes have not been sent. "Log out on all other devices" can only do that the next time a lost device connects. A session that has merely expired keeps the data and asks for the password.
@@ -146,7 +160,7 @@ Step 1, December 2026: a throwaway program outside the repository. The logic (sa
    - ~~Tasks, tags, views, events, templates, timers, reminders and backup~~ (done, in use). They change each other's records together, so the new code was written next to the old, compared with it on random data, and switched all at once.
    - ~~The packaging (one container and a volume for `DATA_FILE`) and the move for existing installations~~ (done).
    - ~~Converting the last tests, and removing the SQL modules, `sqlx` and `scripts/db.sh`~~ (done).
-3. **Local only:** the same interface on IndexedDB, pages rendered on the device, the configuration setting, backup and restore.
+3. **Local only** (built; not tried in Chrome, Safari or on a phone): the same interface on IndexedDB, pages rendered on the device, the configuration setting, backup and restore.
 4. **Sync:** connecting a server, conflicts, more than one device, changes that wait while the server is offline.
 5. **One way:** instances with sync use the device's data as well, and pages rendered on the server are removed.
 

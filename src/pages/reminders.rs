@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use leptos::{prelude::*, task::spawn_local};
 
-use super::browser;
+use super::{browser, local::is_local};
 use crate::{
     reminders::api::{DueReminder, due_reminders, push_public_key, save_push_subscription},
     tasks::{api::error_code, messages::task_error_message},
@@ -27,6 +27,10 @@ const POLL: Duration = Duration::from_secs(60);
 /// on the server (password change) is renewed. A device that was switched off in
 /// the settings (APP005) is not subscribed again: only the switch does that.
 pub fn enable_push(note: RwSignal<String>, still: &'static str) {
+    if is_local() {
+        note.set(format!("Notifications need a server. {still}"));
+        return;
+    }
     spawn_local(async move {
         let key = match push_public_key().await {
             Ok(key) => key,

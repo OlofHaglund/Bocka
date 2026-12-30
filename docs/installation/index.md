@@ -14,6 +14,8 @@ The application is small enough to be hosted on free-tier solutions in the cloud
 
 Other services have not been tested but should work.
 
+Do you only want to use Bocka in one browser? Then it can run [without a password or stored data](local.md) on the server.
+
 ## On your own computer
 
 Without HTTPS, Bocka only works on the computer it runs on, at `http://localhost:3000`, and not in every browser. Firefox and Chrome work. Browsers built on WebKit, such as Safari and GNOME Web, don't keep you logged in there: use another browser, or set up HTTPS.

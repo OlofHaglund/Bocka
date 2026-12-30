@@ -27,6 +27,7 @@ mod dialog;
 mod event_dialog;
 mod home;
 mod left_pane;
+mod local;
 pub mod markdown;
 mod notifications;
 mod old_events;
