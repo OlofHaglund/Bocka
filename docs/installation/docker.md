@@ -14,7 +14,7 @@ docker volume create bocka-data
 docker run -d --name bocka --restart unless-stopped \
   -p 127.0.0.1:3000:3000 -v bocka-data:/data \
   -e DATA_FILE=/data/bocka.redb -e TRUST_PROXY=false \
-  --user 10001 --read-only --cap-drop ALL \
+  --user 10001:10001 --read-only --cap-drop ALL \
   --security-opt no-new-privileges \
   docker.io/j0ffe/bocka:main
 ```

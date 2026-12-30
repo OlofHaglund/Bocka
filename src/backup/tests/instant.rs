@@ -1,7 +1,5 @@
-//! Instants to the microsecond (APP010): reading and writing them without SQL gives the same as
-//! Postgres does.
-
-use sqlx::PgPool;
+//! Instants to the microsecond (APP010). The expected values are those of Postgres, which made
+//! the backup files of the first versions.
 
 use crate::{
     backup::instant::{parse, parse_exact, text},
@@ -33,65 +31,67 @@ fn times() -> Vec<i64> {
     times
 }
 
-/// What is written is read as the same time, and is what Postgres writes, also before 1970.
-#[sqlx::test]
-async fn written_instants_are_those_of_postgres(pool: PgPool) {
-    let mut all = times();
-    for at in &all {
-        assert_eq!(parse_exact(&text(*at)), Some(*at), "{at}");
+/// What is written is read as the same time.
+#[test]
+fn written_instants_are_read_again() {
+    for at in times() {
+        assert_eq!(parse_exact(&text(at)), Some(at), "{at}");
     }
-    let before: Vec<i64> = numbers(500, 900 * 365 * DAY).iter().map(|at| -at).collect();
-    all.extend(before);
-    all.extend([-1, -SECOND, -DAY, -DAY - 1]);
-    let expected: Vec<String> = sqlx::query_scalar(
-        "SELECT (to_json((timestamptz 'epoch' + make_interval(secs => at / 1000000)
-                          + at % 1000000 * interval '1 microsecond') AT TIME ZONE 'UTC')
-                 #>> '{}') || 'Z'
-           FROM unnest($1::bigint[]) WITH ORDINALITY AS l(at, n) ORDER BY n",
-    )
-    .bind(&all)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    for (at, expected) in all.iter().zip(expected) {
-        assert_eq!(text(*at), expected, "{at}");
+}
+
+/// Instants as Postgres writes them, also before 1970: zeros at the end are left out.
+#[test]
+fn written_instants_are_those_of_postgres() {
+    for (at, expected) in [
+        (0, "1970-01-01T00:00:00Z"),
+        (1, "1970-01-01T00:00:00.000001Z"),
+        (10, "1970-01-01T00:00:00.00001Z"),
+        (999999, "1970-01-01T00:00:00.999999Z"),
+        (1000000, "1970-01-01T00:00:01Z"),
+        (86399999999, "1970-01-01T23:59:59.999999Z"),
+        (86400000000, "1970-01-02T00:00:00Z"),
+        (951782400000000, "2000-02-29T00:00:00Z"),
+        (951868799999999, "2000-02-29T23:59:59.999999Z"),
+        (1583020800500000, "2020-03-01T00:00:00.5Z"),
+        (1798761599123450, "2026-12-31T23:59:59.12345Z"),
+        (4107542400000000, "2100-03-01T00:00:00Z"),
+        (4133980799999000, "2100-12-31T23:59:59.999Z"),
+        (-1, "1969-12-31T23:59:59.999999Z"),
+        (-1000000, "1969-12-31T23:59:59Z"),
+        (-86400000000, "1969-12-31T00:00:00Z"),
+        (-86400000001, "1969-12-30T23:59:59.999999Z"),
+        (-2208988800000000, "1900-01-01T00:00:00Z"),
+        (-12219292800000000, "1582-10-15T00:00:00Z"),
+    ] {
+        assert_eq!(text(at), expected, "{at}");
     }
 }
 
 /// Every number of decimals and any distance from UTC is read as by Postgres, rounded to
-/// microseconds. An exact half is left out: Postgres rounds it to the even neighbour.
-#[sqlx::test]
-async fn read_instants_are_those_of_postgres(pool: PgPool) {
-    let (nanos, offsets) = (numbers(2400, 1_000_000_000), numbers(2400, 15 * 60));
-    let mut texts: Vec<String> = Vec::new();
-    for (number, at) in times().into_iter().take(2000).enumerate() {
-        let whole = text(at - at % SECOND);
-        let whole = whole.strip_suffix('Z').unwrap();
-        let decimals = &format!("{:09}", nanos[number])[..number % 9 + 1];
-        if decimals.len() > 6 && decimals[6..].trim_end_matches('0') == "5" {
-            continue;
-        }
-        let (hours, minutes) = (offsets[number] / 60, offsets[number] % 60);
-        let sign = if number % 2 == 0 { '+' } else { '-' };
-        let zone = match number % 5 {
-            0 => "Z".to_owned(),
-            _ => format!("{sign}{hours:02}:{minutes:02}"),
-        };
-        texts.push(format!("{whole}.{decimals}{zone}"));
-    }
-    texts.push("2026-12-31T23:59:59.999999501Z".into());
-    let expected: Vec<i64> = sqlx::query_scalar(
-        "SELECT (extract(epoch FROM at::timestamptz) * 1000000)::bigint
-           FROM unnest($1::text[]) WITH ORDINALITY AS l(at, n) ORDER BY n",
-    )
-    .bind(&texts)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    for (text, expected) in texts.iter().zip(expected) {
-        // A time before 1970 is refused.
-        let expected = (expected >= 0).then_some(expected);
-        assert_eq!(parse_exact(text), expected, "{text}");
+/// microseconds.
+#[test]
+fn read_instants_are_those_of_postgres() {
+    for (text, expected) in [
+        ("2026-11-14T18:00:00Z", 1794679200000000),
+        ("2026-11-14T18:00:00.1Z", 1794679200100000),
+        ("2026-11-14T18:00:00.12+01:00", 1794675600120000),
+        ("2026-11-14T18:00:00.123-01:00", 1794682800123000),
+        ("2026-11-14T18:00:00.1234+05:45", 1794658500123400),
+        ("2026-11-14T18:00:00.12345-03:30", 1794691800123450),
+        ("2026-11-14T18:00:00.123456+14:00", 1794628800123456),
+        ("2026-11-14T18:00:00.1234564-12:00", 1794722400123456),
+        ("2026-11-14T18:00:00.1234567Z", 1794679200123457),
+        ("2026-11-14T18:00:00.12345678Z", 1794679200123457),
+        ("2026-11-14T18:00:00.123456789Z", 1794679200123457),
+        ("2026-11-14T00:30:00+01:00", 1794612600000000),
+        ("2026-12-31T23:30:00-01:00", 1798763400000000),
+        ("2028-02-29T23:59:59.999999501Z", 1835481600000000),
+        ("2028-03-01T00:30:00+00:45", 1835480700000000),
+        ("2100-02-28T23:30:00-00:45", 4107543300000000),
+        ("2026-12-31T23:59:59.999999501Z", 1798761600000000),
+        ("1970-01-01T00:00:00Z", 0),
+    ] {
+        assert_eq!(parse_exact(text), Some(expected), "{text}");
     }
 }
 
@@ -143,23 +143,12 @@ fn what_is_no_instant_is_refused_by_both() {
     }
 }
 
-/// Known differences: Postgres rounds an exact half to the even neighbour, and refuses a
+/// Known differences: Postgres would round an exact half to the even neighbour, and refuse a
 /// distance from UTC of 16 hours or more, which no place on earth has.
-#[sqlx::test]
-async fn known_differences_from_postgres(pool: PgPool) {
-    let read = async |text: &str| {
-        let sql = "SELECT (extract(epoch FROM $1::text::timestamptz) * 1000000)::bigint";
-        let at: Result<i64, _> = sqlx::query_scalar(sql).bind(text).fetch_one(&pool).await;
-        at.ok()
-    };
+#[test]
+fn known_differences_from_postgres() {
     let half = "1970-01-01T00:00:01.0000005Z";
-    assert_eq!(
-        (read(half).await, parse_exact(half)),
-        (Some(SECOND), Some(SECOND + 1))
-    );
+    assert_eq!(parse_exact(half), Some(SECOND + 1));
     let far = "1970-01-02T00:00:00+16:00";
-    assert_eq!(
-        (read(far).await, parse_exact(far)),
-        (None, Some(8 * 3600 * SECOND))
-    );
+    assert_eq!(parse_exact(far), Some(8 * 3600 * SECOND));
 }

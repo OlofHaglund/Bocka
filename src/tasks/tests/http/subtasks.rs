@@ -2,7 +2,7 @@
 //! `complete_subtasks`, `update_task_dates` on a subtask and `get_task_detail`
 //! through the real router (Origin, session, status codes, answers), and the
 //! server-rendered rows (nested list, "2/5" count, "in: <parent>" note, hostile
-//! titles as text). Database rules are in `tests/subtasks.rs`.
+//! titles as text). The rules of the data are in `tests/subtasks.rs`.
 
 use crate::auth::tests::data::{
     UNKNOWN, add, add_many, add_subtask, change, complete_at, completed_of, insert_tag, link, task,

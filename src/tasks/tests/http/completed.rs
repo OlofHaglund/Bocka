@@ -2,7 +2,7 @@
 //! escaping, and `list_completed`, `set_keep_completed`, `reopen_task` and deleting with
 //! Undo through the real router (session, Origin, wrong input, limits). The rules with
 //! an injected clock are in `tests/completed.rs`, the browser in
-//! `scripts/browser-test.py`. Times here are relative to the database clock.
+//! `scripts/browser-test.py`. Times here are relative to the real clock.
 
 use crate::auth::tests::data::{
     add_task, date_in, edit_task, edit_tasks, insert_tag, link, look, mondays, seed, task_called,

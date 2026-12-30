@@ -1,24 +1,22 @@
-//! Database tests for custom views (VL002), against `view_store::create_view` and
-//! `list::list` with `View::Custom`. HTTP-level checks (session, Origin, status
+//! Tests for custom views (VL002). HTTP-level checks (session, Origin, status
 //! codes, redirects, headers, rendering) are in `http/views.rs`. Expected values
 //! are the semantics of `design/views.md` ("Custom views") and the checks in
 //! `user-stories/VL002-Create-View.md`. Dates are relative to D = 2026-11-08
 //! (`now` = [`NOW`], zone `UTC`) unless a test says otherwise.
 
-use sqlx::PgPool;
-
 use super::{
-    NOW, UNKNOWN, add, at, bounded, complete_at, insert_tag, sorted_titles, tag_handle,
-    titles_in_order,
+    NOW, UNKNOWN, add,
+    app::{add_task_tag, create, create_view, list, remove_task_tag},
+    at, bounded, complete_at, insert_tag, sorted_titles, tag_handle, titles_in_order,
 };
-use crate::tasks::{
-    custom_views::ViewForm,
-    error::TaskError,
-    list::list,
-    tag_store::{add_task_tag, remove_task_tag},
-    view_store::create_view,
-    views::View,
+use crate::auth::tests::data::{edit_task, link, look, remove_rows, seed, seed_views, tag_names};
+use crate::clock::DAY;
+use crate::tasks::tags::name_key;
+use crate::{
+    storage::file::Storage,
+    tasks::{custom_views::ViewForm, error::TaskError, views::View},
 };
+use std::collections::BTreeSet;
 
 /// A form with a name, mode `all`, and nothing else set.
 pub(super) fn base(name: &str) -> ViewForm<'_> {
@@ -44,36 +42,38 @@ pub(super) fn code<T>(r: &Result<T, TaskError>) -> String {
 /// Creates a view with a clock that is always a minute after the previous
 /// creation, so the 5-per-minute rate never gets in the way. Returns the view's
 /// handle.
-pub(super) async fn mk(pool: &PgPool, form: &ViewForm<'_>) -> String {
-    let existing: i64 = sqlx::query_scalar("SELECT count(*) FROM views")
-        .fetch_one(pool)
-        .await
-        .unwrap();
+pub(super) async fn mk(storage: &Storage, form: &ViewForm<'_>) -> String {
+    let existing = look(storage, |book| book.views.len()).await as i64;
     let now = NOW - 100_000 + 61 * existing;
-    create_view(pool, form, Some(now)).await.unwrap().id
+    create_view(storage, form, Some(now)).await.unwrap().id
 }
 
 /// Adds a task with dates and the given tags (display names).
 pub(super) async fn task(
-    pool: &PgPool,
+    storage: &Storage,
     title: &str,
     due: Option<&str>,
     start: Option<&str>,
     tags: &[&str],
-) -> (i64, String) {
-    let (id, h) = add(pool, title, due, start).await;
+) -> String {
+    let h = add(storage, title, due, start).await;
     for tag in tags {
-        add_task_tag(pool, &h, tag, Some(NOW - 100_000))
+        add_task_tag(storage, &h, tag, Some(NOW - 100_000))
             .await
             .unwrap();
     }
-    (id, h)
+    h
 }
 
 /// The sorted titles of the active and completed lists of a custom view at `now` in
 /// `zone`.
-async fn shows(pool: &PgPool, handle: &str, zone: &str, now: i64) -> (Vec<String>, Vec<String>) {
-    let l = list(pool, View::Custom(handle.to_owned()), zone, Some(now))
+async fn shows(
+    storage: &Storage,
+    handle: &str,
+    zone: &str,
+    now: i64,
+) -> (Vec<String>, Vec<String>) {
+    let l = list(storage, View::Custom(handle.to_owned()), zone, Some(now))
         .await
         .unwrap();
     assert_eq!(l.view, format!("custom:{handle}"), "the view exists");
@@ -87,44 +87,17 @@ async fn shows(pool: &PgPool, handle: &str, zone: &str, now: i64) -> (Vec<String
 }
 
 /// Active titles of a custom view at [`NOW`] in `UTC`.
-pub(super) async fn active(pool: &PgPool, handle: &str) -> Vec<String> {
-    shows(pool, handle, "UTC", NOW).await.0
+pub(super) async fn active(storage: &Storage, handle: &str) -> Vec<String> {
+    shows(storage, handle, "UTC", NOW).await.0
 }
 
-/// Number of rows in `views` and in `view_tags`.
-async fn view_rows(pool: &PgPool) -> (i64, i64) {
-    sqlx::query_as("SELECT (SELECT count(*) FROM views), (SELECT count(*) FROM view_tags)")
-        .fetch_one(pool)
-        .await
-        .unwrap()
-}
-
-/// Inserts `n` views directly, created an hour ago, named `old{i}`.
-pub(super) async fn seed_views(pool: &PgPool, n: i64) {
-    sqlx::query(
-        "INSERT INTO views (name, name_key, match_mode, due_from, created_at)
-         SELECT 'old' || g, 'old' || g, 'all', DATE '2026-01-01', now() - interval '1 hour'
-           FROM generate_series(1, $1::bigint) AS g",
-    )
-    .bind(n)
-    .execute(pool)
+/// Number of views, and of their tags.
+async fn view_rows(storage: &Storage) -> (usize, usize) {
+    look(storage, |book| {
+        let tags = book.views.iter().map(|(_, view)| view.tags.len()).sum();
+        (book.views.len(), tags)
+    })
     .await
-    .unwrap();
-}
-
-/// Inserts `n` events directly, created an hour ago, named `event{i}`. They lie far ahead,
-/// so the pane never hides them as old ones (EV004).
-pub(super) async fn seed_events(pool: &PgPool, n: i64) {
-    sqlx::query(
-        "INSERT INTO events (name, name_key, start_date, end_date, created_at)
-         SELECT 'event' || g, 'event' || g, DATE '2090-12-01', DATE '2090-12-02',
-                now() - interval '1 hour'
-           FROM generate_series(1, $1::bigint) AS g",
-    )
-    .bind(n)
-    .execute(pool)
-    .await
-    .unwrap();
 }
 
 const D_2: &str = "2026-11-06";
@@ -138,26 +111,30 @@ const D8: &str = "2026-11-16";
 
 /// VL002 semantics with `all`: every present condition must hold, and each
 /// selected tag is one condition.
-#[sqlx::test]
-async fn match_all_needs_every_condition(pool: PgPool) {
-    task(&pool, "AB", Some(D), Some(D_1), &["A", "B"]).await;
-    task(&pool, "A only", Some(D1), None, &["A"]).await;
-    task(&pool, "B only", None, None, &["B"]).await;
-    task(&pool, "plain due D", Some(D), None, &[]).await;
-    let (ta, tb) = (tag_handle(&pool, "A").await, tag_handle(&pool, "B").await);
+#[tokio::test]
+async fn match_all_needs_every_condition() {
+    let storage = Storage::in_memory();
+    task(&storage, "AB", Some(D), Some(D_1), &["A", "B"]).await;
+    task(&storage, "A only", Some(D1), None, &["A"]).await;
+    task(&storage, "B only", None, None, &["B"]).await;
+    task(&storage, "plain due D", Some(D), None, &[]).await;
+    let (ta, tb) = (
+        tag_handle(&storage, "A").await,
+        tag_handle(&storage, "B").await,
+    );
     let both = format!("{ta} {tb}");
 
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             tags: &both,
             ..base("tags A and B")
         },
     )
     .await;
-    assert_eq!(active(&pool, &v).await, ["AB"]);
+    assert_eq!(active(&storage, &v).await, ["AB"]);
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             tags: &both,
             due_from: D,
@@ -166,10 +143,10 @@ async fn match_all_needs_every_condition(pool: PgPool) {
         },
     )
     .await;
-    assert_eq!(active(&pool, &v).await, ["AB"]);
+    assert_eq!(active(&storage, &v).await, ["AB"]);
     // The task starts D-1, so a start range of exactly D no longer matches it.
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             tags: &both,
             due_from: D,
@@ -180,9 +157,9 @@ async fn match_all_needs_every_condition(pool: PgPool) {
         },
     )
     .await;
-    assert!(active(&pool, &v).await.is_empty());
+    assert!(active(&storage, &v).await.is_empty());
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             tags: &both,
             due_from: D,
@@ -193,10 +170,10 @@ async fn match_all_needs_every_condition(pool: PgPool) {
         },
     )
     .await;
-    assert_eq!(active(&pool, &v).await, ["AB"]);
+    assert_eq!(active(&storage, &v).await, ["AB"]);
     // One tag and a date: both must hold.
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             tags: &ta,
             due_from: D,
@@ -205,10 +182,10 @@ async fn match_all_needs_every_condition(pool: PgPool) {
         },
     )
     .await;
-    assert_eq!(active(&pool, &v).await, ["AB"]);
+    assert_eq!(active(&storage, &v).await, ["AB"]);
     // The match-all view of the date only has no tag condition.
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             due_from: D,
             due_to: D,
@@ -216,24 +193,28 @@ async fn match_all_needs_every_condition(pool: PgPool) {
         },
     )
     .await;
-    assert_eq!(active(&pool, &v).await, ["AB", "plain due D"]);
+    assert_eq!(active(&storage, &v).await, ["AB", "plain due D"]);
 }
 
 /// VL002 semantics with `any`: at least one present condition must hold, each tag
 /// counts as one condition.
-#[sqlx::test]
-async fn match_any_needs_one_condition(pool: PgPool) {
-    task(&pool, "AB", Some(D), Some(D_1), &["A", "B"]).await;
-    task(&pool, "A only", Some(D1), None, &["A"]).await;
-    task(&pool, "B only", None, None, &["B"]).await;
-    task(&pool, "plain due D", Some(D), None, &[]).await;
-    task(&pool, "plain due D+3", Some(D3), None, &[]).await;
-    task(&pool, "C only", None, None, &["C"]).await;
-    let (ta, tb) = (tag_handle(&pool, "A").await, tag_handle(&pool, "B").await);
+#[tokio::test]
+async fn match_any_needs_one_condition() {
+    let storage = Storage::in_memory();
+    task(&storage, "AB", Some(D), Some(D_1), &["A", "B"]).await;
+    task(&storage, "A only", Some(D1), None, &["A"]).await;
+    task(&storage, "B only", None, None, &["B"]).await;
+    task(&storage, "plain due D", Some(D), None, &[]).await;
+    task(&storage, "plain due D+3", Some(D3), None, &[]).await;
+    task(&storage, "C only", None, None, &["C"]).await;
+    let (ta, tb) = (
+        tag_handle(&storage, "A").await,
+        tag_handle(&storage, "B").await,
+    );
     let both = format!("{ta} {tb}");
 
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             match_mode: "any",
             tags: &both,
@@ -241,9 +222,9 @@ async fn match_any_needs_one_condition(pool: PgPool) {
         },
     )
     .await;
-    assert_eq!(active(&pool, &v).await, ["A only", "AB", "B only"]);
+    assert_eq!(active(&storage, &v).await, ["A only", "AB", "B only"]);
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             match_mode: "any",
             due_from: D,
@@ -252,9 +233,9 @@ async fn match_any_needs_one_condition(pool: PgPool) {
         },
     )
     .await;
-    assert_eq!(active(&pool, &v).await, ["AB", "plain due D"]);
+    assert_eq!(active(&storage, &v).await, ["AB", "plain due D"]);
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             match_mode: "any",
             tags: &ta,
@@ -264,10 +245,10 @@ async fn match_any_needs_one_condition(pool: PgPool) {
         },
     )
     .await;
-    assert_eq!(active(&pool, &v).await, ["A only", "AB", "plain due D"]);
+    assert_eq!(active(&storage, &v).await, ["A only", "AB", "plain due D"]);
     // Dates only: a start range or the window also count as one condition each.
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             match_mode: "any",
             start_from: D_1,
@@ -279,7 +260,7 @@ async fn match_any_needs_one_condition(pool: PgPool) {
     )
     .await;
     assert_eq!(
-        active(&pool, &v).await,
+        active(&storage, &v).await,
         ["A only", "AB", "plain due D", "plain due D+3"]
     );
 }
@@ -287,8 +268,9 @@ async fn match_any_needs_one_condition(pool: PgPool) {
 /// VL002: "date into the future" with basis `due` and 7 days matches tasks due D,
 /// D+3 and D+7, and not D-1 (overdue), D+8 or a task without a due date; the same
 /// for the start date; 365 days works; no condition is added for the other date.
-#[sqlx::test]
-async fn window_is_today_through_today_plus_n(pool: PgPool) {
+#[tokio::test]
+async fn window_is_today_through_today_plus_n() {
+    let storage = Storage::in_memory();
     for (title, due) in [
         ("due-1", Some(D_1)),
         ("due0", Some(D)),
@@ -299,7 +281,7 @@ async fn window_is_today_through_today_plus_n(pool: PgPool) {
         ("due366", Some("2027-11-09")),
         ("undated", None),
     ] {
-        task(&pool, title, due, None, &[]).await;
+        task(&storage, title, due, None, &[]).await;
     }
     for (title, start) in [
         ("start-1", D_1),
@@ -308,10 +290,10 @@ async fn window_is_today_through_today_plus_n(pool: PgPool) {
         ("start7", D7),
         ("start8", D8),
     ] {
-        task(&pool, title, None, Some(start), &[]).await;
+        task(&storage, title, None, Some(start), &[]).await;
     }
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             window_basis: "due",
             window_days: "7",
@@ -319,9 +301,9 @@ async fn window_is_today_through_today_plus_n(pool: PgPool) {
         },
     )
     .await;
-    assert_eq!(active(&pool, &v).await, ["due0", "due3", "due7"]);
+    assert_eq!(active(&storage, &v).await, ["due0", "due3", "due7"]);
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             window_basis: "start",
             window_days: "7",
@@ -329,9 +311,9 @@ async fn window_is_today_through_today_plus_n(pool: PgPool) {
         },
     )
     .await;
-    assert_eq!(active(&pool, &v).await, ["start0", "start3", "start7"]);
+    assert_eq!(active(&storage, &v).await, ["start0", "start3", "start7"]);
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             window_basis: "due",
             window_days: "1",
@@ -339,9 +321,9 @@ async fn window_is_today_through_today_plus_n(pool: PgPool) {
         },
     )
     .await;
-    assert_eq!(active(&pool, &v).await, ["due0"]);
+    assert_eq!(active(&storage, &v).await, ["due0"]);
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             window_basis: "due",
             window_days: "365",
@@ -349,19 +331,20 @@ async fn window_is_today_through_today_plus_n(pool: PgPool) {
         },
     )
     .await;
-    let got = active(&pool, &v).await;
+    let got = active(&storage, &v).await;
     assert_eq!(got, ["due0", "due3", "due365", "due7", "due8"]);
 }
 
 /// VL002: the window moves with today: the same stored dates give different
 /// results in two zones near midnight.
-#[sqlx::test]
-async fn window_moves_with_the_zone(pool: PgPool) {
-    task(&pool, "due D", Some(D), None, &[]).await;
-    task(&pool, "due D+1", Some(D1), None, &[]).await;
-    task(&pool, "due D+2", Some(D2), None, &[]).await;
+#[tokio::test]
+async fn window_moves_with_the_zone() {
+    let storage = Storage::in_memory();
+    task(&storage, "due D", Some(D), None, &[]).await;
+    task(&storage, "due D+1", Some(D1), None, &[]).await;
+    task(&storage, "due D+2", Some(D2), None, &[]).await;
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             window_basis: "due",
             window_days: "1",
@@ -370,12 +353,12 @@ async fn window_moves_with_the_zone(pool: PgPool) {
     )
     .await;
     // 23:30 UTC on D is 12:30 on D+1 in Auckland (UTC+13 in November).
-    let late = at(&pool, "2026-11-08 23:30+00").await;
-    let (utc, _) = shows(&pool, &v, "UTC", late).await;
+    let late = at("2026-11-08 23:30+00");
+    let (utc, _) = shows(&storage, &v, "UTC", late).await;
     assert_eq!(utc, ["due D", "due D+1"]);
-    let (nz, _) = shows(&pool, &v, "Pacific/Auckland", late).await;
+    let (nz, _) = shows(&storage, &v, "Pacific/Auckland", late).await;
     assert_eq!(nz, ["due D+1", "due D+2"]);
-    let (la, _) = shows(&pool, &v, "America/Los_Angeles", late).await;
+    let (la, _) = shows(&storage, &v, "America/Los_Angeles", late).await;
     assert_eq!(la, ["due D", "due D+1"]);
 }
 
@@ -383,18 +366,19 @@ async fn window_moves_with_the_zone(pool: PgPool) {
 /// today that meets them is in `completed`, one completed yesterday is in neither,
 /// a completed task is not in `active`, and a completed task that does not meet
 /// the conditions is not shown.
-#[sqlx::test]
-async fn completed_area_uses_the_conditions(pool: PgPool) {
-    task(&pool, "open", Some(D1), None, &["W"]).await;
-    let (done_today, _) = task(&pool, "done today", Some(D1), None, &["W"]).await;
-    complete_at(&pool, done_today, "2026-11-08 08:00+00").await;
-    let (done_old, _) = task(&pool, "done yesterday", Some(D1), None, &["W"]).await;
-    complete_at(&pool, done_old, "2026-11-07 12:00+00").await;
-    let (other, _) = task(&pool, "done elsewhere", Some(D8), None, &["W"]).await;
-    complete_at(&pool, other, "2026-11-08 08:00+00").await;
-    let w = tag_handle(&pool, "W").await;
+#[tokio::test]
+async fn completed_area_uses_the_conditions() {
+    let storage = Storage::in_memory();
+    task(&storage, "open", Some(D1), None, &["W"]).await;
+    let done_today = task(&storage, "done today", Some(D1), None, &["W"]).await;
+    complete_at(&storage, done_today, "2026-11-08 08:00+00").await;
+    let done_old = task(&storage, "done yesterday", Some(D1), None, &["W"]).await;
+    complete_at(&storage, done_old, "2026-11-07 12:00+00").await;
+    let other = task(&storage, "done elsewhere", Some(D8), None, &["W"]).await;
+    complete_at(&storage, other, "2026-11-08 08:00+00").await;
+    let w = tag_handle(&storage, "W").await;
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             tags: &w,
             window_basis: "due",
@@ -403,12 +387,12 @@ async fn completed_area_uses_the_conditions(pool: PgPool) {
         },
     )
     .await;
-    let (act, done) = shows(&pool, &v, "UTC", NOW).await;
+    let (act, done) = shows(&storage, &v, "UTC", NOW).await;
     assert_eq!(act, ["open"]);
     assert_eq!(done, ["done today"]);
     // With `any` the tag alone is enough: both tagged tasks completed today show.
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             match_mode: "any",
             tags: &w,
@@ -418,7 +402,7 @@ async fn completed_area_uses_the_conditions(pool: PgPool) {
         },
     )
     .await;
-    let (act, done) = shows(&pool, &v, "UTC", NOW).await;
+    let (act, done) = shows(&storage, &v, "UTC", NOW).await;
     assert_eq!(act, ["open"]);
     assert_eq!(done, ["done elsewhere", "done today"]);
 }
@@ -426,8 +410,9 @@ async fn completed_area_uses_the_conditions(pool: PgPool) {
 /// VL002: ranges are inclusive at both ends: only `from` means on or after, only
 /// `to` on or before, both the same day exactly that day; a task without that
 /// date never matches; the same for the start range.
-#[sqlx::test]
-async fn ranges_are_inclusive_and_need_the_date(pool: PgPool) {
+#[tokio::test]
+async fn ranges_are_inclusive_and_need_the_date() {
+    let storage = Storage::in_memory();
     for (title, date) in [
         ("d-2", D_2),
         ("d-1", D_1),
@@ -435,10 +420,10 @@ async fn ranges_are_inclusive_and_need_the_date(pool: PgPool) {
         ("d+1", D1),
         ("d+2", D2),
     ] {
-        task(&pool, title, Some(date), None, &[]).await;
-        task(&pool, &format!("s{title}"), None, Some(date), &[]).await;
+        task(&storage, title, Some(date), None, &[]).await;
+        task(&storage, &format!("s{title}"), None, Some(date), &[]).await;
     }
-    task(&pool, "undated", None, None, &[]).await;
+    task(&storage, "undated", None, None, &[]).await;
     for (due_from, due_to, want) in [
         (D, "", vec!["d+1", "d+2", "d0"]),
         ("", D, vec!["d-1", "d-2", "d0"]),
@@ -448,7 +433,7 @@ async fn ranges_are_inclusive_and_need_the_date(pool: PgPool) {
         ("2026-11-20", "", vec![]),
     ] {
         let v = mk(
-            &pool,
+            &storage,
             &ViewForm {
                 due_from,
                 due_to,
@@ -457,12 +442,12 @@ async fn ranges_are_inclusive_and_need_the_date(pool: PgPool) {
         )
         .await;
         assert_eq!(
-            active(&pool, &v).await,
+            active(&storage, &v).await,
             want,
             "due {due_from:?}..{due_to:?}"
         );
         let v = mk(
-            &pool,
+            &storage,
             &ViewForm {
                 start_from: due_from,
                 start_to: due_to,
@@ -472,7 +457,7 @@ async fn ranges_are_inclusive_and_need_the_date(pool: PgPool) {
         .await;
         let want_start: Vec<String> = want.iter().map(|t| format!("s{t}")).collect();
         assert_eq!(
-            active(&pool, &v).await,
+            active(&storage, &v).await,
             want_start,
             "start {due_from:?}..{due_to:?}"
         );
@@ -481,22 +466,23 @@ async fn ranges_are_inclusive_and_need_the_date(pool: PgPool) {
 
 /// VL002: a custom view adds no implicit rule: a view with only a tag shows a task
 /// with a future start date, an overdue one, and one with no dates.
-#[sqlx::test]
-async fn a_view_has_no_implicit_rules(pool: PgPool) {
+#[tokio::test]
+async fn a_view_has_no_implicit_rules() {
+    let storage = Storage::in_memory();
     task(
-        &pool,
+        &storage,
         "future start",
         Some("2026-12-31"),
         Some("2026-12-01"),
         &["T"],
     )
     .await;
-    task(&pool, "overdue", Some("2026-01-01"), None, &["T"]).await;
-    task(&pool, "no dates", None, None, &["T"]).await;
-    task(&pool, "untagged", None, None, &[]).await;
-    let t = tag_handle(&pool, "T").await;
+    task(&storage, "overdue", Some("2026-01-01"), None, &["T"]).await;
+    task(&storage, "no dates", None, None, &["T"]).await;
+    task(&storage, "untagged", None, None, &[]).await;
+    let t = tag_handle(&storage, "T").await;
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             tags: &t,
             ..base("only a tag")
@@ -504,7 +490,7 @@ async fn a_view_has_no_implicit_rules(pool: PgPool) {
     )
     .await;
     assert_eq!(
-        active(&pool, &v).await,
+        active(&storage, &v).await,
         ["future start", "no dates", "overdue"]
     );
 }
@@ -512,20 +498,14 @@ async fn a_view_has_no_implicit_rules(pool: PgPool) {
 /// VL002: `custom:<own handle>` shows the view's tasks, newest first; `list`
 /// returns the views (name and handle, oldest first) for the pane in every
 /// view; a view with 500 matching tasks returns 500 rows, with 501 only 500.
-#[sqlx::test]
-async fn own_view_lists_its_tasks_and_names_for_the_pane(pool: PgPool) {
-    let (_, h1) = add(&pool, "older", Some(D), None).await;
-    let (_, h2) = add(&pool, "newer", Some(D), None).await;
-    sqlx::query(
-        "UPDATE tasks SET created_at = now() - interval '1 day' WHERE public_id = $1::uuid",
-    )
-    .bind(&h1)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let _ = h2;
+#[tokio::test]
+async fn own_view_lists_its_tasks_and_names_for_the_pane() {
+    let storage = Storage::in_memory();
+    let h1 = add(&storage, "older", Some(D), None).await;
+    add(&storage, "newer", Some(D), None).await;
+    edit_task(&storage, &h1, |task| task.created_at -= DAY).await;
     let v1 = mk(
-        &pool,
+        &storage,
         &ViewForm {
             due_from: D,
             due_to: D,
@@ -534,14 +514,14 @@ async fn own_view_lists_its_tasks_and_names_for_the_pane(pool: PgPool) {
     )
     .await;
     let v2 = mk(
-        &pool,
+        &storage,
         &ViewForm {
             due_from: D1,
             ..base("Second view")
         },
     )
     .await;
-    let l = list(&pool, View::Custom(v1.clone()), "UTC", Some(NOW))
+    let l = list(&storage, View::Custom(v1.clone()), "UTC", Some(NOW))
         .await
         .unwrap();
     assert_eq!(titles_in_order(&l.active), ["newer", "older"]);
@@ -556,33 +536,25 @@ async fn own_view_lists_its_tasks_and_names_for_the_pane(pool: PgPool) {
         [(v1.as_str(), "First view"), (v2.as_str(), "Second view")]
     );
     for view in [View::Today, View::Tomorrow, View::All] {
-        let l = list(&pool, view, "UTC", Some(NOW)).await.unwrap();
+        let l = list(&storage, view, "UTC", Some(NOW)).await.unwrap();
         assert_eq!(l.views.len(), 2);
     }
     // 501 matching tasks: only 500 rows.
-    let (tag_id, bulk_handle) = insert_tag(&pool, "bulk").await;
-    sqlx::query(
-        "INSERT INTO tasks (title, created_at)
-         SELECT 'bulk ' || g, now() - interval '1 hour' - g * interval '1 second'
-           FROM generate_series(1, 501) g",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("INSERT INTO task_tags (task_id, tag_id) SELECT id, $1 FROM tasks WHERE title LIKE 'bulk %'")
-        .bind(tag_id)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let bulk_handle = insert_tag(&storage, "bulk").await;
+    let bulk = seed(&storage, 501, "bulk").await;
+    for task in &bulk {
+        link(&storage, task, &bulk_handle).await;
+    }
+
     let vb = mk(
-        &pool,
+        &storage,
         &ViewForm {
             tags: &bulk_handle,
             ..base("Bulk")
         },
     )
     .await;
-    let l = list(&pool, View::Custom(vb), "UTC", Some(NOW))
+    let l = list(&storage, View::Custom(vb), "UTC", Some(NOW))
         .await
         .unwrap();
     assert_eq!(l.active.len(), super::LIST_LIMIT);
@@ -590,13 +562,14 @@ async fn own_view_lists_its_tasks_and_names_for_the_pane(pool: PgPool) {
 }
 
 /// VL002 unknown handle: `custom:<valid UUID that no view has>` gives the same
-/// result as `zzz` (Today); numbers, database ids, braces, other case, a 1 MB value,
+/// result as `zzz` (Today); numbers, cut handles, braces, other case, a 1 MB value,
 /// SQL text and an extra `user_id` argument behave as Today with no error.
-#[sqlx::test]
-async fn unknown_view_handle_is_today_like_zzz(pool: PgPool) {
-    task(&pool, "secret", Some(D), None, &[]).await;
+#[tokio::test]
+async fn unknown_view_handle_is_today_like_zzz() {
+    let storage = Storage::in_memory();
+    task(&storage, "secret", Some(D), None, &[]).await;
     let view = mk(
-        &pool,
+        &storage,
         &ViewForm {
             due_from: D1,
             due_to: D1,
@@ -604,14 +577,11 @@ async fn unknown_view_handle_is_today_like_zzz(pool: PgPool) {
         },
     )
     .await;
-    let view_id: i64 = sqlx::query_scalar("SELECT id FROM views")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+
     let list_of = |raw: String| {
-        let pool = pool.clone();
+        let storage = storage.clone();
         async move {
-            list(&pool, View::parse(&raw), "UTC", Some(NOW))
+            list(&storage, View::parse(&raw), "UTC", Some(NOW))
                 .await
                 .unwrap()
         }
@@ -624,7 +594,7 @@ async fn unknown_view_handle_is_today_like_zzz(pool: PgPool) {
     let huge = format!("custom:{}", "a".repeat(1 << 20));
     for raw in [
         "custom:1".to_owned(),
-        format!("custom:{view_id}"),
+        format!("custom:{}", &view[1..]),
         format!("custom:{{{view}}}"),
         format!("CUSTOM:{view}"),
         format!("custom:{view} "),
@@ -637,26 +607,25 @@ async fn unknown_view_handle_is_today_like_zzz(pool: PgPool) {
         assert_eq!(list_of(raw.clone()).await, zzz, "{:?}", raw.len());
     }
     // Called with the `View::Custom` value directly for an unknown handle.
-    let direct = list(&pool, View::Custom(UNKNOWN.to_owned()), "UTC", Some(NOW))
+    let direct = list(&storage, View::Custom(UNKNOWN.to_owned()), "UTC", Some(NOW))
         .await
         .unwrap();
     assert_eq!(direct, zzz);
     // The real view opens (it matches nothing today).
-    assert!(active(&pool, &view).await.is_empty());
+    assert!(active(&storage, &view).await.is_empty());
 }
 
 /// VL002 unknown tag handle: `create_view` with a valid UUID that no tag has is
-/// `tag_gone` and writes no row, also when the other tags exist; `tag=1`, database
-/// ids and malformed values too, and the result equals that for a malformed value.
-/// A direct insert into `view_tags` with a view or tag id that does not exist is
-/// rejected by the foreign key.
-#[sqlx::test]
-async fn unknown_tag_handles_cannot_build_a_view(pool: PgPool) {
-    let (real_id, real) = insert_tag(&pool, "RealTag").await;
-    let before = view_rows(&pool).await;
+/// `tag_gone` and writes no row, also when the other tags exist; `tag=1`, cut
+/// handles and malformed values too, and the result equals that for a malformed value.
+#[tokio::test]
+async fn unknown_tag_handles_cannot_build_a_view() {
+    let storage = Storage::in_memory();
+    let real = insert_tag(&storage, "RealTag").await;
+    let before = view_rows(&storage).await;
     let real_and_unknown = format!("{real} {UNKNOWN}");
     let unknown = create_view(
-        &pool,
+        &storage,
         &ViewForm {
             tags: UNKNOWN,
             ..base("ghost")
@@ -665,7 +634,7 @@ async fn unknown_tag_handles_cannot_build_a_view(pool: PgPool) {
     )
     .await;
     let mixed = create_view(
-        &pool,
+        &storage,
         &ViewForm {
             tags: &real_and_unknown,
             ..base("ghost 2")
@@ -674,7 +643,7 @@ async fn unknown_tag_handles_cannot_build_a_view(pool: PgPool) {
     )
     .await;
     let malformed = create_view(
-        &pool,
+        &storage,
         &ViewForm {
             tags: "not-a-handle",
             ..base("ghost 3")
@@ -688,17 +657,17 @@ async fn unknown_tag_handles_cannot_build_a_view(pool: PgPool) {
         unknown.unwrap_err().to_string(),
         malformed.unwrap_err().to_string()
     );
-    let db_id = real_id.to_string();
+    let cut = &real[1..];
     for raw in [
         "1",
-        db_id.as_str(),
+        cut,
         "x",
         "'; DROP TABLE tags;--",
         &format!("{{{real}}}"),
         &format!("{real}\0"),
     ] {
         let r = create_view(
-            &pool,
+            &storage,
             &ViewForm {
                 tags: raw,
                 ..base("ghost 4")
@@ -708,41 +677,7 @@ async fn unknown_tag_handles_cannot_build_a_view(pool: PgPool) {
         .await;
         assert_eq!(code(&r), "tag_gone", "{raw:?}");
     }
-    assert_eq!(view_rows(&pool).await, before);
-    // The foreign keys are the second layer.
-    let view = mk(
-        &pool,
-        &ViewForm {
-            due_from: D,
-            ..base("A view")
-        },
-    )
-    .await;
-    let view_id: i64 = sqlx::query_scalar("SELECT id FROM views WHERE public_id = $1::uuid")
-        .bind(view)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    for (v, t) in [(view_id, 987_654), (987_654, real_id)] {
-        let r = sqlx::query("INSERT INTO view_tags (view_id, tag_id) VALUES ($1, $2)")
-            .bind(v)
-            .bind(t)
-            .execute(&pool)
-            .await;
-        assert!(r.is_err(), "view {v} tag {t}");
-    }
-    let r = sqlx::query("INSERT INTO view_tags (view_id, tag_id) VALUES ($1, $2)")
-        .bind(view_id)
-        .bind(real_id)
-        .execute(&pool)
-        .await;
-    assert!(r.is_ok());
-    // A tag that a view uses cannot be deleted.
-    let r = sqlx::query("DELETE FROM tags WHERE id = $1")
-        .bind(real_id)
-        .execute(&pool)
-        .await;
-    assert!(r.is_err());
+    assert_eq!(view_rows(&storage).await, before);
 }
 
 /// Forms that break one rule each, with the code they must give, for creating (VL002)
@@ -950,10 +885,11 @@ pub(super) fn refused_forms<'a>(
 
 /// VL002-A4, A9: hostile values sent to `create_view` are rejected with their code
 /// and write nothing.
-#[sqlx::test]
-async fn hostile_values_are_rejected_and_write_nothing(pool: PgPool) {
-    let (_, t) = insert_tag(&pool, "T").await;
-    let before = view_rows(&pool).await;
+#[tokio::test]
+async fn hostile_values_are_rejected_and_write_nothing() {
+    let storage = Storage::in_memory();
+    let t = insert_tag(&storage, "T").await;
+    let before = view_rows(&storage).await;
     let long_name = "n".repeat(51);
     let eleven: String = (1..=11)
         .map(|i| format!("00000000-0000-4000-8000-{i:012x}"))
@@ -961,15 +897,15 @@ async fn hostile_values_are_rejected_and_write_nothing(pool: PgPool) {
         .join(" ");
     let cases = refused_forms(&t, &long_name, &eleven);
     for (form, want) in &cases {
-        let r = create_view(&pool, form, None).await;
+        let r = create_view(&storage, form, None).await;
         assert_eq!(code(&r), *want, "{:?}", form.name);
     }
-    assert_eq!(view_rows(&pool).await, before);
+    assert_eq!(view_rows(&storage).await, before);
     // Same tag twice counts once; ten tags are fine.
     let doubled = format!("{t} {t}");
     assert!(
         create_view(
-            &pool,
+            &storage,
             &ViewForm {
                 tags: &doubled,
                 ..base("dup")
@@ -979,19 +915,17 @@ async fn hostile_values_are_rejected_and_write_nothing(pool: PgPool) {
         .await
         .is_ok()
     );
-    let links: i64 = sqlx::query_scalar("SELECT count(*) FROM view_tags")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let (_, links) = view_rows(&storage).await;
     assert_eq!(links, 1);
 }
 
 /// VL002-A4: a name with SQL text is stored as text; the view lists and evaluates
-/// normally and `views`, `tasks` and `tags` still exist afterwards.
-#[sqlx::test]
-async fn sql_text_in_a_name_is_just_data(pool: PgPool) {
-    task(&pool, "tagged", Some(D), None, &["T"]).await;
-    let t = tag_handle(&pool, "T").await;
+/// normally and the tasks and tags are still there.
+#[tokio::test]
+async fn sql_text_in_a_name_is_just_data() {
+    let storage = Storage::in_memory();
+    task(&storage, "tagged", Some(D), None, &["T"]).await;
+    let t = tag_handle(&storage, "T").await;
     for (i, name) in [
         "'; DROP TABLE views;--",
         "\"; DELETE FROM tasks; --",
@@ -1003,7 +937,7 @@ async fn sql_text_in_a_name_is_just_data(pool: PgPool) {
     .enumerate()
     {
         let v = mk(
-            &pool,
+            &storage,
             &ViewForm {
                 tags: &t,
                 due_from: D,
@@ -1011,41 +945,29 @@ async fn sql_text_in_a_name_is_just_data(pool: PgPool) {
             },
         )
         .await;
-        let l = list(&pool, View::Custom(v), "UTC", Some(NOW))
+        let l = list(&storage, View::Custom(v), "UTC", Some(NOW))
             .await
             .unwrap();
         assert_eq!(sorted_titles(&l.active), ["tagged"]);
         assert_eq!(l.views.len(), i + 1);
         assert_eq!(l.views[i].name, name);
     }
-    for table in [
-        "views",
-        "tasks",
-        "tags",
-        "view_tags",
-        "task_tags",
-        "instance",
-    ] {
-        let exists: i64 =
-            sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        assert!(exists >= 1, "{table}");
-    }
+    let (tasks, tags) = look(&storage, |book| (book.tasks.len(), book.tags.len())).await;
+    assert_eq!((tasks, tags), (1, 1));
 }
 
 /// VL002: names are unique ignoring case and surrounding space (`view_name_taken`).
-#[sqlx::test]
-async fn view_names_are_unique_ignoring_case(pool: PgPool) {
+#[tokio::test]
+async fn view_names_are_unique_ignoring_case() {
+    let storage = Storage::in_memory();
     let form = ViewForm {
         due_from: D,
         ..base("Work")
     };
-    mk(&pool, &form).await;
+    mk(&storage, &form).await;
     for name in ["Work", "work", "WORK", "  work  "] {
         let r = create_view(
-            &pool,
+            &storage,
             &ViewForm {
                 due_from: D,
                 ..base(name)
@@ -1055,18 +977,19 @@ async fn view_names_are_unique_ignoring_case(pool: PgPool) {
         .await;
         assert_eq!(code(&r), "view_name_taken", "{name:?}");
     }
-    let again = create_view(&pool, &form, Some(NOW)).await;
+    let again = create_view(&storage, &form, Some(NOW)).await;
     assert_eq!(code(&again), "view_name_taken");
 }
 
 /// VL002: 20 views, the 21st is `view_limit`; 5 per rolling minute, the
 /// 6th is `view_rate` and a creation a minute later works again.
-#[sqlx::test]
-async fn view_limit_and_rate(pool: PgPool) {
-    seed_views(&pool, 20).await;
-    let before = view_rows(&pool).await;
+#[tokio::test]
+async fn view_limit_and_rate() {
+    let storage = Storage::in_memory();
+    seed_views(&storage, 20).await;
+    let before = view_rows(&storage).await;
     let r = create_view(
-        &pool,
+        &storage,
         &ViewForm {
             due_from: D,
             ..base("21st")
@@ -1075,16 +998,13 @@ async fn view_limit_and_rate(pool: PgPool) {
     )
     .await;
     assert_eq!(code(&r), "view_limit");
-    assert_eq!(view_rows(&pool).await, before);
+    assert_eq!(view_rows(&storage).await, before);
 
     // Start the rate part from an empty table.
-    sqlx::query("DELETE FROM views")
-        .execute(&pool)
-        .await
-        .unwrap();
+    remove_rows(&storage, |book| &mut book.views, |_| true).await;
     for i in 0..5 {
         create_view(
-            &pool,
+            &storage,
             &ViewForm {
                 due_from: D,
                 ..base(&format!("v{i}"))
@@ -1094,9 +1014,9 @@ async fn view_limit_and_rate(pool: PgPool) {
         .await
         .unwrap();
     }
-    let before = view_rows(&pool).await;
+    let before = view_rows(&storage).await;
     let r = create_view(
-        &pool,
+        &storage,
         &ViewForm {
             due_from: D,
             ..base("6th")
@@ -1105,9 +1025,9 @@ async fn view_limit_and_rate(pool: PgPool) {
     )
     .await;
     assert_eq!(code(&r), "view_rate");
-    assert_eq!(view_rows(&pool).await, before);
+    assert_eq!(view_rows(&storage).await, before);
     let r = create_view(
-        &pool,
+        &storage,
         &ViewForm {
             due_from: D,
             ..base("6th")
@@ -1119,16 +1039,17 @@ async fn view_limit_and_rate(pool: PgPool) {
 }
 
 /// VL002-A7: 30 concurrent creates at 19 views end with exactly 20.
-#[sqlx::test]
-async fn concurrent_creates_at_19_views_end_with_exactly_20(pool: PgPool) {
-    seed_views(&pool, 19).await;
+#[tokio::test]
+async fn concurrent_creates_at_19_views_end_with_exactly_20() {
+    let storage = Storage::in_memory();
+    seed_views(&storage, 19).await;
     let results = bounded(async {
         let mut joins = Vec::new();
         for i in 0..30 {
-            let pool = pool.clone();
+            let storage = storage.clone();
             joins.push(tokio::spawn(async move {
                 create_view(
-                    &pool,
+                    &storage,
                     &ViewForm {
                         due_from: D,
                         ..base(&format!("new {i}"))
@@ -1154,26 +1075,24 @@ async fn concurrent_creates_at_19_views_end_with_exactly_20(pool: PgPool) {
         );
     }
     assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM views")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let (total, _) = view_rows(&storage).await;
     assert_eq!(total, 20);
 }
 
 /// VL002-A7: 30 concurrent creates of `Work`, `work` and `WORK` end with one view,
 /// the rest `view_name_taken`, and no server error; the same for `İstanbul` and
 /// `istanbul`, which follow the lowercase rule (two different keys).
-#[sqlx::test]
-async fn concurrent_creates_of_one_name_make_one_view(pool: PgPool) {
+#[tokio::test]
+async fn concurrent_creates_of_one_name_make_one_view() {
+    let storage = Storage::in_memory();
     let results = bounded(async {
         let mut joins = Vec::new();
         for i in 0..30 {
-            let pool = pool.clone();
+            let storage = storage.clone();
             joins.push(tokio::spawn(async move {
                 let name = ["Work", "work", "WORK"][i % 3];
                 create_view(
-                    &pool,
+                    &storage,
                     &ViewForm {
                         due_from: D,
                         ..base(name)
@@ -1195,20 +1114,17 @@ async fn concurrent_creates_of_one_name_make_one_view(pool: PgPool) {
     for r in results.iter().filter(|r| r.is_err()) {
         assert_eq!(code(r), "view_name_taken");
     }
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM views")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let (total, _) = view_rows(&storage).await;
     assert_eq!(total, 1);
 
     let results = bounded(async {
         let mut joins = Vec::new();
         for i in 0..30 {
-            let pool = pool.clone();
+            let storage = storage.clone();
             joins.push(tokio::spawn(async move {
                 let name = ["\u{0130}stanbul", "istanbul", "\u{0130}STANBUL", "ISTANBUL"][i % 4];
                 create_view(
-                    &pool,
+                    &storage,
                     &ViewForm {
                         due_from: D,
                         ..base(name)
@@ -1233,21 +1149,22 @@ async fn concurrent_creates_of_one_name_make_one_view(pool: PgPool) {
             code(r)
         );
     }
-    let keys: Vec<String> = sqlx::query_scalar("SELECT name_key FROM views")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+    let keys = look(&storage, |book| {
+        let keys = book.views.iter().map(|(_, view)| name_key(&view.name));
+        keys.collect::<BTreeSet<String>>()
+    })
+    .await;
     assert_eq!(keys.len(), 3, "work plus two istanbul keys: {keys:?}");
-    assert_ne!(keys[1], keys[2]);
 }
 
 /// VL002-A9: a failing create (bad tag handle, `view_limit`, a bad date, a taken
 /// name) leaves no view and no link.
-#[sqlx::test]
-async fn a_failing_create_leaves_no_view_and_no_link(pool: PgPool) {
-    let (_, own) = insert_tag(&pool, "Own").await;
+#[tokio::test]
+async fn a_failing_create_leaves_no_view_and_no_link() {
+    let storage = Storage::in_memory();
+    let own = insert_tag(&storage, "Own").await;
     let both = format!("{own} {UNKNOWN}");
-    let before = view_rows(&pool).await;
+    let before = view_rows(&storage).await;
     for (form, want) in [
         (
             ViewForm {
@@ -1274,19 +1191,19 @@ async fn a_failing_create_leaves_no_view_and_no_link(pool: PgPool) {
             "date_order",
         ),
     ] {
-        assert_eq!(code(&create_view(&pool, &form, None).await), want);
+        assert_eq!(code(&create_view(&storage, &form, None).await), want);
     }
-    assert_eq!(view_rows(&pool).await, before);
+    assert_eq!(view_rows(&storage).await, before);
     // A taken name leaves no extra link.
     let first = ViewForm {
         tags: &own,
         ..base("Same")
     };
-    create_view(&pool, &first, Some(NOW)).await.unwrap();
-    let after_first = view_rows(&pool).await;
+    create_view(&storage, &first, Some(NOW)).await.unwrap();
+    let after_first = view_rows(&storage).await;
     assert_eq!(after_first, (before.0 + 1, before.1 + 1));
     let r = create_view(
-        &pool,
+        &storage,
         &ViewForm {
             tags: &own,
             ..base("same")
@@ -1295,13 +1212,13 @@ async fn a_failing_create_leaves_no_view_and_no_link(pool: PgPool) {
     )
     .await;
     assert_eq!(code(&r), "view_name_taken");
-    assert_eq!(view_rows(&pool).await, after_first);
+    assert_eq!(view_rows(&storage).await, after_first);
     // view_limit with a tag leaves no link either.
-    let (_, tag) = insert_tag(&pool, "T").await;
-    seed_views(&pool, 20).await;
-    let before = view_rows(&pool).await;
+    let tag = insert_tag(&storage, "T").await;
+    seed_views(&storage, 20).await;
+    let before = view_rows(&storage).await;
     let r = create_view(
-        &pool,
+        &storage,
         &ViewForm {
             tags: &tag,
             ..base("over")
@@ -1310,61 +1227,60 @@ async fn a_failing_create_leaves_no_view_and_no_link(pool: PgPool) {
     )
     .await;
     assert_eq!(code(&r), "view_limit");
-    assert_eq!(view_rows(&pool).await, before);
+    assert_eq!(view_rows(&storage).await, before);
 }
 
 /// VL002 / TA001: a view that uses a tag keeps the tag when the last task link of
 /// that tag is removed, and the view still evaluates (to nothing).
-#[sqlx::test]
-async fn a_tag_used_by_a_view_survives_losing_its_tasks(pool: PgPool) {
-    let (_, h) = task(&pool, "tagged", None, None, &["Keep"]).await;
-    let keep = tag_handle(&pool, "Keep").await;
+#[tokio::test]
+async fn a_tag_used_by_a_view_survives_losing_its_tasks() {
+    let storage = Storage::in_memory();
+    let h = task(&storage, "tagged", None, None, &["Keep"]).await;
+    let keep = tag_handle(&storage, "Keep").await;
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             tags: &keep,
             ..base("keeps")
         },
     )
     .await;
-    assert_eq!(active(&pool, &v).await, ["tagged"]);
-    remove_task_tag(&pool, &h, &keep).await.unwrap();
-    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM tags")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+    assert_eq!(active(&storage, &v).await, ["tagged"]);
+    remove_task_tag(&storage, &h, &keep).await.unwrap();
+    let names = tag_names(&storage).await;
     assert_eq!(names, ["Keep"]);
-    assert!(active(&pool, &v).await.is_empty());
+    assert!(active(&storage, &v).await.is_empty());
     // The tag still counts in the pane.
-    let l = list(&pool, View::All, "UTC", Some(NOW)).await.unwrap();
+    let l = list(&storage, View::All, "UTC", Some(NOW)).await.unwrap();
     assert_eq!(l.tags.len(), 1);
     // Adding it again by name reuses it (no second tag).
-    add_task_tag(&pool, &h, "keep", None).await.unwrap();
-    assert_eq!(active(&pool, &v).await, ["tagged"]);
+    add_task_tag(&storage, &h, "keep", None).await.unwrap();
+    assert_eq!(active(&storage, &v).await, ["tagged"]);
 }
 
 /// VL002 / views.md: the create form is prefilled from a custom view with `all`:
 /// its tags, and a start or due date only when that range is one exact day; open
 /// or longer ranges and the window are not prefilled; `any` prefills nothing.
-#[sqlx::test]
-async fn prefill_from_a_custom_view(pool: PgPool) {
-    task(&pool, "x", None, None, &["Alpha", "Beta"]).await;
+#[tokio::test]
+async fn prefill_from_a_custom_view() {
+    let storage = Storage::in_memory();
+    task(&storage, "x", None, None, &["Alpha", "Beta"]).await;
     let (alpha, beta) = (
-        tag_handle(&pool, "Alpha").await,
-        tag_handle(&pool, "Beta").await,
+        tag_handle(&storage, "Alpha").await,
+        tag_handle(&storage, "Beta").await,
     );
     let both = format!("{alpha} {beta}");
     let prefill = |view: String| {
-        let pool = pool.clone();
+        let storage = storage.clone();
         async move {
-            list(&pool, View::Custom(view), "UTC", Some(NOW))
+            list(&storage, View::Custom(view), "UTC", Some(NOW))
                 .await
                 .unwrap()
                 .prefill
         }
     };
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             tags: &both,
             due_from: D,
@@ -1382,7 +1298,7 @@ async fn prefill_from_a_custom_view(pool: PgPool) {
     assert_eq!(p.due_date.as_deref(), Some(D));
     assert_eq!(p.start_date.as_deref(), Some(D_1));
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             tags: &alpha,
             due_from: D,
@@ -1398,7 +1314,7 @@ async fn prefill_from_a_custom_view(pool: PgPool) {
     assert_eq!(p.tags.len(), 1);
     assert_eq!((p.due_date, p.start_date), (None, None));
     let v = mk(
-        &pool,
+        &storage,
         &ViewForm {
             match_mode: "any",
             tags: &both,
@@ -1411,16 +1327,17 @@ async fn prefill_from_a_custom_view(pool: PgPool) {
     let p = prefill(v).await;
     assert!(p.tags.is_empty() && p.due_date.is_none() && p.start_date.is_none());
     // The default views prefill nothing through the server.
-    let l = list(&pool, View::All, "UTC", Some(NOW)).await.unwrap();
+    let l = list(&storage, View::All, "UTC", Some(NOW)).await.unwrap();
     assert_eq!(l.prefill, crate::tasks::api::Prefill::default());
 }
 
 /// VL002 (prefill, normal rules): a tampered date or an unknown tag handle in a
 /// create is rejected by the normal rules (`date_*`, `tag_gone`) and writes nothing.
-#[sqlx::test]
-async fn tampered_prefill_is_rejected_by_create(pool: PgPool) {
-    use crate::tasks::service::{NewTask, create};
-    let before = super::count(&pool).await;
+#[tokio::test]
+async fn tampered_prefill_is_rejected_by_create() {
+    let storage = Storage::in_memory();
+    use crate::tasks::book::create::NewTask;
+    let before = super::count(&storage).await;
     for (due, start, tags, want) in [
         ("2026-02-30", "", "", "date_invalid"),
         ("2101-01-01", "", "", "date_range"),
@@ -1436,75 +1353,8 @@ async fn tampered_prefill_is_rejected_by_create(pool: PgPool) {
             recur: Default::default(),
             remind: "",
         };
-        let r = create(&pool, &new, None).await;
+        let r = create(&storage, &new, None).await;
         assert_eq!(code(&r), want);
     }
-    assert_eq!(super::count(&pool).await, before);
-}
-
-/// VL002 (second layer): the database constraints reject inconsistent view rows
-/// even by a direct insert: a window with one half, a range with from after to,
-/// days out of range, an unknown mode, dates out of range, and a duplicate name key.
-#[sqlx::test]
-async fn database_checks_back_up_the_rules(pool: PgPool) {
-    let try_insert = |columns: &'static str, values: &'static str| {
-        let pool = pool.clone();
-        async move {
-            sqlx::query(sqlx::AssertSqlSafe(format!(
-                "INSERT INTO views (name, name_key, match_mode, {columns})
-                 VALUES ('v', 'v' || random()::text, 'all', {values})"
-            )))
-            .execute(&pool)
-            .await
-        }
-    };
-    assert!(try_insert("due_from", "DATE '2026-01-01'").await.is_ok());
-    for (columns, values) in [
-        ("window_basis", "'due'"),
-        ("window_days", "7"),
-        ("window_basis, window_days", "'due', 0"),
-        ("window_basis, window_days", "'due', 366"),
-        ("window_basis, window_days", "'both', 7"),
-        ("due_from, due_to", "DATE '2026-02-02', DATE '2026-02-01'"),
-        (
-            "start_from, start_to",
-            "DATE '2026-02-02', DATE '2026-02-01'",
-        ),
-        ("due_from", "DATE '1999-12-31'"),
-        ("start_to", "DATE '2101-01-01'"),
-    ] {
-        let r = try_insert(columns, values).await;
-        assert!(r.is_err(), "{columns} = {values}");
-    }
-    let r = sqlx::query(
-        "INSERT INTO views (name, name_key, match_mode, due_from)
-         VALUES ('x', 'x', 'xor', DATE '2026-01-01')",
-    )
-    .execute(&pool)
-    .await;
-    assert!(r.is_err());
-    for name in ["", &"n".repeat(51)] {
-        let r = sqlx::query(
-            "INSERT INTO views (name, name_key, match_mode, due_from)
-             VALUES ($1, 'k', 'all', DATE '2026-01-01')",
-        )
-        .bind(name)
-        .execute(&pool)
-        .await;
-        assert!(r.is_err(), "{:?}", name.len());
-    }
-    let dup = |name: &'static str| {
-        let pool = pool.clone();
-        async move {
-            sqlx::query(
-                "INSERT INTO views (name, name_key, match_mode, due_from)
-                 VALUES ($1, 'same-key', 'all', DATE '2026-01-01')",
-            )
-            .bind(name)
-            .execute(&pool)
-            .await
-        }
-    };
-    assert!(dup("one").await.is_ok());
-    assert!(dup("two").await.is_err(), "UNIQUE (name_key)");
+    assert_eq!(super::count(&storage).await, before);
 }

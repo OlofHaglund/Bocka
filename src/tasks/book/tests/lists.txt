@@ -1,0 +1,908 @@
+UTC 2026-11-08 12:00:00
+  today
+    open: 22 due 2026-11-07 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 18 due 2026-05-20 from 2026-05-20, 13 due 2026-11-06, 11 due 2026-11-06 1/3 [9 due 2026-11-06, 14 due 2000-01-01 from 2000-01-01], 5 due 2000-01-01 1/1, 4 due 2026-11-07, 2 due 2026-10-15 from 2026-10-15 0/1 [23 due 2026-11-12 from 2026-11-12]
+    events: Event 0, Event 1, Event 2, Event 3, Event 4, Event 6, Event 7, Event 8, Event 9
+    pinned: 10
+  tomorrow
+    open: 10 due 2026-11-09
+    done: 11 due 2026-11-09 1/3 [20 due 2026-11-12]
+  all
+    open: 22 due 2026-11-07 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 19 due 2026-11-11, 18 due 2026-05-20 from 2026-05-20, 13 due 2026-11-06, 11 due 2026-11-06 1/3 [9 due 2026-11-06, 14 due 2000-01-01 from 2000-01-01], 10 due 2026-11-09, 7, 6 from 2100-12-31, 5 due 2000-01-01 1/1, 4 due 2026-11-07, 2 due 2026-10-15 from 2026-10-15 0/1 [23 due 2026-11-12 from 2026-11-12], 1 due 2027-03-18 from 2026-11-11, 0 from 2026-11-05 0/1 [3]
+    done: 1, 21 due 2026-11-10 from 2025-10-04, 10, 17 due 2026-11-11, 11 due 2026-11-09 1/3 [20 due 2026-11-12]
+  Event 0
+    open: 22 due 2026-11-07 after 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 14 due 2000-01-01 from 2000-01-01 during in 11, 4 due 2026-11-07 during
+    new: [Some("2026-11-05"), None]
+  Event 1
+    open: 22 due 2026-11-07 before 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 19 due 2026-11-11 during, 11 due 2026-11-06 during 1/3 [9 due 2026-11-06, 14 due 2000-01-01 from 2000-01-01], 10 due 2026-11-09 after, 7 after, 2 due 2026-10-15 from 2026-10-15 during 0/1 [23 due 2026-11-12 from 2026-11-12], 0 from 2026-11-05 after 0/1 [3]
+    done: 10, 11 due 2026-11-09 1/3 [20 due 2026-11-12]
+    new: [Some("2026-04-08"), None]
+  Event 2
+    open: 13 due 2026-11-06 during, 4 due 2026-11-07 after
+    new: [Some("2026-11-07"), None]
+  Event 3
+    new: [Some("2026-11-06"), None]
+  Event 4
+    open: 19 due 2026-11-11 before, 4 due 2026-11-07 before
+    done: 21 due 2026-11-10 from 2025-10-04
+  Event 5
+    new: [Some("2026-11-04"), None]
+  Event 6
+    open: 23 due 2026-11-12 from 2026-11-12 after in 2, 22 due 2026-11-07 start_day 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 14 due 2000-01-01 from 2000-01-01 start_day in 11, 6 from 2100-12-31 before, 4 due 2026-11-07 start_day, 0 from 2026-11-05 during 0/1 [3]
+    new: [Some("2026-11-08"), None]
+  Event 7
+    open: 22 due 2026-11-07 start_day 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 14 due 2000-01-01 from 2000-01-01 before in 11
+    new: [Some("2026-11-08"), None]
+  Event 8
+    open: 22 due 2026-11-07 start_day 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 14 due 2000-01-01 from 2000-01-01 after in 11, 4 due 2026-11-07 start_day, 0 from 2026-11-05 start_day 0/1 [3]
+    new: [Some("2100-12-30"), None]
+  Event 9
+    new: [Some("2026-11-07"), None]
+  View 0
+    open: 14 due 2000-01-01 from 2000-01-01 in 11
+  View 1
+  View 2
+    open: 14 due 2000-01-01 from 2000-01-01 in 11, 0 from 2026-11-05 0/1 [3]
+  View 3
+    open: 23 due 2026-11-12 from 2026-11-12 in 2, 22 due 2026-11-07 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 19 due 2026-11-11, 13 due 2026-11-06, 11 due 2026-11-06 1/3 [9 due 2026-11-06, 14 due 2000-01-01 from 2000-01-01], 10 due 2026-11-09, 4 due 2026-11-07
+    done: 21 due 2026-11-10 from 2025-10-04, 17 due 2026-11-11, 11 due 2026-11-09 1/3 [20 due 2026-11-12]
+  View 4
+    open: 23 due 2026-11-12 from 2026-11-12 in 2
+  View 5
+    done: 17 due 2026-11-11
+  View 6
+    open: 22 due 2026-11-07 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 19 due 2026-11-11, 18 due 2026-05-20 from 2026-05-20, 13 due 2026-11-06, 11 due 2026-11-06 1/3 [9 due 2026-11-06, 14 due 2000-01-01 from 2000-01-01], 10 due 2026-11-09, 7, 6 from 2100-12-31, 5 due 2000-01-01 1/1, 4 due 2026-11-07, 2 due 2026-10-15 from 2026-10-15 0/1 [23 due 2026-11-12 from 2026-11-12], 1 due 2027-03-18 from 2026-11-11, 0 from 2026-11-05 0/1 [3]
+    done: 1, 21 due 2026-11-10 from 2025-10-04, 10, 17 due 2026-11-11, 11 due 2026-11-09 1/3 [20 due 2026-11-12]
+  View 7
+    open: 22 due 2026-11-07 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 19 due 2026-11-11, 18 due 2026-05-20 from 2026-05-20, 13 due 2026-11-06, 11 due 2026-11-06 1/3 [9 due 2026-11-06, 14 due 2000-01-01 from 2000-01-01], 10 due 2026-11-09, 5 due 2000-01-01 1/1, 4 due 2026-11-07, 2 due 2026-10-15 from 2026-10-15 0/1 [23 due 2026-11-12 from 2026-11-12], 1 due 2027-03-18 from 2026-11-11, 0 from 2026-11-05 0/1 [3]
+    done: 21 due 2026-11-10 from 2025-10-04, 17 due 2026-11-11, 11 due 2026-11-09 1/3 [20 due 2026-11-12]
+  tag -y
+    open: 14 due 2000-01-01 from 2000-01-01 in 11
+  tag 9
+    done: 17 due 2026-11-11
+  tag Ab/a
+    open: 14 due 2000-01-01 from 2000-01-01 in 11, 0 from 2026-11-05 0/1 [3]
+  tag Straße
+    open: 13 due 2026-11-06, 4 due 2026-11-07
+  tag _x
+    open: 23 due 2026-11-12 from 2026-11-12 in 2, 14 due 2000-01-01 from 2000-01-01 in 11, 6 from 2100-12-31
+  tag a
+    open: 22 due 2026-11-07 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 19 due 2026-11-11, 11 due 2026-11-06 1/3 [9 due 2026-11-06, 14 due 2000-01-01 from 2000-01-01], 10 due 2026-11-09, 7, 2 due 2026-10-15 from 2026-10-15 0/1 [23 due 2026-11-12 from 2026-11-12], 0 from 2026-11-05 0/1 [3]
+    done: 10, 11 due 2026-11-09 1/3 [20 due 2026-11-12]
+    sub tags: a/b, a/b/c, a/b/ö
+  tag a/b
+    open: 22 due 2026-11-07 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 19 due 2026-11-11, 7, 0 from 2026-11-05 0/1 [3]
+    done: 20 due 2026-11-12 in 11
+    sub tags: a/b/c, a/b/ö
+  tag a/b/c
+    open: 22 due 2026-11-07 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07]
+  tag a/b/ö
+    open: 7, 0 from 2026-11-05 0/1 [3]
+  tag a0
+    open: 22 due 2026-11-07 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 14 due 2000-01-01 from 2000-01-01 in 11
+  tag ab
+    open: 11 due 2026-11-06 1/3 [9 due 2026-11-06, 14 due 2000-01-01 from 2000-01-01], 0 from 2026-11-05 0/1 [3]
+    done: 11 due 2026-11-09 1/3 [20 due 2026-11-12]
+    sub tags: Ab/a
+  tag zz
+    open: 22 due 2026-11-07 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 14 due 2000-01-01 from 2000-01-01 in 11, 4 due 2026-11-07, 0 from 2026-11-05 0/1 [3]
+    sub tags: zz/a
+  tag zz/a
+    open: 4 due 2026-11-07
+  tag Ärende
+    open: 22 due 2026-11-07 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 11 due 2026-11-06 1/3 [9 due 2026-11-06, 14 due 2000-01-01 from 2000-01-01]
+    done: 11 due 2026-11-09 1/3 [20 due 2026-11-12]
+    sub tags: Ärende/x, Ärende/x/y
+  tag Ärende/x
+    open: 22 due 2026-11-07 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07], 14 due 2000-01-01 from 2000-01-01 in 11
+    sub tags: Ärende/x/y
+  tag Ärende/x/y
+    open: 22 due 2026-11-07 0/3 [8, 12 from 2026-11-12, 15 from 2026-11-07]
+  tag öl
+    open: 14 due 2000-01-01 from 2000-01-01 in 11, 13 due 2026-11-06, 5 due 2000-01-01 1/1, 0 from 2026-11-05 0/1 [3]
+    sub tags: öl/Ål
+  tag öl/Ål
+  tag ΟΔΟΣ
+    open: 19 due 2026-11-11, 15 from 2026-11-07 in 22, 14 due 2000-01-01 from 2000-01-01 in 11, 5 due 2000-01-01 1/1
+  tag 日本
+    open: 19 due 2026-11-11
+    done: 21 due 2026-11-10 from 2025-10-04
+    sub tags: 日本/東京
+  tag 日本/東京
+    open: 19 due 2026-11-11
+    done: 21 due 2026-11-10 from 2025-10-04
+Europe/Stockholm 2026-10-25 02:30:00
+  today
+    open: 21 due 2026-10-25, 15 due 2026-10-22 from 2026-10-22, 12 due 2026-10-25, 9 due 2026-10-24, 8 due 2026-10-25 from 2026-10-23 0/1 [18 due 2026-10-26], 7 due 2026-10-24 from 2026-10-24, 4 due 2000-01-01 from 2000-01-01, 1 due 2026-10-24 from 2026-10-24
+    done: 21 due 2000-01-01, 15 due 2026-10-23, 6 due 2000-01-01 from 2000-01-01 0/1, 5 due 2026-10-23 in 14, 3 due 2026-10-23 from 2026-10-23
+    events: Event 0, Event 1, Event 2, Event 3, Event 4, Event 5, Event 6, Event 7, Event 8, Event 9
+    pinned: 8
+  tomorrow
+    open: 18 due 2026-10-26 in 8, 6 due 2026-10-26 from 2026-10-26 0/1 [19 due 2027-09-16]
+  all
+    open: 22 due 2026-10-27 from 2026-10-27, 21 due 2026-10-25, 17 due 2026-10-28 from 2026-10-27, 15 due 2026-10-22 from 2026-10-22, 14 from 2026-10-22 1/1, 12 due 2026-10-25, 11 due 2100-12-31 from 2026-10-27, 10 in 20, 9 due 2026-10-24, 8 due 2026-10-25 from 2026-10-23 0/1 [18 due 2026-10-26], 7 due 2026-10-24 from 2026-10-24, 6 due 2026-10-26 from 2026-10-26 0/1 [19 due 2027-09-16], 4 due 2000-01-01 from 2000-01-01, 1 due 2026-10-24 from 2026-10-24
+    done: 21 due 2000-01-01, 20 due 2026-10-27 from 2026-10-27 0/1, 15 due 2026-10-23, 6 due 2000-01-01 from 2000-01-01 0/1, 5 due 2026-10-23 in 14, 3 due 2026-10-23 from 2026-10-23
+  Event 0
+    open: 17 due 2026-10-28 from 2026-10-27 start_day, 12 due 2026-10-25 start_day, 6 due 2026-10-26 from 2026-10-26 start_day 0/1 [19 due 2027-09-16]
+    done: 6 due 2000-01-01 from 2000-01-01 0/1
+    new: [Some("2100-12-30"), None]
+  Event 1
+    new: [Some("2026-10-22"), None]
+  Event 2
+    open: 19 due 2027-09-16 before in 6, 17 due 2026-10-28 from 2026-10-27 after, 12 due 2026-10-25 before, 11 due 2100-12-31 from 2026-10-27 before, 1 due 2026-10-24 from 2026-10-24 before
+    done: 20 due 2026-10-27 from 2026-10-27 0/1, 6 due 2000-01-01 from 2000-01-01 0/1
+    new: [Some("2026-10-25"), None]
+  Event 3
+    open: 12 due 2026-10-25 before
+    new: [Some("2026-10-25"), None]
+  Event 4
+    open: 17 due 2026-10-28 from 2026-10-27 before, 12 due 2026-10-25 before, 6 due 2026-10-26 from 2026-10-26 before 0/1 [19 due 2027-09-16]
+    done: 6 due 2000-01-01 from 2000-01-01 0/1
+    new: [Some("2026-10-28"), None]
+  Event 5
+    new: [Some("2027-11-28"), None]
+  Event 6
+    open: 10 start_day in 20, 9 due 2026-10-24 before
+    new: [Some("2026-10-25"), None]
+  Event 7
+    open: 17 due 2026-10-28 from 2026-10-27 before, 12 due 2026-10-25 after, 4 due 2000-01-01 from 2000-01-01 before
+  Event 8
+    open: 10 before in 20
+  Event 9
+    new: [Some("2026-10-21"), None]
+  View 0
+    open: 22 due 2026-10-27 from 2026-10-27, 21 due 2026-10-25, 17 due 2026-10-28 from 2026-10-27, 15 due 2026-10-22 from 2026-10-22, 14 from 2026-10-22 1/1, 12 due 2026-10-25, 11 due 2100-12-31 from 2026-10-27, 9 due 2026-10-24, 8 due 2026-10-25 from 2026-10-23 0/1 [18 due 2026-10-26], 7 due 2026-10-24 from 2026-10-24, 6 due 2026-10-26 from 2026-10-26 0/1 [19 due 2027-09-16], 4 due 2000-01-01 from 2000-01-01, 1 due 2026-10-24 from 2026-10-24
+    done: 21 due 2000-01-01, 20 due 2026-10-27 from 2026-10-27 0/1, 15 due 2026-10-23, 6 due 2000-01-01 from 2000-01-01 0/1, 5 due 2026-10-23 in 14, 3 due 2026-10-23 from 2026-10-23
+  View 1
+    open: 22 due 2026-10-27 from 2026-10-27, 21 due 2026-10-25, 17 due 2026-10-28 from 2026-10-27, 12 due 2026-10-25, 11 due 2100-12-31 from 2026-10-27, 9 due 2026-10-24, 8 due 2026-10-25 from 2026-10-23 0/1 [18 due 2026-10-26], 7 due 2026-10-24 from 2026-10-24, 6 due 2026-10-26 from 2026-10-26 0/1 [19 due 2027-09-16], 1 due 2026-10-24 from 2026-10-24
+    done: 20 due 2026-10-27 from 2026-10-27 0/1, 15 due 2026-10-23, 6 due 2000-01-01 from 2000-01-01 0/1, 5 due 2026-10-23 in 14, 3 due 2026-10-23 from 2026-10-23
+  View 2
+    open: 21 due 2026-10-25, 17 due 2026-10-28 from 2026-10-27, 15 due 2026-10-22 from 2026-10-22, 14 from 2026-10-22 1/1, 12 due 2026-10-25, 11 due 2100-12-31 from 2026-10-27, 10 in 20, 9 due 2026-10-24, 8 due 2026-10-25 from 2026-10-23 0/1 [18 due 2026-10-26], 7 due 2026-10-24 from 2026-10-24, 6 due 2026-10-26 from 2026-10-26 0/1 [19 due 2027-09-16], 4 due 2000-01-01 from 2000-01-01, 1 due 2026-10-24 from 2026-10-24
+    done: 21 due 2000-01-01, 20 due 2026-10-27 from 2026-10-27 0/1, 6 due 2000-01-01 from 2000-01-01 0/1, 3 due 2026-10-23 from 2026-10-23
+  View 3
+    open: 22 due 2026-10-27 from 2026-10-27, 21 due 2026-10-25, 17 due 2026-10-28 from 2026-10-27, 15 due 2026-10-22 from 2026-10-22, 14 from 2026-10-22 1/1, 12 due 2026-10-25, 11 due 2100-12-31 from 2026-10-27, 10 in 20, 9 due 2026-10-24, 8 due 2026-10-25 from 2026-10-23 0/1 [18 due 2026-10-26], 7 due 2026-10-24 from 2026-10-24, 6 due 2026-10-26 from 2026-10-26 0/1 [19 due 2027-09-16], 4 due 2000-01-01 from 2000-01-01, 1 due 2026-10-24 from 2026-10-24
+    done: 21 due 2000-01-01, 20 due 2026-10-27 from 2026-10-27 0/1, 15 due 2026-10-23, 6 due 2000-01-01 from 2000-01-01 0/1, 5 due 2026-10-23 in 14, 3 due 2026-10-23 from 2026-10-23
+  View 4
+    new: [None, Some("2026-10-26")]
+  View 5
+    done: 15 due 2026-10-23, 5 due 2026-10-23 in 14, 3 due 2026-10-23 from 2026-10-23
+  View 6
+    open: 22 due 2026-10-27 from 2026-10-27, 21 due 2026-10-25, 17 due 2026-10-28 from 2026-10-27, 15 due 2026-10-22 from 2026-10-22, 12 due 2026-10-25, 11 due 2100-12-31 from 2026-10-27, 9 due 2026-10-24, 8 due 2026-10-25 from 2026-10-23 0/1 [18 due 2026-10-26], 7 due 2026-10-24 from 2026-10-24, 6 due 2026-10-26 from 2026-10-26 0/1 [19 due 2027-09-16], 4 due 2000-01-01 from 2000-01-01, 1 due 2026-10-24 from 2026-10-24
+    done: 21 due 2000-01-01, 20 due 2026-10-27 from 2026-10-27 0/1, 15 due 2026-10-23, 6 due 2000-01-01 from 2000-01-01 0/1, 5 due 2026-10-23 in 14, 3 due 2026-10-23 from 2026-10-23
+  View 7
+    open: 22 due 2026-10-27 from 2026-10-27, 21 due 2026-10-25, 17 due 2026-10-28 from 2026-10-27, 15 due 2026-10-22 from 2026-10-22, 12 due 2026-10-25, 9 due 2026-10-24, 8 due 2026-10-25 from 2026-10-23 0/1 [18 due 2026-10-26], 7 due 2026-10-24 from 2026-10-24, 6 due 2026-10-26 from 2026-10-26 0/1 [19 due 2027-09-16], 4 due 2000-01-01 from 2000-01-01, 1 due 2026-10-24 from 2026-10-24
+    done: 21 due 2000-01-01, 20 due 2026-10-27 from 2026-10-27 0/1, 15 due 2026-10-23, 6 due 2000-01-01 from 2000-01-01 0/1, 5 due 2026-10-23 in 14, 3 due 2026-10-23 from 2026-10-23
+  tag 9
+    open: 17 due 2026-10-28 from 2026-10-27, 12 due 2026-10-25, 4 due 2000-01-01 from 2000-01-01
+  tag Ab
+    open: 6 due 2026-10-26 from 2026-10-26 0/1 [19 due 2027-09-16]
+    done: 6 due 2000-01-01 from 2000-01-01 0/1
+    sub tags: Ab/a
+  tag Ab/a
+    open: 6 due 2026-10-26 from 2026-10-26 0/1 [19 due 2027-09-16]
+    done: 6 due 2000-01-01 from 2000-01-01 0/1
+  tag _x
+  tag a
+    open: 17 due 2026-10-28 from 2026-10-27, 12 due 2026-10-25, 11 due 2100-12-31 from 2026-10-27, 6 due 2026-10-26 from 2026-10-26 0/1 [19 due 2027-09-16]
+    done: 20 due 2026-10-27 from 2026-10-27 0/1, 6 due 2000-01-01 from 2000-01-01 0/1
+    sub tags: a/b, a/b/c, a/b/ö, a/bc
+  tag a/b
+    open: 17 due 2026-10-28 from 2026-10-27, 12 due 2026-10-25, 6 due 2026-10-26 from 2026-10-26 0/1 [19 due 2027-09-16]
+    done: 6 due 2000-01-01 from 2000-01-01 0/1
+    sub tags: a/b/c, a/b/ö
+  tag a/b/c
+    open: 12 due 2026-10-25
+  tag a/b/ö
+  tag a/bc
+    open: 19 due 2027-09-16 in 6, 11 due 2100-12-31 from 2026-10-27
+    done: 20 due 2026-10-27 from 2026-10-27 0/1
+  tag a0
+  tag zz
+    open: 21 due 2026-10-25, 10 in 20, 9 due 2026-10-24
+    done: 21 due 2000-01-01, 20 due 2026-10-27 from 2026-10-27 0/1
+    sub tags: zz/a
+  tag zz/a
+    open: 10 in 20, 9 due 2026-10-24
+  tag öl
+    sub tags: öl/Ål
+  tag öl/Ål
+  tag ΟΔΟΣ
+    open: 10 in 20
+    sub tags: οδος/α
+  tag οδος/α
+    open: 10 in 20
+  tag 日本
+    open: 6 due 2026-10-26 from 2026-10-26 0/1 [19 due 2027-09-16], 1 due 2026-10-24 from 2026-10-24
+    done: 6 due 2000-01-01 from 2000-01-01 0/1
+    sub tags: 日本/東京
+  tag 日本/東京
+    open: 6 due 2026-10-26 from 2026-10-26 0/1 [19 due 2027-09-16]
+    done: 6 due 2000-01-01 from 2000-01-01 0/1
+Europe/Stockholm 2027-03-28 23:59:59
+  today
+    open: 20 due 2027-03-25 from 2027-03-25 in 17, 16 due 2027-03-27 0/1 [15 from 2027-03-25], 11 due 2027-03-28 from 2027-03-28 1/3 [8 due 2027-04-01, 23 due 2027-03-25], 7 due 2026-08-18, 5 due 2027-03-25, 4 due 2000-01-01 0/1 [9 due 2027-03-31], 3 due 2026-12-05 from 2026-12-05, 2 due 2027-03-28, 0 due 2027-03-26
+    done: 14 due 2027-03-28 from 2027-03-28 0/1
+    events: Event 0, Event 1, Event 2, Event 3, Event 4, Event 5, Event 6, Event 7, Event 8
+    pinned: 6
+  tomorrow
+  all
+    open: 22 due 2100-12-31, 19 due 2027-04-01 0/1 [21 from 2027-03-26], 18 from 2027-03-30, 17 0/1 [20 due 2027-03-25 from 2027-03-25], 16 due 2027-03-27 0/1 [15 from 2027-03-25], 13, 12 due 2100-12-31 in 14, 11 due 2027-03-28 from 2027-03-28 1/3 [8 due 2027-04-01, 23 due 2027-03-25], 7 due 2026-08-18, 5 due 2027-03-25, 4 due 2000-01-01 0/1 [9 due 2027-03-31], 3 due 2026-12-05 from 2026-12-05, 2 due 2027-03-28, 1, 0 due 2027-03-26
+    done: 14 due 2027-03-28 from 2027-03-28 0/1, 10 due 2027-04-01, 5 due 2027-04-01 from 2026-12-05, 4 due 2027-03-31 0/1
+  Event 0
+    open: 22 due 2100-12-31 during, 20 due 2027-03-25 from 2027-03-25 before in 17, 16 due 2027-03-27 before 0/1 [15 from 2027-03-25], 2 due 2027-03-28 before
+    new: [Some("2027-03-31"), None]
+  Event 1
+    open: 20 due 2027-03-25 from 2027-03-25 after in 17, 19 due 2027-04-01 before 0/1 [21 from 2027-03-26], 16 due 2027-03-27 before 0/1 [15 from 2027-03-25], 1 before
+    new: [Some("2027-03-28"), None]
+  Event 2
+    open: 18 from 2027-03-30 before, 11 due 2027-03-28 from 2027-03-28 during 1/3 [8 due 2027-04-01, 23 due 2027-03-25]
+    new: [Some("2027-03-31"), None]
+  Event 3
+    open: 22 due 2100-12-31 before, 19 due 2027-04-01 before 0/1 [21 from 2027-03-26], 16 due 2027-03-27 before 0/1 [15 from 2027-03-25], 4 due 2000-01-01 before 0/1 [9 due 2027-03-31], 1 before
+    done: 4 due 2027-03-31 0/1
+    new: [Some("2026-08-31"), None]
+  Event 4
+    open: 22 due 2100-12-31 after, 16 due 2027-03-27 after 0/1 [15 from 2027-03-25], 4 due 2000-01-01 before 0/1 [9 due 2027-03-31]
+    done: 4 due 2027-03-31 0/1
+    new: [Some("2027-03-24"), None]
+  Event 5
+    open: 22 due 2100-12-31 before, 16 due 2027-03-27 after 0/1 [15 from 2027-03-25], 4 due 2000-01-01 before 0/1 [9 due 2027-03-31]
+    done: 4 due 2027-03-31 0/1
+    new: [Some("2027-03-31"), None]
+  Event 6
+    new: [Some("2027-03-28"), None]
+  Event 7
+    open: 23 due 2027-03-25 start_day in 11, 22 due 2100-12-31 before, 18 from 2027-03-30 before, 16 due 2027-03-27 start_day 0/1 [15 from 2027-03-25], 12 due 2100-12-31 before in 14, 5 due 2027-03-25 after, 2 due 2027-03-28 during
+    done: 5 due 2027-04-01 from 2026-12-05
+    new: [Some("2027-03-30"), None]
+  Event 8
+    open: 16 due 2027-03-27 during 0/1 [15 from 2027-03-25]
+    new: [Some("2027-03-24"), None]
+  Event 9
+    open: 20 due 2027-03-25 from 2027-03-25 before in 17, 16 due 2027-03-27 during 0/1 [15 from 2027-03-25]
+    new: [Some("2027-03-26"), None]
+  View 0
+    open: 23 due 2027-03-25 in 11, 20 due 2027-03-25 from 2027-03-25 in 17, 19 due 2027-04-01 0/1 [21 from 2027-03-26], 7 due 2026-08-18, 5 due 2027-03-25, 4 due 2000-01-01 0/1 [9 due 2027-03-31], 3 due 2026-12-05 from 2026-12-05, 1
+  View 1
+    open: 21 from 2027-03-26 in 19, 20 due 2027-03-25 from 2027-03-25 in 17, 15 from 2027-03-25 in 16, 11 due 2027-03-28 from 2027-03-28 1/3 [8 due 2027-04-01, 23 due 2027-03-25], 5 due 2027-03-25, 3 due 2026-12-05 from 2026-12-05
+    done: 14 due 2027-03-28 from 2027-03-28 0/1, 5 due 2027-04-01 from 2026-12-05
+  View 2
+    open: 22 due 2100-12-31, 19 due 2027-04-01 0/1 [21 from 2027-03-26], 18 from 2027-03-30, 16 due 2027-03-27 0/1 [15 from 2027-03-25], 11 due 2027-03-28 from 2027-03-28 1/3 [8 due 2027-04-01, 23 due 2027-03-25], 4 due 2000-01-01 0/1 [9 due 2027-03-31], 2 due 2027-03-28, 1
+    done: 14 due 2027-03-28 from 2027-03-28 0/1, 10 due 2027-04-01, 5 due 2027-04-01 from 2026-12-05, 4 due 2027-03-31 0/1
+  View 3
+    open: 23 due 2027-03-25 in 11, 22 due 2100-12-31, 18 from 2027-03-30, 16 due 2027-03-27 0/1 [15 from 2027-03-25], 12 due 2100-12-31 in 14, 5 due 2027-03-25, 2 due 2027-03-28
+    done: 5 due 2027-04-01 from 2026-12-05
+  View 4
+    new: [Some("2027-03-26"), None]
+  View 5
+    open: 22 due 2100-12-31, 19 due 2027-04-01 0/1 [21 from 2027-03-26], 12 due 2100-12-31 in 14, 11 due 2027-03-28 from 2027-03-28 1/3 [8 due 2027-04-01, 23 due 2027-03-25], 9 due 2027-03-31 in 4, 2 due 2027-03-28
+    done: 14 due 2027-03-28 from 2027-03-28 0/1, 10 due 2027-04-01, 5 due 2027-04-01 from 2026-12-05, 4 due 2027-03-31 0/1
+  View 6
+    open: 11 due 2027-03-28 from 2027-03-28 1/3 [8 due 2027-04-01, 23 due 2027-03-25]
+    done: 14 due 2027-03-28 from 2027-03-28 0/1
+  View 7
+  tag -y
+    open: 13
+  tag A_b
+  tag Ab/a
+  tag Straße
+    open: 16 due 2027-03-27 0/1 [15 from 2027-03-25]
+  tag _x
+    open: 16 due 2027-03-27 0/1 [15 from 2027-03-25], 4 due 2000-01-01 0/1 [9 due 2027-03-31], 1
+    done: 4 due 2027-03-31 0/1
+  tag a
+    open: 22 due 2100-12-31, 21 from 2027-03-26 in 19, 18 from 2027-03-30, 16 due 2027-03-27 0/1 [15 from 2027-03-25], 11 due 2027-03-28 from 2027-03-28 1/3 [8 due 2027-04-01, 23 due 2027-03-25], 4 due 2000-01-01 0/1 [9 due 2027-03-31], 1
+    done: 4 due 2027-03-31 0/1
+    sub tags: a/b, a/b/ö, a/B_c, a/bc
+  tag a-b
+    open: 19 due 2027-04-01 0/1 [21 from 2027-03-26], 1
+  tag a/B_c
+    open: 22 due 2100-12-31, 16 due 2027-03-27 0/1 [15 from 2027-03-25]
+  tag a/b
+    open: 22 due 2100-12-31, 16 due 2027-03-27 0/1 [15 from 2027-03-25], 4 due 2000-01-01 0/1 [9 due 2027-03-31]
+    done: 4 due 2027-03-31 0/1
+    sub tags: a/b/ö
+  tag a/b/ö
+    open: 22 due 2100-12-31
+  tag a/bc
+    open: 18 from 2027-03-30, 11 due 2027-03-28 from 2027-03-28 1/3 [8 due 2027-04-01, 23 due 2027-03-25]
+  tag a0
+  tag ab
+    sub tags: Ab/a
+  tag zz
+    open: 23 due 2027-03-25 in 11, 18 from 2027-03-30, 16 due 2027-03-27 0/1 [15 from 2027-03-25], 12 due 2100-12-31 in 14, 5 due 2027-03-25
+    done: 5 due 2027-04-01 from 2026-12-05
+    sub tags: zz/a
+  tag zz/a
+    open: 23 due 2027-03-25 in 11
+  tag Öl
+    open: 20 due 2027-03-25 from 2027-03-25 in 17, 16 due 2027-03-27 0/1 [15 from 2027-03-25]
+  tag ΟΔΟΣ
+  tag 日本
+    open: 22 due 2100-12-31, 16 due 2027-03-27 0/1 [15 from 2027-03-25], 2 due 2027-03-28
+    sub tags: 日本/東京
+  tag 日本/東京
+    open: 22 due 2100-12-31, 16 due 2027-03-27 0/1 [15 from 2027-03-25], 2 due 2027-03-28
+America/New_York 2026-11-01 01:30:00
+  today
+    open: 7 due 2026-11-01 from 2026-07-22, 6 due 2026-10-31 in 23, 0 due 2026-11-01 from 2026-10-29
+    done: 4 due 2026-10-31 from 2026-10-30, 2 due 2000-01-01 from 2000-01-01 0/2, 15 due 2026-10-29 from 2026-10-29, 10 due 2026-02-26
+    events: Event 0, Event 1, Event 4, Event 5, Event 6, Event 7, Event 8, Event 9
+    pinned: 11
+  tomorrow
+    open: 1 due 2026-11-02 from 2026-11-02
+  all
+    open: 23 due 2026-11-04 from 2026-11-03 0/1 [6 due 2026-10-31], 21 from 2026-11-02 1/2 [8 from 2026-11-03], 20 due 2026-11-05, 19 due 2026-11-04, 17 from 2026-10-29 in 22, 7 due 2026-11-01 from 2026-07-22, 5 due 2026-11-05, 3 from 2026-11-01, 2 due 2026-11-04 0/2 [14 from 2026-10-31, 16], 1 due 2026-11-02 from 2026-11-02, 0 due 2026-11-01 from 2026-10-29
+    done: 22 due 2026-11-03 0/1, 4 due 2026-10-31 from 2026-10-30, 2 due 2000-01-01 from 2000-01-01 0/2, 19 due 2100-12-31 from 2026-10-29, 9 due 2026-11-04 from 2026-10-30, 5, 13 from 2026-11-03, 15 due 2026-10-29 from 2026-10-29, 10 due 2026-02-26, 0 due 2100-12-31 from 2026-10-31
+  Event 0
+    new: [Some("2026-11-04"), None]
+  Event 1
+    open: 17 from 2026-10-29 before in 22, 8 from 2026-11-03 after in 21
+    done: 9 due 2026-11-04 from 2026-10-30, 13 from 2026-11-03
+    new: [Some("2026-10-30"), None]
+  Event 2
+    open: 8 from 2026-11-03 during in 21
+    new: [Some("2026-10-29"), None]
+  Event 3
+    open: 17 from 2026-10-29 before in 22, 8 from 2026-11-03 before in 21, 7 due 2026-11-01 from 2026-07-22 before
+    done: 2 due 2000-01-01 from 2000-01-01 0/2, 9 due 2026-11-04 from 2026-10-30, 5, 10 due 2026-02-26
+    new: [Some("2026-10-29"), None]
+  Event 4
+    open: 17 from 2026-10-29 during in 22, 7 due 2026-11-01 from 2026-07-22 before
+    done: 22 due 2026-11-03 0/1, 9 due 2026-11-04 from 2026-10-30
+    new: [Some("2027-08-17"), None]
+  Event 5
+    new: [Some("2026-11-01"), None]
+  Event 6
+    open: 17 from 2026-10-29 after in 22, 7 due 2026-11-01 from 2026-07-22 start_day
+    done: 4 due 2026-10-31 from 2026-10-30
+    new: [Some("2026-11-03"), None]
+  Event 7
+    open: 16 during in 2, 3 from 2026-11-01 before
+    new: [Some("2026-11-04"), None]
+  Event 8
+    open: 17 from 2026-10-29 before in 22, 8 from 2026-11-03 during in 21
+    done: 9 due 2026-11-04 from 2026-10-30, 13 from 2026-11-03, 10 due 2026-02-26
+    new: [Some("2026-10-28"), None]
+  Event 9
+    open: 17 from 2026-10-29 start_day in 22, 8 from 2026-11-03 after in 21, 7 due 2026-11-01 from 2026-07-22 before
+    done: 2 due 2000-01-01 from 2000-01-01 0/2, 9 due 2026-11-04 from 2026-10-30, 5, 10 due 2026-02-26
+    new: [Some("2026-11-02"), None]
+  View 0
+    open: 23 due 2026-11-04 from 2026-11-03 0/1 [6 due 2026-10-31], 21 from 2026-11-02 1/2 [8 from 2026-11-03], 19 due 2026-11-04, 17 from 2026-10-29 in 22, 16 in 2, 14 from 2026-10-31 in 2, 7 due 2026-11-01 from 2026-07-22, 3 from 2026-11-01, 1 due 2026-11-02 from 2026-11-02, 0 due 2026-11-01 from 2026-10-29
+    done: 22 due 2026-11-03 0/1, 4 due 2026-10-31 from 2026-10-30, 2 due 2000-01-01 from 2000-01-01 0/2, 19 due 2100-12-31 from 2026-10-29, 9 due 2026-11-04 from 2026-10-30, 13 from 2026-11-03, 15 due 2026-10-29 from 2026-10-29, 10 due 2026-02-26, 0 due 2100-12-31 from 2026-10-31
+  View 1
+  View 2
+    open: 23 due 2026-11-04 from 2026-11-03 0/1 [6 due 2026-10-31], 20 due 2026-11-05, 19 due 2026-11-04, 5 due 2026-11-05, 2 due 2026-11-04 0/2 [14 from 2026-10-31, 16]
+    done: 19 due 2100-12-31 from 2026-10-29, 9 due 2026-11-04 from 2026-10-30, 0 due 2100-12-31 from 2026-10-31
+  View 3
+    open: 23 due 2026-11-04 from 2026-11-03 0/1 [6 due 2026-10-31], 21 from 2026-11-02 1/2 [8 from 2026-11-03], 17 from 2026-10-29 in 22, 14 from 2026-10-31 in 2, 7 due 2026-11-01 from 2026-07-22, 3 from 2026-11-01, 1 due 2026-11-02 from 2026-11-02, 0 due 2026-11-01 from 2026-10-29
+    done: 4 due 2026-10-31 from 2026-10-30, 2 due 2000-01-01 from 2000-01-01 0/2, 19 due 2100-12-31 from 2026-10-29, 9 due 2026-11-04 from 2026-10-30, 13 from 2026-11-03, 15 due 2026-10-29 from 2026-10-29, 0 due 2100-12-31 from 2026-10-31
+  View 4
+  View 5
+    open: 6 due 2026-10-31 in 23
+    done: 4 due 2026-10-31 from 2026-10-30, 2 due 2000-01-01 from 2000-01-01 0/2, 15 due 2026-10-29 from 2026-10-29, 10 due 2026-02-26
+  View 6
+  View 7
+    open: 7 due 2026-11-01 from 2026-07-22
+    done: 9 due 2026-11-04 from 2026-10-30
+  tag -y
+    open: 8 from 2026-11-03 in 21, 7 due 2026-11-01 from 2026-07-22
+    done: 10 due 2026-02-26
+  tag 9
+    open: 8 from 2026-11-03 in 21
+  tag Ab/a
+    open: 17 from 2026-10-29 in 22
+  tag Straße
+    open: 8 from 2026-11-03 in 21, 7 due 2026-11-01 from 2026-07-22
+    done: 9 due 2026-11-04 from 2026-10-30, 10 due 2026-02-26
+  tag a
+    open: 17 from 2026-10-29 in 22, 8 from 2026-11-03 in 21, 7 due 2026-11-01 from 2026-07-22
+    done: 22 due 2026-11-03 0/1, 4 due 2026-10-31 from 2026-10-30, 9 due 2026-11-04 from 2026-10-30
+    sub tags: a/b, a/b/ö, a/B_c, a/bc
+  tag a-b
+    done: 10 due 2026-02-26
+  tag a/B_c
+    open: 17 from 2026-10-29 in 22
+    done: 9 due 2026-11-04 from 2026-10-30
+  tag a/b
+    open: 17 from 2026-10-29 in 22, 8 from 2026-11-03 in 21, 7 due 2026-11-01 from 2026-07-22
+    done: 4 due 2026-10-31 from 2026-10-30
+    sub tags: a/b/ö
+  tag a/b/ö
+    open: 17 from 2026-10-29 in 22, 7 due 2026-11-01 from 2026-07-22
+    done: 4 due 2026-10-31 from 2026-10-30
+  tag a/bc
+    open: 17 from 2026-10-29 in 22, 7 due 2026-11-01 from 2026-07-22
+    done: 22 due 2026-11-03 0/1
+  tag a0
+    open: 7 due 2026-11-01 from 2026-07-22
+    done: 10 due 2026-02-26
+  tag a_b
+    open: 21 from 2026-11-02 1/2 [8 from 2026-11-03], 19 due 2026-11-04, 7 due 2026-11-01 from 2026-07-22
+    done: 19 due 2100-12-31 from 2026-10-29, 9 due 2026-11-04 from 2026-10-30, 10 due 2026-02-26
+    sub tags: a_b/c
+  tag a_b/c
+    open: 7 due 2026-11-01 from 2026-07-22
+    done: 9 due 2026-11-04 from 2026-10-30
+  tag ab
+    open: 17 from 2026-10-29 in 22, 8 from 2026-11-03 in 21, 7 due 2026-11-01 from 2026-07-22, 5 due 2026-11-05, 2 due 2026-11-04 0/2 [14 from 2026-10-31, 16]
+    done: 2 due 2000-01-01 from 2000-01-01 0/2, 9 due 2026-11-04 from 2026-10-30, 5
+    sub tags: Ab/a
+  tag ÖLA
+    done: 9 due 2026-11-04 from 2026-10-30, 10 due 2026-02-26
+  tag Öl
+    open: 16 in 2, 8 from 2026-11-03 in 21, 3 from 2026-11-01, 1 due 2026-11-02 from 2026-11-02
+    sub tags: öl/Ål
+  tag öl/Ål
+    open: 16 in 2, 3 from 2026-11-01
+  tag οδος
+    open: 17 from 2026-10-29 in 22, 8 from 2026-11-03 in 21
+    done: 9 due 2026-11-04 from 2026-10-30, 13 from 2026-11-03
+    sub tags: οδος/α
+  tag οδος/α
+    open: 8 from 2026-11-03 in 21
+    done: 9 due 2026-11-04 from 2026-10-30
+Pacific/Kiritimati 2028-02-29 23:59:59
+  today
+    open: 22 due 2027-06-10 from 2027-06-10 in 21, 12 due 2028-02-26, 9 due 2027-07-05 0/1 [15 due 2028-03-04], 4 due 2028-02-26, 2 due 2000-01-01 from 2000-01-01, 1 due 2027-08-17
+    done: 12 due 2027-02-07 from 2027-02-07, 19 due 2028-02-27, 20 due 2028-02-29, 9 due 2028-02-28 from 2028-02-27 0/1
+    events: Event 0, Event 1, Event 2, Event 4, Event 5, Event 6, Event 7, Event 9
+    pinned: 15
+  tomorrow
+    open: 23 due 2028-03-01, 16 due 2028-03-01 from 2028-03-01 in 14
+    done: 2 due 2028-03-01
+  all
+    open: 23 due 2028-03-01, 21 due 2028-03-04 from 2028-03-03 0/1 [22 due 2027-06-10 from 2027-06-10], 18 from 2028-02-29, 17 due 2100-12-31 from 2028-02-27, 16 due 2028-03-01 from 2028-03-01 in 14, 12 due 2028-02-26, 10 due 2028-03-03, 9 due 2027-07-05 0/1 [15 due 2028-03-04], 8 due 2028-03-02, 7 from 2028-02-28, 5 due 2029-01-19 from 2028-03-03, 4 due 2028-02-26, 3 due 2028-03-04, 2 due 2000-01-01 from 2000-01-01, 1 due 2027-08-17
+    done: 12 due 2027-02-07 from 2027-02-07, 2 due 2028-03-01, 19 due 2028-02-27, 13 due 2028-03-03 1/1 [6], 11 due 2028-03-03 from 2028-02-27, 20 due 2028-02-29, 0 due 2028-03-03, 9 due 2028-02-28 from 2028-02-27 0/1
+  Event 0
+    new: [Some("2028-02-27"), None]
+  Event 1
+    open: 18 from 2028-02-29 during, 15 due 2028-03-04 during in 9, 12 due 2028-02-26 during, 5 due 2029-01-19 from 2028-03-03 start_day, 4 due 2028-02-26 during
+    done: 12 due 2027-02-07 from 2027-02-07, 0 due 2028-03-03
+    new: [Some("2029-01-30"), None]
+  Event 2
+    open: 22 due 2027-06-10 from 2027-06-10 start_day in 21, 18 from 2028-02-29 before, 12 due 2028-02-26 before, 8 due 2028-03-02 before, 4 due 2028-02-26 before, 2 due 2000-01-01 from 2000-01-01 before
+    done: 12 due 2027-02-07 from 2027-02-07, 6 in 13, 2 due 2028-03-01
+  Event 3
+    open: 22 due 2027-06-10 from 2027-06-10 before in 21, 12 due 2028-02-26 during, 8 due 2028-03-02 before, 4 due 2028-02-26 before
+    done: 12 due 2027-02-07 from 2027-02-07, 6 in 13
+  Event 4
+    open: 23 due 2028-03-01 before, 22 due 2027-06-10 from 2027-06-10 before in 21, 18 from 2028-02-29 before, 12 due 2028-02-26 during, 10 due 2028-03-03 before, 8 due 2028-03-02 before, 4 due 2028-02-26 before, 3 due 2028-03-04 during, 2 due 2000-01-01 from 2000-01-01 before
+    done: 12 due 2027-02-07 from 2027-02-07, 6 in 13, 2 due 2028-03-01
+    new: [Some("2028-03-02"), None]
+  Event 5
+    new: [Some("2028-02-25"), None]
+  Event 6
+    open: 21 due 2028-03-04 from 2028-03-03 after 0/1 [22 due 2027-06-10 from 2027-06-10], 18 from 2028-02-29 before, 15 due 2028-03-04 start_day in 9, 4 due 2028-02-26 start_day
+    done: 6 in 13, 20 due 2028-02-29
+    new: [Some("2028-02-26"), None]
+  Event 7
+    new: [Some("2028-02-29"), None]
+  Event 8
+    open: 10 due 2028-03-03 after
+    done: 19 due 2028-02-27
+  Event 9
+    new: [Some("2028-03-01"), None]
+  View 0
+    open: 23 due 2028-03-01, 18 from 2028-02-29, 16 due 2028-03-01 from 2028-03-01 in 14, 15 due 2028-03-04 in 9, 12 due 2028-02-26, 10 due 2028-03-03, 8 due 2028-03-02, 5 due 2029-01-19 from 2028-03-03, 4 due 2028-02-26, 3 due 2028-03-04
+    done: 12 due 2027-02-07 from 2027-02-07, 6 in 13, 2 due 2028-03-01, 20 due 2028-02-29
+  View 1
+    open: 16 due 2028-03-01 from 2028-03-01 in 14
+  View 2
+    open: 23 due 2028-03-01, 21 due 2028-03-04 from 2028-03-03 0/1 [22 due 2027-06-10 from 2027-06-10], 17 due 2100-12-31 from 2028-02-27, 16 due 2028-03-01 from 2028-03-01 in 14, 12 due 2028-02-26, 10 due 2028-03-03, 9 due 2027-07-05 0/1 [15 due 2028-03-04], 8 due 2028-03-02, 5 due 2029-01-19 from 2028-03-03, 4 due 2028-02-26, 3 due 2028-03-04, 2 due 2000-01-01 from 2000-01-01, 1 due 2027-08-17
+    done: 12 due 2027-02-07 from 2027-02-07, 2 due 2028-03-01, 19 due 2028-02-27, 13 due 2028-03-03 1/1 [6], 11 due 2028-03-03 from 2028-02-27, 20 due 2028-02-29, 0 due 2028-03-03, 9 due 2028-02-28 from 2028-02-27 0/1
+  View 3
+    open: 23 due 2028-03-01, 22 due 2027-06-10 from 2027-06-10 in 21, 16 due 2028-03-01 from 2028-03-01 in 14, 12 due 2028-02-26, 9 due 2027-07-05 0/1 [15 due 2028-03-04], 4 due 2028-02-26, 2 due 2000-01-01 from 2000-01-01, 1 due 2027-08-17
+    done: 12 due 2027-02-07 from 2027-02-07, 2 due 2028-03-01, 19 due 2028-02-27, 20 due 2028-02-29, 9 due 2028-02-28 from 2028-02-27 0/1
+  View 4
+    open: 22 due 2027-06-10 from 2027-06-10 in 21, 18 from 2028-02-29, 16 due 2028-03-01 from 2028-03-01 in 14, 12 due 2028-02-26, 9 due 2027-07-05 0/1 [15 due 2028-03-04], 4 due 2028-02-26, 2 due 2000-01-01 from 2000-01-01, 1 due 2027-08-17
+    done: 12 due 2027-02-07 from 2027-02-07, 19 due 2028-02-27, 20 due 2028-02-29, 9 due 2028-02-28 from 2028-02-27 0/1
+  View 5
+    open: 21 due 2028-03-04 from 2028-03-03 0/1 [22 due 2027-06-10 from 2027-06-10], 18 from 2028-02-29, 15 due 2028-03-04 in 9, 12 due 2028-02-26, 10 due 2028-03-03, 8 due 2028-03-02, 5 due 2029-01-19 from 2028-03-03, 4 due 2028-02-26
+    done: 12 due 2027-02-07 from 2027-02-07, 6 in 13, 20 due 2028-02-29
+  View 6
+    open: 21 due 2028-03-04 from 2028-03-03 0/1 [22 due 2027-06-10 from 2027-06-10], 18 from 2028-02-29, 17 due 2100-12-31 from 2028-02-27, 15 due 2028-03-04 in 9, 12 due 2028-02-26, 10 due 2028-03-03, 8 due 2028-03-02, 7 from 2028-02-28, 5 due 2029-01-19 from 2028-03-03, 4 due 2028-02-26, 3 due 2028-03-04, 2 due 2000-01-01 from 2000-01-01
+    done: 12 due 2027-02-07 from 2027-02-07, 2 due 2028-03-01, 13 due 2028-03-03 1/1 [6], 11 due 2028-03-03 from 2028-02-27, 9 due 2028-02-28 from 2028-02-27 0/1
+  View 7
+  tag -y
+    open: 18 from 2028-02-29, 10 due 2028-03-03, 5 due 2029-01-19 from 2028-03-03, 4 due 2028-02-26, 3 due 2028-03-04
+    done: 6 in 13
+  tag Straße
+    open: 22 due 2027-06-10 from 2027-06-10 in 21, 4 due 2028-02-26
+  tag _x
+    open: 18 from 2028-02-29, 4 due 2028-02-26
+  tag a
+    open: 18 from 2028-02-29, 17 due 2100-12-31 from 2028-02-27, 15 due 2028-03-04 in 9, 12 due 2028-02-26, 10 due 2028-03-03, 8 due 2028-03-02, 5 due 2029-01-19 from 2028-03-03, 4 due 2028-02-26, 3 due 2028-03-04, 1 due 2027-08-17
+    done: 12 due 2027-02-07 from 2027-02-07, 6 in 13, 19 due 2028-02-27, 0 due 2028-03-03
+    sub tags: a/b, a/b/ö, a/B_c, a/bc
+  tag a-b
+    open: 15 due 2028-03-04 in 9, 12 due 2028-02-26, 4 due 2028-02-26
+    done: 12 due 2027-02-07 from 2027-02-07, 19 due 2028-02-27, 13 due 2028-03-03 1/1 [6]
+  tag a/B_c
+    open: 18 from 2028-02-29, 17 due 2100-12-31 from 2028-02-27, 8 due 2028-03-02, 4 due 2028-02-26, 3 due 2028-03-04
+    done: 6 in 13
+  tag a/b
+    open: 15 due 2028-03-04 in 9, 10 due 2028-03-03
+    done: 19 due 2028-02-27
+    sub tags: a/b/ö
+  tag a/b/ö
+    open: 10 due 2028-03-03
+    done: 19 due 2028-02-27
+  tag a/bc
+    open: 18 from 2028-02-29, 15 due 2028-03-04 in 9, 12 due 2028-02-26, 5 due 2029-01-19 from 2028-03-03, 4 due 2028-02-26
+    done: 12 due 2027-02-07 from 2027-02-07, 0 due 2028-03-03
+  tag a0
+    open: 18 from 2028-02-29, 15 due 2028-03-04 in 9
+  tag a_b
+    open: 21 due 2028-03-04 from 2028-03-03 0/1 [22 due 2027-06-10 from 2027-06-10], 18 from 2028-02-29, 15 due 2028-03-04 in 9, 12 due 2028-02-26, 10 due 2028-03-03, 5 due 2029-01-19 from 2028-03-03
+    done: 12 due 2027-02-07 from 2027-02-07, 6 in 13
+    sub tags: a_b/c
+  tag a_b/c
+    open: 21 due 2028-03-04 from 2028-03-03 0/1 [22 due 2027-06-10 from 2027-06-10], 15 due 2028-03-04 in 9, 5 due 2029-01-19 from 2028-03-03
+    done: 6 in 13
+  tag zz
+    open: 23 due 2028-03-01, 12 due 2028-02-26, 10 due 2028-03-03, 8 due 2028-03-02, 5 due 2029-01-19 from 2028-03-03, 4 due 2028-02-26, 3 due 2028-03-04
+    done: 12 due 2027-02-07 from 2027-02-07, 6 in 13
+    sub tags: zz/a
+  tag zz/a
+    open: 12 due 2028-02-26, 8 due 2028-03-02, 4 due 2028-02-26
+    done: 12 due 2027-02-07 from 2027-02-07, 6 in 13
+  tag ÖLA
+    open: 22 due 2027-06-10 from 2027-06-10 in 21, 18 from 2028-02-29, 12 due 2028-02-26, 8 due 2028-03-02, 4 due 2028-02-26, 2 due 2000-01-01 from 2000-01-01
+    done: 12 due 2027-02-07 from 2027-02-07, 2 due 2028-03-01
+  tag Öl
+    open: 18 from 2028-02-29, 15 due 2028-03-04 in 9, 4 due 2028-02-26
+    done: 20 due 2028-02-29
+  tag ΟΔΟΣ
+    open: 17 due 2100-12-31 from 2028-02-27, 12 due 2028-02-26, 10 due 2028-03-03, 8 due 2028-03-02, 2 due 2000-01-01 from 2000-01-01
+    done: 12 due 2027-02-07 from 2027-02-07, 2 due 2028-03-01, 13 due 2028-03-03 1/1 [6]
+    sub tags: οδος/α
+  tag οδος/α
+    open: 12 due 2028-02-26, 8 due 2028-03-02
+    done: 12 due 2027-02-07 from 2027-02-07, 6 in 13
+Pacific/Pago_Pago 2026-11-09 00:00:00
+  today
+    open: 17 due 2026-11-09 from 2000-01-01, 15 due 2026-11-09 in 9, 12 due 2026-11-07, 10 due 2026-11-06 from 2026-11-06, 5 due 2026-11-06, 4 due 2026-11-09 from 2026-03-21
+    done: 11 due 2026-11-07 from 2026-11-07 1/1 [21 from 2026-11-12], 4 due 2026-11-07 from 2026-11-07, 0 due 2026-11-09 from 2026-11-09
+    events: Event 2, Event 4, Event 5, Event 6, Event 7, Event 8
+    pinned: 6
+  tomorrow
+    open: 20 due 2026-11-10 from 2026-11-10, 18 due 2026-11-10, 11 due 2026-11-10 1/1, 1 due 2026-11-10
+  all
+    open: 23, 20 due 2026-11-10 from 2026-11-10, 19, 18 due 2026-11-10, 17 due 2026-11-09 from 2000-01-01, 15 due 2026-11-09 in 9, 14 from 2027-01-12, 12 due 2026-11-07, 11 due 2026-11-10 1/1, 10 due 2026-11-06 from 2026-11-06, 5 due 2026-11-06, 4 due 2026-11-09 from 2026-03-21, 3 due 2026-11-11 from 2000-01-01 0/1 [7], 2 due 2026-11-13 from 2026-11-13 1/1, 1 due 2026-11-10
+    done: 11 due 2026-11-07 from 2026-11-07 1/1 [21 from 2026-11-12], 4 due 2026-11-07 from 2026-11-07, 9 due 2026-11-11 from 2026-11-10 2/3 [16 due 2026-11-12], 18, 22, 5, 2 1/1, 20, 0 due 2026-11-09 from 2026-11-09
+  Event 0
+    new: [Some("2026-11-05"), None]
+  Event 1
+  Event 2
+    open: 23 start_day, 19 before, 18 due 2026-11-10 during, 17 due 2026-11-09 from 2000-01-01 before, 10 due 2026-11-06 from 2026-11-06 before, 4 due 2026-11-09 from 2026-03-21 during
+    done: 16 due 2026-11-12 in 9, 4 due 2026-11-07 from 2026-11-07, 18
+    new: [Some("2026-08-25"), None]
+  Event 3
+    new: [Some("2026-04-10"), None]
+  Event 4
+    open: 23 before, 19 before, 17 due 2026-11-09 from 2000-01-01 before, 10 due 2026-11-06 from 2026-11-06 before, 1 due 2026-11-10 during
+    done: 18
+    new: [Some("2026-11-06"), None]
+  Event 5
+    open: 23 after, 10 due 2026-11-06 from 2026-11-06 after, 4 due 2026-11-09 from 2026-03-21 after, 3 due 2026-11-11 from 2000-01-01 after 0/1 [7]
+    done: 16 due 2026-11-12 in 9, 4 due 2026-11-07 from 2026-11-07, 5
+    new: [Some("2026-06-18"), None]
+  Event 6
+    open: 23 start_day, 20 due 2026-11-10 from 2026-11-10 start_day, 18 due 2026-11-10 after, 17 due 2026-11-09 from 2000-01-01 during, 4 due 2026-11-09 from 2026-03-21 before
+    done: 4 due 2026-11-07 from 2026-11-07, 18, 20
+    new: [Some("2026-11-12"), None]
+  Event 7
+    open: 19 before, 18 due 2026-11-10 after, 17 due 2026-11-09 from 2000-01-01 before, 10 due 2026-11-06 from 2026-11-06 before, 4 due 2026-11-09 from 2026-03-21 after, 2 due 2026-11-13 from 2026-11-13 before 1/1
+    done: 21 from 2026-11-12 in 11, 4 due 2026-11-07 from 2026-11-07, 18, 2 1/1, 20
+    new: [Some("2026-11-08"), None]
+  Event 8
+    new: [Some("2026-11-08"), None]
+  Event 9
+    open: 20 due 2026-11-10 from 2026-11-10 after, 19 before, 17 due 2026-11-09 from 2000-01-01 during, 10 due 2026-11-06 from 2026-11-06 before
+    done: 21 from 2026-11-12 in 11, 18, 20
+    new: [Some("2026-11-07"), None]
+  View 0
+    open: 12 due 2026-11-07, 10 due 2026-11-06 from 2026-11-06, 5 due 2026-11-06
+    done: 11 due 2026-11-07 from 2026-11-07 1/1 [21 from 2026-11-12], 4 due 2026-11-07 from 2026-11-07
+  View 1
+    open: 23, 20 due 2026-11-10 from 2026-11-10, 19, 18 due 2026-11-10, 17 due 2026-11-09 from 2000-01-01, 14 from 2027-01-12, 10 due 2026-11-06 from 2026-11-06, 5 due 2026-11-06, 4 due 2026-11-09 from 2026-03-21, 3 due 2026-11-11 from 2000-01-01 0/1 [7], 2 due 2026-11-13 from 2026-11-13 1/1, 1 due 2026-11-10
+    done: 11 due 2026-11-07 from 2026-11-07 1/1 [21 from 2026-11-12], 4 due 2026-11-07 from 2026-11-07, 9 due 2026-11-11 from 2026-11-10 2/3 [16 due 2026-11-12], 18, 5, 20, 0 due 2026-11-09 from 2026-11-09
+  View 2
+    open: 20 due 2026-11-10 from 2026-11-10, 18 due 2026-11-10, 17 due 2026-11-09 from 2000-01-01
+  View 3
+    open: 17 due 2026-11-09 from 2000-01-01, 4 due 2026-11-09 from 2026-03-21
+  View 4
+    open: 23, 20 due 2026-11-10 from 2026-11-10, 18 due 2026-11-10, 17 due 2026-11-09 from 2000-01-01, 10 due 2026-11-06 from 2026-11-06, 7 in 3, 4 due 2026-11-09 from 2026-03-21, 1 due 2026-11-10
+    done: 16 due 2026-11-12 in 9, 4 due 2026-11-07 from 2026-11-07, 18, 20
+  View 5
+  View 6
+  View 7
+  tag -y
+    open: 23, 19, 18 due 2026-11-10, 10 due 2026-11-06 from 2026-11-06
+    done: 16 due 2026-11-12 in 9, 18
+  tag 9
+    open: 10 due 2026-11-06 from 2026-11-06
+    done: 16 due 2026-11-12 in 9
+  tag A_b
+    open: 23, 17 due 2026-11-09 from 2000-01-01, 10 due 2026-11-06 from 2026-11-06, 7 in 3, 4 due 2026-11-09 from 2026-03-21, 1 due 2026-11-10
+    done: 16 due 2026-11-12 in 9, 4 due 2026-11-07 from 2026-11-07
+  tag Ab
+    open: 23, 18 due 2026-11-10, 17 due 2026-11-09 from 2000-01-01, 10 due 2026-11-06 from 2026-11-06, 7 in 3, 4 due 2026-11-09 from 2026-03-21
+    done: 4 due 2026-11-07 from 2026-11-07, 18
+    sub tags: Ab/a
+  tag Ab/a
+    open: 23, 17 due 2026-11-09 from 2000-01-01, 4 due 2026-11-09 from 2026-03-21
+    done: 4 due 2026-11-07 from 2026-11-07
+  tag _x
+    open: 23, 10 due 2026-11-06 from 2026-11-06
+  tag a
+    open: 23, 19, 18 due 2026-11-10, 17 due 2026-11-09 from 2000-01-01, 10 due 2026-11-06 from 2026-11-06, 5 due 2026-11-06, 4 due 2026-11-09 from 2026-03-21, 3 due 2026-11-11 from 2000-01-01 0/1 [7]
+    done: 16 due 2026-11-12 in 9, 4 due 2026-11-07 from 2026-11-07, 18, 5
+    sub tags: a/b, a/b/ö, a/bc
+  tag a/b
+    open: 23, 10 due 2026-11-06 from 2026-11-06, 5 due 2026-11-06, 4 due 2026-11-09 from 2026-03-21, 3 due 2026-11-11 from 2000-01-01 0/1 [7]
+    done: 16 due 2026-11-12 in 9, 4 due 2026-11-07 from 2026-11-07, 5
+    sub tags: a/b/ö
+  tag a/b/ö
+    open: 10 due 2026-11-06 from 2026-11-06, 4 due 2026-11-09 from 2026-03-21, 3 due 2026-11-11 from 2000-01-01 0/1 [7]
+    done: 16 due 2026-11-12 in 9, 4 due 2026-11-07 from 2026-11-07
+  tag a/bc
+    open: 19, 18 due 2026-11-10, 17 due 2026-11-09 from 2000-01-01, 10 due 2026-11-06 from 2026-11-06
+    done: 18
+  tag a0
+    open: 23, 19, 18 due 2026-11-10, 1 due 2026-11-10
+    done: 18
+  tag zz
+    open: 20 due 2026-11-10 from 2026-11-10, 19, 18 due 2026-11-10, 17 due 2026-11-09 from 2000-01-01, 10 due 2026-11-06 from 2026-11-06
+    done: 21 from 2026-11-12 in 11, 18, 20
+    sub tags: zz/a
+  tag zz/a
+    open: 20 due 2026-11-10 from 2026-11-10, 18 due 2026-11-10, 17 due 2026-11-09 from 2000-01-01
+    done: 18, 20
+  tag Öl
+    open: 23, 20 due 2026-11-10 from 2026-11-10, 17 due 2026-11-09 from 2000-01-01, 10 due 2026-11-06 from 2026-11-06, 4 due 2026-11-09 from 2026-03-21
+    done: 16 due 2026-11-12 in 9, 4 due 2026-11-07 from 2026-11-07, 20
+  tag ΟΔΟΣ
+    open: 19, 18 due 2026-11-10, 4 due 2026-11-09 from 2026-03-21
+    done: 16 due 2026-11-12 in 9, 4 due 2026-11-07 from 2026-11-07, 18
+  tag 日本
+    open: 19, 18 due 2026-11-10, 17 due 2026-11-09 from 2000-01-01, 10 due 2026-11-06 from 2026-11-06, 4 due 2026-11-09 from 2026-03-21, 2 due 2026-11-13 from 2026-11-13 1/1
+    done: 21 from 2026-11-12 in 11, 4 due 2026-11-07 from 2026-11-07, 18, 2 1/1
+    sub tags: 日本/東京
+  tag 日本/東京
+    open: 18 due 2026-11-10, 17 due 2026-11-09 from 2000-01-01, 10 due 2026-11-06 from 2026-11-06
+    done: 21 from 2026-11-12 in 11, 18
+Asia/Kathmandu 2026-11-08 23:59:59
+  today
+    open: 21 due 2000-01-01 from 2000-01-01 0/3 [14 from 2026-11-06, 16 due 2026-11-05 from 2026-11-05, 18 due 2026-11-05 from 2026-11-05], 20 due 2026-11-07 from 2026-11-06, 15 due 2000-01-01, 12 due 2000-01-01 in 17, 10 due 2026-11-06, 6 due 2026-11-05
+    done: 5 due 2026-11-05, 21 due 2026-11-06 0/3, 0 due 2026-11-07 from 2026-11-07, 4 due 2026-11-05 2/2 [7 from 2026-11-09, 13 due 2026-11-07 from 2026-03-30]
+    events: Event 0, Event 2, Event 3, Event 4, Event 5, Event 7, Event 8, Event 9
+    pinned: 12
+  tomorrow
+  all
+    open: 23 due 2026-11-11 from 2026-11-09, 22, 21 due 2000-01-01 from 2000-01-01 0/3 [14 from 2026-11-06, 16 due 2026-11-05 from 2026-11-05, 18 due 2026-11-05 from 2026-11-05], 20 due 2026-11-07 from 2026-11-06, 19 due 2027-05-31 from 2026-11-11 in 2, 17 0/2 [3 due 2100-12-31, 12 due 2000-01-01], 15 due 2000-01-01, 10 due 2026-11-06, 9 0/1 [8], 6 due 2026-11-05, 1
+    done: 5 due 2026-11-05, 21 due 2026-11-06 0/3, 0 due 2026-11-07 from 2026-11-07, 4 due 2026-11-05 2/2 [7 from 2026-11-09, 13 due 2026-11-07 from 2026-03-30], 2 due 2026-11-10 from 2026-11-07 0/1
+  Event 0
+    open: 15 due 2000-01-01 before, 10 due 2026-11-06 after, 9 start_day 0/1 [8]
+    done: 5 due 2026-11-05
+    new: [Some("2026-11-04"), None]
+  Event 1
+    open: 9 after 0/1 [8], 1 before
+    new: [Some("2026-11-05"), None]
+  Event 2
+    new: [Some("2026-11-10"), None]
+  Event 3
+    open: 19 due 2027-05-31 from 2026-11-11 after in 2, 10 due 2026-11-06 before, 9 before 0/1 [8], 3 due 2100-12-31 after in 17
+    new: [Some("2026-11-05"), None]
+  Event 4
+    open: 15 due 2000-01-01 before, 9 before 0/1 [8]
+    done: 5 due 2026-11-05
+    new: [Some("2026-11-11"), None]
+  Event 5
+    new: [Some("2026-11-08"), None]
+  Event 6
+    new: [Some("2026-11-04"), None]
+  Event 7
+    new: [Some("2026-11-05"), None]
+  Event 8
+    open: 22 during, 1 start_day
+    done: 4 due 2026-11-05 2/2 [7 from 2026-11-09, 13 due 2026-11-07 from 2026-03-30]
+    new: [Some("2026-11-05"), None]
+  Event 9
+    new: [Some("2026-11-06"), None]
+  View 0
+  View 1
+    open: 23 due 2026-11-11 from 2026-11-09, 21 due 2000-01-01 from 2000-01-01 0/3 [14 from 2026-11-06, 16 due 2026-11-05 from 2026-11-05, 18 due 2026-11-05 from 2026-11-05], 20 due 2026-11-07 from 2026-11-06, 19 due 2027-05-31 from 2026-11-11 in 2, 15 due 2000-01-01, 12 due 2000-01-01 in 17, 10 due 2026-11-06, 6 due 2026-11-05, 3 due 2100-12-31 in 17
+    done: 5 due 2026-11-05, 21 due 2026-11-06 0/3, 0 due 2026-11-07 from 2026-11-07, 4 due 2026-11-05 2/2 [7 from 2026-11-09, 13 due 2026-11-07 from 2026-03-30], 2 due 2026-11-10 from 2026-11-07 0/1
+  View 2
+    open: 23 due 2026-11-11 from 2026-11-09, 22, 20 due 2026-11-07 from 2026-11-06, 19 due 2027-05-31 from 2026-11-11 in 2, 18 due 2026-11-05 from 2026-11-05 in 21, 15 due 2000-01-01, 10 due 2026-11-06, 9 0/1 [8], 3 due 2100-12-31 in 17
+    done: 5 due 2026-11-05, 21 due 2026-11-06 0/3, 0 due 2026-11-07 from 2026-11-07, 4 due 2026-11-05 2/2 [7 from 2026-11-09, 13 due 2026-11-07 from 2026-03-30], 2 due 2026-11-10 from 2026-11-07 0/1
+  View 3
+    open: 19 due 2027-05-31 from 2026-11-11 in 2, 10 due 2026-11-06, 9 0/1 [8], 3 due 2100-12-31 in 17
+    done: 2 due 2026-11-10 from 2026-11-07 0/1
+  View 4
+    open: 23 due 2026-11-11 from 2026-11-09, 22, 19 due 2027-05-31 from 2026-11-11 in 2, 15 due 2000-01-01, 10 due 2026-11-06, 9 0/1 [8], 3 due 2100-12-31 in 17, 1
+    done: 5 due 2026-11-05, 4 due 2026-11-05 2/2 [7 from 2026-11-09, 13 due 2026-11-07 from 2026-03-30], 2 due 2026-11-10 from 2026-11-07 0/1
+  View 5
+    open: 23 due 2026-11-11 from 2026-11-09, 19 due 2027-05-31 from 2026-11-11 in 2
+    done: 7 from 2026-11-09 in 4
+  View 6
+    open: 23 due 2026-11-11 from 2026-11-09, 21 due 2000-01-01 from 2000-01-01 0/3 [14 from 2026-11-06, 16 due 2026-11-05 from 2026-11-05, 18 due 2026-11-05 from 2026-11-05], 20 due 2026-11-07 from 2026-11-06, 19 due 2027-05-31 from 2026-11-11 in 2, 3 due 2100-12-31 in 17
+    done: 0 due 2026-11-07 from 2026-11-07, 13 due 2026-11-07 from 2026-03-30 in 4, 2 due 2026-11-10 from 2026-11-07 0/1
+  View 7
+    open: 23 due 2026-11-11 from 2026-11-09
+    done: 7 from 2026-11-09 in 4
+  tag A_b
+    open: 22, 9 0/1 [8], 1
+    done: 4 due 2026-11-05 2/2 [7 from 2026-11-09, 13 due 2026-11-07 from 2026-03-30], 2 due 2026-11-10 from 2026-11-07 0/1
+    sub tags: a_b/c
+  tag Ab/a
+    open: 19 due 2027-05-31 from 2026-11-11 in 2
+  tag Straße
+    open: 8 in 9
+  tag _x
+    open: 9 0/1 [8]
+    done: 4 due 2026-11-05 2/2 [7 from 2026-11-09, 13 due 2026-11-07 from 2026-03-30]
+  tag a
+    open: 23 due 2026-11-11 from 2026-11-09, 15 due 2000-01-01, 9 0/1 [8]
+    done: 5 due 2026-11-05, 7 from 2026-11-09 in 4
+    sub tags: a/b, a/b/c
+  tag a/b
+    open: 15 due 2000-01-01, 9 0/1 [8]
+    done: 5 due 2026-11-05
+    sub tags: a/b/c
+  tag a/b/c
+    open: 15 due 2000-01-01, 9 0/1 [8]
+    done: 5 due 2026-11-05
+  tag a0
+    open: 20 due 2026-11-07 from 2026-11-06, 8 in 9, 3 due 2100-12-31 in 17
+  tag a_b/c
+    open: 22, 1
+    done: 4 due 2026-11-05 2/2 [7 from 2026-11-09, 13 due 2026-11-07 from 2026-03-30]
+  tag ab
+    open: 22, 19 due 2027-05-31 from 2026-11-11 in 2, 8 in 9
+    sub tags: Ab/a
+  tag zz
+    open: 19 due 2027-05-31 from 2026-11-11 in 2, 10 due 2026-11-06, 8 in 9, 3 due 2100-12-31 in 17
+    done: 2 due 2026-11-10 from 2026-11-07 0/1
+    sub tags: zz/a
+  tag zz/a
+    open: 19 due 2027-05-31 from 2026-11-11 in 2, 3 due 2100-12-31 in 17
+  tag ÖLA
+    open: 9 0/1 [8]
+  tag Öl
+    open: 18 due 2026-11-05 from 2026-11-05 in 21, 9 0/1 [8]
+    sub tags: öl/Ål
+  tag öl/Ål
+  tag ΟΔΟΣ
+    open: 9 0/1 [8], 1
+    done: 5 due 2026-11-05
+    sub tags: οδος/α
+  tag οδος/α
+    open: 9 0/1 [8], 1
+  tag 日本
+    open: 10 due 2026-11-06, 9 0/1 [8]
+    sub tags: 日本/東京
+  tag 日本/東京
+    open: 10 due 2026-11-06, 9 0/1 [8]
+UTC 2100-12-31 23:59:59
+  today
+    open: 20 due 2100-12-28 2/2, 17 due 2100-12-28 from 2100-12-28, 16 due 2100-12-31, 15 due 2100-12-29, 11 due 2100-12-31 from 2100-12-31 0/2 [2 from 2000-01-01, 13 due 2100-02-23], 9 due 2100-12-31 from 2100-12-28, 8 due 2100-12-31, 7 due 2100-12-31 from 2100-12-28 1/3 [1 due 2100-12-31, 3 due 2099-12-14], 6 due 2100-12-28 0/1 [23 from 2100-12-29], 4 due 2100-12-31 from 2100-12-31, 0 due 2100-12-31
+    done: 20 due 2100-12-30 2/2, 12 due 2000-01-01 from 2000-01-01, 17 due 2100-12-31 from 2100-12-31, 7 due 2100-12-29 from 2100-12-29 1/3 [21 due 2100-12-31], 14 due 2100-12-31
+    events: Event 0, Event 1, Event 2, Event 3, Event 4, Event 5, Event 6, Event 7, Event 9
+    pinned: 12
+  tomorrow
+  all
+    open: 20 due 2100-12-28 2/2, 17 due 2100-12-28 from 2100-12-28, 16 due 2100-12-31, 15 due 2100-12-29, 11 due 2100-12-31 from 2100-12-31 0/2 [2 from 2000-01-01, 13 due 2100-02-23], 9 due 2100-12-31 from 2100-12-28, 8 due 2100-12-31, 7 due 2100-12-31 from 2100-12-28 1/3 [1 due 2100-12-31, 3 due 2099-12-14], 6 due 2100-12-28 0/1 [23 from 2100-12-29], 5, 4 due 2100-12-31 from 2100-12-31, 0 due 2100-12-31
+    done: 20 due 2100-12-30 2/2, 12 due 2000-01-01 from 2000-01-01, 17 due 2100-12-31 from 2100-12-31, 7 due 2100-12-29 from 2100-12-29 1/3 [21 due 2100-12-31], 0, 14 due 2100-12-31
+  Event 0
+    new: [Some("2100-12-30"), None]
+  Event 1
+    open: 17 due 2100-12-28 from 2100-12-28 during, 6 due 2100-12-28 before 0/1 [23 from 2100-12-29], 1 due 2100-12-31 before in 7
+    done: 17 due 2100-12-31 from 2100-12-31
+    new: [Some("2100-12-30"), None]
+  Event 2
+  Event 3
+    open: 17 due 2100-12-28 from 2100-12-28 during, 6 due 2100-12-28 start_day 0/1 [23 from 2100-12-29], 5 after, 1 due 2100-12-31 during in 7
+    done: 17 due 2100-12-31 from 2100-12-31
+    new: [Some("2100-12-28"), None]
+  Event 4
+    open: 17 due 2100-12-28 from 2100-12-28 start_day, 9 due 2100-12-31 from 2100-12-28 after, 6 due 2100-12-28 after 0/1 [23 from 2100-12-29], 4 due 2100-12-31 from 2100-12-31 start_day
+    done: 17 due 2100-12-31 from 2100-12-31
+    new: [Some("2100-12-30"), None]
+  Event 5
+    new: [Some("2100-12-27"), None]
+  Event 6
+    open: 16 due 2100-12-31 before, 13 due 2100-02-23 before in 11, 6 due 2100-12-28 start_day 0/1 [23 from 2100-12-29]
+    done: 17 due 2100-12-31 from 2100-12-31, 0
+    new: [Some("2100-12-27"), None]
+  Event 7
+    new: [Some("2100-12-30"), None]
+  Event 8
+    new: [Some("2100-12-29"), None]
+  Event 9
+  View 0
+  View 1
+    open: 17 due 2100-12-28 from 2100-12-28, 15 due 2100-12-29, 11 due 2100-12-31 from 2100-12-31 0/2 [2 from 2000-01-01, 13 due 2100-02-23], 7 due 2100-12-31 from 2100-12-28 1/3 [1 due 2100-12-31, 3 due 2099-12-14], 6 due 2100-12-28 0/1 [23 from 2100-12-29], 5, 4 due 2100-12-31 from 2100-12-31, 0 due 2100-12-31
+    done: 17 due 2100-12-31 from 2100-12-31, 7 due 2100-12-29 from 2100-12-29 1/3 [21 due 2100-12-31], 0
+  View 2
+    open: 11 due 2100-12-31 from 2100-12-31 0/2 [2 from 2000-01-01, 13 due 2100-02-23], 4 due 2100-12-31 from 2100-12-31
+    done: 17 due 2100-12-31 from 2100-12-31
+  View 3
+    open: 17 due 2100-12-28 from 2100-12-28, 16 due 2100-12-31, 15 due 2100-12-29, 11 due 2100-12-31 from 2100-12-31 0/2 [2 from 2000-01-01, 13 due 2100-02-23], 9 due 2100-12-31 from 2100-12-28, 8 due 2100-12-31, 7 due 2100-12-31 from 2100-12-28 1/3 [1 due 2100-12-31, 3 due 2099-12-14], 6 due 2100-12-28 0/1 [23 from 2100-12-29], 5, 4 due 2100-12-31 from 2100-12-31, 0 due 2100-12-31
+    done: 17 due 2100-12-31 from 2100-12-31, 0, 21 due 2100-12-31 in 7, 14 due 2100-12-31
+  View 4
+    open: 16 due 2100-12-31, 11 due 2100-12-31 from 2100-12-31 0/2 [2 from 2000-01-01, 13 due 2100-02-23], 9 due 2100-12-31 from 2100-12-28, 8 due 2100-12-31, 7 due 2100-12-31 from 2100-12-28 1/3 [1 due 2100-12-31, 3 due 2099-12-14], 4 due 2100-12-31 from 2100-12-31, 0 due 2100-12-31
+    done: 17 due 2100-12-31 from 2100-12-31, 21 due 2100-12-31 in 7, 14 due 2100-12-31
+  View 5
+  View 6
+    open: 11 due 2100-12-31 from 2100-12-31 0/2 [2 from 2000-01-01, 13 due 2100-02-23], 6 due 2100-12-28 0/1 [23 from 2100-12-29], 4 due 2100-12-31 from 2100-12-31
+    done: 17 due 2100-12-31 from 2100-12-31
+  View 7
+    open: 0 due 2100-12-31
+  tag -y
+    open: 0 due 2100-12-31
+    done: 0
+  tag 9
+    open: 6 due 2100-12-28 0/1 [23 from 2100-12-29]
+  tag A_b
+  tag Ab/a
+    open: 17 due 2100-12-28 from 2100-12-28, 1 due 2100-12-31 in 7
+    done: 17 due 2100-12-31 from 2100-12-31
+  tag _x
+    open: 15 due 2100-12-29, 0 due 2100-12-31
+    done: 0
+  tag a
+    open: 9 due 2100-12-31 from 2100-12-28, 6 due 2100-12-28 0/1 [23 from 2100-12-29], 4 due 2100-12-31 from 2100-12-31, 0 due 2100-12-31
+    done: 0
+    sub tags: a/b, a/b/c, a/b/ö, a/B_c, a/bc
+  tag a/B_c
+    open: 6 due 2100-12-28 0/1 [23 from 2100-12-29], 0 due 2100-12-31
+    done: 0
+  tag a/b
+    open: 9 due 2100-12-31 from 2100-12-28, 6 due 2100-12-28 0/1 [23 from 2100-12-29], 4 due 2100-12-31 from 2100-12-31
+    sub tags: a/b/c, a/b/ö
+  tag a/b/c
+  tag a/b/ö
+    open: 6 due 2100-12-28 0/1 [23 from 2100-12-29]
+  tag a/bc
+    open: 0 due 2100-12-31
+    done: 0
+  tag a0
+    open: 15 due 2100-12-29, 5, 0 due 2100-12-31
+    done: 0
+  tag ab
+    open: 17 due 2100-12-28 from 2100-12-28, 6 due 2100-12-28 0/1 [23 from 2100-12-29], 1 due 2100-12-31 in 7
+    done: 17 due 2100-12-31 from 2100-12-31
+    sub tags: Ab/a
+  tag zz
+    open: 0 due 2100-12-31
+    done: 0
+    sub tags: zz/a
+  tag zz/a
+    open: 0 due 2100-12-31
+    done: 0
+  tag Ärende
+    open: 17 due 2100-12-28 from 2100-12-28, 16 due 2100-12-31, 13 due 2100-02-23 in 11, 6 due 2100-12-28 0/1 [23 from 2100-12-29], 0 due 2100-12-31
+    done: 17 due 2100-12-31 from 2100-12-31, 0
+    sub tags: Ärende/x, Ärende/x/y
+  tag Ärende/x
+    open: 17 due 2100-12-28 from 2100-12-28, 13 due 2100-02-23 in 11
+    done: 17 due 2100-12-31 from 2100-12-31
+    sub tags: Ärende/x/y
+  tag Ärende/x/y
+    open: 17 due 2100-12-28 from 2100-12-28
+    done: 17 due 2100-12-31 from 2100-12-31
+  tag ÖLA
+    open: 0 due 2100-12-31
+    done: 0
+  tag öl
+    open: 7 due 2100-12-31 from 2100-12-28 1/3 [1 due 2100-12-31, 3 due 2099-12-14], 6 due 2100-12-28 0/1 [23 from 2100-12-29], 5
+    done: 7 due 2100-12-29 from 2100-12-29 1/3 [21 due 2100-12-31]
+    sub tags: öl/Ål
+  tag öl/Ål
+    open: 6 due 2100-12-28 0/1 [23 from 2100-12-29], 5, 1 due 2100-12-31 in 7
+  tag ΟΔΟΣ
+    open: 6 due 2100-12-28 0/1 [23 from 2100-12-29], 1 due 2100-12-31 in 7, 0 due 2100-12-31
+    done: 0, 21 due 2100-12-31 in 7, 14 due 2100-12-31

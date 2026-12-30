@@ -2,7 +2,7 @@
 //! `save_task_template` and the `sub` lines of `save_event_template` through the
 //! real router (status and error codes, JSON), the TK008/EV002 guards with subtask
 //! payloads (TK015-A4: Origin, session, nothing written), and the Templates page.
-//! Database rules are in `../template_subtasks.rs`.
+//! The rules of the data are in `../template_subtasks.rs`.
 
 use crate::auth::tests::data::{
     NOW, add, add_subtask, create_event, insert_tag, link, save_event_template, save_task_template,

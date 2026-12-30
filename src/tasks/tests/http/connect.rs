@@ -2,7 +2,7 @@
 //! `list_parent_candidates` through the real router (Origin, session, status
 //! codes, JSON answers, nothing written on errors, parallel calls), and the
 //! server-rendered hooks of dragging (the drag handle on active rows only, no tab
-//! stop, no handle in attributes, no drop zone). Database rules are in
+//! stop, no handle in attributes, no drop zone). The rules of the data are in
 //! `tests/connect.rs`; dragging itself is tested by `scripts/browser-test.py`.
 
 use crate::auth::tests::data::{

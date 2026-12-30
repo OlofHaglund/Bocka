@@ -1,48 +1,36 @@
-//! The same data with and without SQL: a [`Change`] is made on both, and both must give the
-//! same answer or error and have the same data afterwards. New records get other handles, so
-//! those are compared by title or name.
+//! What the owner does, step by step: a [`Change`] names tasks, tags and the rest by title or
+//! name. After each one the changed book must be the same as what was saved and is read
+//! again, and [`assert_valid`] must hold.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Debug,
+};
 
-use serde_json::Value;
-use sqlx::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
+use serde::{Serialize, de::DeserializeOwned};
 
 use super::{
     super::{
         super::{
-            action_store, completed,
-            custom_views::ViewForm,
-            delay, delete, edit,
             error::TaskError,
-            event_store,
             events::EventForm,
-            list, phase_store, pin_store,
             recurrence::RecurFields,
-            service::{self, Check, InEvent, NewTask, create_in_event},
-            subtask_store, tag_edit, tag_store,
             tags::{ancestor_names, name_key},
-            template_store,
             templates::EventTemplateForm,
-            timer_store, view_store,
             views::View,
         },
-        Book, Moment,
-        records::{
-            CreatedBy, CustomView, Event, EventTemplate, Notification, Task, TaskTemplate,
-            TitleChange,
-        },
+        Book, Moment, Records,
+        create::{InEvent, NewTask},
+        records::{Notification, Task},
         reminders::Fired,
         zone::Zone,
     },
-    book_of,
     forms::{EventValues, PlanValues, TemplateValues, ViewValues},
-    mirror, moment,
+    moment,
 };
 use crate::{
-    backup::{self, check::Checked, export::Exported, import::Counts},
-    clock::SECOND,
-    reminders::{outbox, scheduler, sender::RecordingPush, store},
-    storage::{Write, file::Storage, memory::Memory},
+    backup::{self, check::Checked},
+    storage::memory::Memory,
 };
 
 /// Calls `work` with the request values of a new task.
@@ -309,93 +297,70 @@ impl Names {
     }
 }
 
-/// Everything in a book, readable and without what differs on purpose: handles, and the
-/// microseconds between records created at the same moment. Of a task that an action made
-/// only the check that made it is compared, and deleted tasks not at all: with SQL both are
-/// kept in another form.
-fn contents(book: &Book, names: &Names) -> BTreeSet<String> {
-    let named = |ids: &[String]| ids.iter().map(|id| names.name(id)).collect::<BTreeSet<_>>();
-    let mut out = BTreeSet::new();
-    for (id, task) in book.tasks.iter() {
-        let phases = task
-            .phases
-            .iter()
-            .map(|(event, phase)| (names.name(event), *phase));
-        let change = |change: &TitleChange| TitleChange {
-            undone_with: names.name(&change.undone_with),
-            ..change.clone()
-        };
-        let created_by = |by: &CreatedBy| CreatedBy {
-            undone_with: names.name(&by.undone_with),
-            as_created: Box::default(),
-        };
-        let task = Task {
-            created_at: task.created_at / SECOND,
-            parent: task.parent.as_ref().map(|parent| names.name(parent)),
-            tags: named(&task.tags).into_iter().collect(),
-            phases: phases.collect(),
-            title_change: task.title_change.as_ref().map(change),
-            created_by: task.created_by.as_ref().map(created_by),
-            ..task.clone()
-        };
-        out.insert(format!("{}: {task:?}", names.name(id)));
-    }
-    for (_, tag) in book.tags.iter() {
-        let (at, pinned) = (tag.created_at / SECOND, tag.pinned_at.is_some());
-        out.insert(format!("tag {} {at} {pinned}", tag.name));
-    }
-    let sorted = |ids: &[String]| named(ids).into_iter().collect::<Vec<_>>();
-    let view = |(_, view): (_, &CustomView)| CustomView {
-        tags: sorted(&view.tags),
-        created_at: view.created_at / SECOND,
-        pinned_at: view.pinned_at.map(|at| at / SECOND),
-        ..view.clone()
-    };
-    out.extend(book.views.iter().map(view).map(text));
-    let event = |(_, event): (_, &Event)| Event {
-        tags: sorted(&event.tags),
-        paused: sorted(&event.paused),
-        created_at: event.created_at / SECOND,
-        pinned_at: event.pinned_at.map(|at| at / SECOND),
-        ..event.clone()
-    };
-    out.extend(book.events.iter().map(event).map(text));
-    for (id, template) in book.task_templates.iter() {
-        let template = TaskTemplate {
-            created_at: template.created_at / SECOND,
-            ..template.clone()
-        };
-        out.insert(format!("{}: {template:?}", names.name(id)));
-    }
-    let plan = |(_, plan): (_, &EventTemplate)| EventTemplate {
-        tags: sorted(&plan.tags),
-        paused: sorted(&plan.paused),
-        created_at: plan.created_at / SECOND,
-        ..plan.clone()
-    };
-    out.extend(book.event_templates.iter().map(plan).map(text));
-    for (id, notification) in book.notifications.iter() {
-        out.insert(format!("{} {notification:?}", names.name(id)));
-    }
-    out.insert(format!("{:?}", book.settings()));
-    out
+/// The records of one kind as text, the handle and what it has.
+fn records<R: Debug + Serialize + DeserializeOwned>(
+    records: &Records<R>,
+    what: &str,
+) -> Vec<String> {
+    let line = |(id, record): (&str, &R)| format!("{what} {id}: {record:?}");
+    records.iter().map(line).collect()
 }
 
-/// Checks that no record names a task, tag or event that is gone. Only the picture of how a
-/// task of an action looked at first may have old tags: that task was changed since, so it
-/// stays.
-pub fn assert_nothing_is_gone(book: &Book) {
+/// Everything in a book, readable.
+pub fn contents(book: &Book) -> Vec<String> {
+    let mut all = records(&book.tasks, "task");
+    all.extend(records(&book.tags, "tag"));
+    all.extend(records(&book.views, "view"));
+    all.extend(records(&book.events, "event"));
+    all.extend(records(&book.task_templates, "task template"));
+    all.extend(records(&book.event_templates, "event template"));
+    all.extend(records(&book.deleted_tasks, "deleted"));
+    all.extend(records(&book.notifications, "notification"));
+    all.push(format!("{:?}", book.settings()));
+    all
+}
+
+/// Checks that two books have the same contents, and shows only what differs.
+pub fn assert_same(one: &Book, other: &Book, what: &str) {
+    let (one, other) = (contents(one), contents(other));
+    let only = |some: &[String], others: &[String]| -> Vec<String> {
+        let others: BTreeSet<&String> = others.iter().collect();
+        some.iter()
+            .filter(|line| !others.contains(line))
+            .cloned()
+            .collect()
+    };
+    let (first, second) = (only(&one, &other), only(&other, &one));
+    assert!(
+        first.is_empty() && second.is_empty(),
+        "{what}\nonly in the first: {first:#?}\nonly in the second: {second:#?}"
+    );
+}
+
+/// Checks that no record names a task, tag or event that is gone, and that every record keeps
+/// to the rules that each change has to keep. Only the picture of how a task of an action
+/// looked at first may have old tags: that task was changed since, so it stays.
+pub fn assert_valid(book: &Book) {
     let has_task = |id: &String| assert!(book.tasks.get(id).is_some(), "a task that is gone");
     let has_tag = |id: &String| assert!(book.tags.get(id).is_some(), "a tag that is gone");
+    let mut subtasks: BTreeMap<&String, usize> = BTreeMap::new();
     for (id, task) in book.tasks.iter() {
         task.tags.iter().for_each(has_tag);
         let unique: BTreeSet<_> = task.tags.iter().collect();
         assert_eq!(unique.len(), task.tags.len());
+        assert!(task.tags.len() <= 10, "too many tags: {task:?}");
+        assert!(
+            task.start.is_none() || task.due.is_none() || task.start <= task.due,
+            "starts after it is due: {task:?}"
+        );
+        assert!(task.repeat.is_none() || task.due.is_some(), "{task:?}");
+        assert!(task.remind_at.is_none() || task.due.is_some(), "{task:?}");
         if let Some(parent) = &task.parent {
             has_task(parent);
             assert_ne!(parent, id);
             assert_eq!(book.tasks.get(parent).unwrap().parent, None);
             assert_eq!(task.repeat, None);
+            *subtasks.entry(parent).or_default() += 1;
         }
         for event in task.phases.keys() {
             assert!(book.events.get(event).is_some(), "an event that is gone");
@@ -407,128 +372,100 @@ pub fn assert_nothing_is_gone(book: &Book) {
             has_task(&by.undone_with);
         }
     }
+    assert!(subtasks.values().all(|count| *count <= 50));
+    assert!(book.tasks.len() <= 2000 && book.tags.len() <= 100);
+    assert!(book.views.len() <= 20 && book.events.len() <= 100);
+    assert!(book.task_templates.len() <= 100 && book.event_templates.len() <= 20);
+    let mut keys = BTreeSet::new();
     for (_, tag) in book.tags.iter() {
+        assert!(keys.insert(name_key(&tag.name)), "two tags {}", tag.name);
         for parent in ancestor_names(&tag.name) {
             let key = name_key(parent);
             assert!(book.tag_by_key(&key).is_some(), "a parent that is gone");
         }
     }
+    let mut names = BTreeSet::new();
     for (_, event) in book.events.iter() {
         event.paused.iter().for_each(has_task);
         event.tags.iter().for_each(has_tag);
+        assert!(event.start <= event.end && !event.tags.is_empty());
+        assert!(names.insert(name_key(&event.name)), "{}", event.name);
     }
     for (_, view) in book.views.iter() {
         view.tags.iter().for_each(has_tag);
+        assert!(names.insert(name_key(&view.name)), "{}", view.name);
     }
+    let mut names = BTreeSet::new();
     for (_, template) in book.event_templates.iter() {
         template.paused.iter().for_each(has_task);
         template.tags.iter().for_each(has_tag);
+        assert!(names.insert(name_key(&template.name)), "{}", template.name);
     }
     for (id, _) in book.notifications.iter() {
         has_task(&id.to_owned());
     }
 }
 
-/// Connects to the database of `pool` with a clock that stands at `now`: `clock_timestamp()` and
-/// `now()` are found in another schema first. For what takes no time with SQL.
-pub async fn with_clock(pool: &PgPool, now: i64) -> PgPool {
-    let sql = format!(
-        "CREATE SCHEMA IF NOT EXISTS test_clock;
-         CREATE OR REPLACE FUNCTION test_clock.clock_timestamp() RETURNS timestamptz
-             LANGUAGE sql STABLE AS 'SELECT to_timestamp({now})';
-         CREATE OR REPLACE FUNCTION test_clock.now() RETURNS timestamptz
-             LANGUAGE sql STABLE AS 'SELECT to_timestamp({now})'"
-    );
-    sqlx::raw_sql(AssertSqlSafe(sql))
-        .execute(pool)
-        .await
-        .unwrap();
-    let options = (*pool.connect_options()).clone();
-    let options = options.options([("search_path", "test_clock,public,pg_catalog")]);
-    let pool = PgPoolOptions::new().max_connections(1);
-    pool.connect_with(options).await.unwrap()
-}
-
-/// A storage with one device that push messages are sent to.
-async fn with_device() -> Storage {
-    let storage = Storage::in_memory();
-    let device = store::Stored {
-        p256dh: String::new(),
-        auth: String::new(),
-        saved_at: 0,
-        last_success_at: None,
-    };
-    let save = move |tx: &mut crate::storage::file::Writing| {
-        tx.put(&store::SUBSCRIPTIONS, "https://push.example/1", &device)
-    };
-    storage.write(save).await.unwrap();
-    storage
-}
-
-/// What was sent, in order, and how much was too old to be sent.
-fn sent(push: &RecordingPush, stale: u32) -> String {
-    let payloads: Vec<String> = push.sent().into_iter().map(|sent| sent.payload).collect();
-    format!("{payloads:?}, too old: {stale}")
-}
-
-/// The handles in the backup file `json` replaced by names, and lists of names in the order of
-/// the alphabet.
-fn readable_file(json: &[u8], names: &Names) -> String {
-    fn sort(value: &mut Value) {
-        match value {
-            Value::Array(list) => {
-                list.iter_mut().for_each(sort);
-                if list.iter().all(Value::is_string) {
-                    list.sort_by_key(|text| text.as_str().map(str::to_owned));
-                }
-            }
-            Value::Object(fields) => {
-                for (key, value) in fields {
-                    // The order of these texts counts.
-                    if key != "subtasks" {
-                        sort(value);
-                    }
-                }
-            }
-            _ => {}
-        }
+/// Takes the tasks that don't repeat any more, out of those named by `is_named`, from what
+/// the events and event templates pause: a pause of them does nothing, so neither a backup
+/// file nor an undo has it (`design/backup-format.md`).
+pub fn forget_ended_pauses(book: &mut Book, is_named: impl Fn(&str) -> bool) {
+    let ended = |task: &Task| task.active_repeat().is_none();
+    let ended: BTreeSet<String> = book
+        .tasks
+        .iter()
+        .filter(|(id, task)| ended(task) && is_named(id))
+        .map(|(id, _)| id.to_owned())
+        .collect();
+    let events: Vec<String> = book.events.iter().map(|(id, _)| id.to_owned()).collect();
+    for id in events {
+        let event = book.events.get_mut(&id).unwrap();
+        event.paused.retain(|task| !ended.contains(task));
     }
-    let text = names.readable(std::str::from_utf8(json).unwrap());
-    let mut value: Value = serde_json::from_str(&text).unwrap();
-    sort(&mut value);
-    serde_json::to_string_pretty(&value).unwrap()
+    let plans = book.event_templates.iter();
+    let plans: Vec<String> = plans.map(|(id, _)| id.to_owned()).collect();
+    for id in plans {
+        let plan = book.event_templates.get_mut(&id).unwrap();
+        plan.paused.retain(|task| !ended.contains(task));
+    }
 }
 
-/// The same data with and without SQL.
-pub struct Pair<'a> {
-    pool: &'a PgPool,
+/// Counts every record as changed.
+fn mark_changed<R: Serialize + DeserializeOwned>(records: &mut Records<R>) {
+    let ids: Vec<String> = records.iter().map(|(id, _)| id.to_owned()).collect();
+    for id in ids {
+        records.get_mut(&id);
+    }
+}
+
+/// The saved records, and what the owner did with them.
+pub struct Steps {
     zone: Zone,
-    /// The records of the book.
+    /// The saved records.
     saved: Memory,
-    /// What is in the test database.
-    sql: Book,
-    /// The undo tokens of the deleted tasks: with SQL and in the book.
-    tokens: Vec<(String, String)>,
+    /// The undo tokens of the deleted tasks.
+    tokens: Vec<String>,
 }
 
-impl<'a> Pair<'a> {
-    /// The data that is in the test database now, for an owner in UTC.
-    pub async fn new(pool: &'a PgPool) -> Self {
-        Self::in_zone(pool, "UTC").await
+impl Steps {
+    /// Nothing yet, for an owner in UTC.
+    pub fn new() -> Self {
+        Self::in_zone("UTC")
     }
 
-    /// The data that is in the test database now, for an owner in `zone`.
-    pub async fn in_zone(pool: &'a PgPool, zone: &str) -> Self {
-        sqlx::query("UPDATE instance SET time_zone = $1")
-            .bind(zone)
-            .execute(pool)
-            .await
-            .unwrap();
-        let saved = mirror(pool).await;
+    /// Nothing yet, for an owner in `zone`.
+    pub fn in_zone(zone: &str) -> Self {
+        let mut book = Book::empty();
+        book.remember_zone(zone);
+        Self::with(&book, zone)
+    }
+
+    /// The data of `book`, for an owner in `zone`.
+    pub fn with(book: &Book, zone: &str) -> Self {
+        let mut saved = Memory::default();
+        book.save(&mut saved).unwrap();
         Self {
-            pool,
             zone: Zone::named(zone).unwrap(),
-            sql: Book::load(&saved).unwrap(),
             saved,
             tokens: Vec::new(),
         }
@@ -546,8 +483,7 @@ impl<'a> Pair<'a> {
         task.unwrap_or_else(|| panic!("no task {name}")).clone()
     }
 
-    /// Changes the book by hand, for what it can't do yet; the caller has done the same in the
-    /// test database.
+    /// Changes the book by hand.
     pub fn edit(&mut self, work: impl FnOnce(&mut Book)) {
         let mut book = self.book();
         work(&mut book);
@@ -564,447 +500,174 @@ impl<'a> Pair<'a> {
         moment(now, &self.zone)
     }
 
-    /// Runs `change` at `now` (seconds) on both, checks that the answers and the data are the
-    /// same and returns the answer: a readable text, or the error code.
-    pub async fn run(&mut self, change: &Change, now: i64) -> Result<String, &'static str> {
-        let unknown = "00000000-0000-4000-8000-000000000000".to_owned();
-        let tokens = match change {
-            Change::Undo(number) => self.tokens.get(*number).cloned(),
+    /// Runs `change` at `now` (seconds) and returns the answer: a readable text, or the error
+    /// code. Only without an error it is saved, as in the app.
+    pub fn run(&mut self, change: &Change, now: i64) -> Result<String, &'static str> {
+        let unknown = "00000000-0000-4000-8000-000000000000";
+        let token = match change {
+            Change::Undo(number) => self.tokens.get(*number).map(String::as_str),
             _ => None,
         };
-        let (sql_token, token) = tokens.unwrap_or((unknown.clone(), unknown));
-
-        let before = Names::of(&self.sql);
-        let sql = self.with_sql(&before, change, &sql_token, now).await;
-        self.sql = book_of(self.pool).await;
-        if matches!(change, Change::Undo(_)) && sql.is_ok() {
-            self.mark_reminders(&before, now).await;
-            self.sql = book_of(self.pool).await;
-        }
-        let sql_names = Names::of(&self.sql);
-
         let mut book = self.book();
         let names = Names::of(&book);
-        let new = with_book(&mut book, &names, change, &token, self.moment(now));
-        if new.is_ok() {
-            book.save(&mut self.saved).unwrap();
-        } else {
-            // Half a change may be in it.
-            book = self.book();
+        let token = token.unwrap_or(unknown);
+        let answer = with_book(&mut book, &names, change, token, self.moment(now));
+        let answer = answer.map_err(|e| e.code())?;
+        book.save(&mut self.saved).unwrap();
+        assert_same(&book, &self.book(), &format!("saved after {change:?}"));
+        assert_valid(&book);
+        if matches!(change, Change::Delete(_)) {
+            self.tokens.push(answer);
+            return Ok(String::new());
         }
-        let names = Names::of(&book);
-        let is_delete = matches!(change, Change::Delete(_));
-        let (sql, new) = match (sql, new) {
-            (Ok(sql), Ok(new)) if is_delete => {
-                self.tokens.push((sql, new));
-                (Ok(String::new()), Ok(String::new()))
-            }
-            (sql, new) => (
-                sql.map(|text| sql_names.readable(&text)),
-                new.map(|text| names.readable(&text)),
-            ),
-        };
-        let (sql, new) = (sql.map_err(|e| e.code()), new.map_err(|e| e.code()));
-        assert_eq!(sql, new, "{change:?} at {now}");
-
-        let (old, new) = (contents(&self.sql, &sql_names), contents(&book, &names));
-        let only_sql: Vec<_> = old.difference(&new).collect();
-        let only_new: Vec<_> = new.difference(&old).collect();
-        assert!(
-            only_sql.is_empty() && only_new.is_empty(),
-            "after {change:?} at {now} = {sql:?}\nonly with SQL: {only_sql:#?}\nonly in the book: {only_new:#?}"
-        );
-        assert_nothing_is_gone(&book);
-        sql
+        Ok(Names::of(&book).readable(&answer))
     }
 
-    /// [`Pair::run`] for a change that must succeed.
-    pub async fn done(&mut self, change: Change, now: i64) -> String {
-        let answer = self.run(&change, now).await;
+    /// [`Steps::run`] for a change that must succeed.
+    pub fn done(&mut self, change: Change, now: i64) -> String {
+        let answer = self.run(&change, now);
         answer.unwrap_or_else(|code| panic!("{code}: {change:?}"))
     }
 
-    /// Whether a reminder has passed when a task comes back is decided by the real clock with
-    /// SQL, which can't be set. This decides it again for the time `now` for the tasks that
-    /// were not there `before`, with the same expression. A parent tag that had to be made has
-    /// the real time as well; it is only set right where the test's time is long past.
-    async fn mark_reminders(&self, before: &Names, now: i64) {
-        let is_new = |id: &&str| !before.names.contains_key(*id);
-        let ids: Vec<&str> = self.sql.tasks.iter().map(|(id, _)| id).collect();
-        let ids: Vec<&str> = ids.into_iter().filter(is_new).collect();
-        assert!(!ids.is_empty());
-        sqlx::query(
-            "UPDATE tasks SET reminded_for =
-                    CASE WHEN ((due_date + remind_at) AT TIME ZONE
-                               (SELECT time_zone FROM instance WHERE id = 1)) <= to_timestamp($2)
-                         THEN due_date END
-              WHERE public_id = ANY($1::uuid[])",
-        )
-        .bind(&ids)
-        .bind(now as f64)
-        .execute(self.pool)
-        .await
-        .unwrap();
-        sqlx::query(
-            "UPDATE tags SET created_at = to_timestamp($1)
-              WHERE created_at > clock_timestamp() - interval '1 minute'
-                AND to_timestamp($1) < clock_timestamp() - interval '1 day'",
-        )
-        .bind(now as f64)
-        .execute(self.pool)
-        .await
-        .unwrap();
+    /// A copy, to try something that isn't part of the steps.
+    pub fn copy(&self) -> Self {
+        let mut book = self.book();
+        // Only what was changed is saved.
+        book.set_settings(book.settings());
+        mark_changed(&mut book.tasks);
+        mark_changed(&mut book.tags);
+        mark_changed(&mut book.views);
+        mark_changed(&mut book.events);
+        mark_changed(&mut book.task_templates);
+        mark_changed(&mut book.event_templates);
+        mark_changed(&mut book.deleted_tasks);
+        mark_changed(&mut book.notifications);
+        let copy = Self::with(&book, self.zone.name());
+        assert_same(&copy.book(), &self.book(), "a copy");
+        Self {
+            tokens: self.tokens.clone(),
+            ..copy
+        }
     }
 
-    /// Checks that both show the same list for `view`.
-    pub async fn check(&self, view: &str, now: i64) {
+    /// The titles in the list for `view`: the rows, each followed by its subtasks. Checks that
+    /// no task is in it twice, and that a list has at most 500.
+    pub fn list(&self, view: &str, now: i64) -> Vec<String> {
         let book = self.book();
-        let (sql_names, names) = (Names::of(&self.sql), Names::of(&book));
-        let sql = list::list(self.pool, sql_names.view(view), self.zone.name(), Some(now));
-        let sql = serde_json::to_string(&sql.await.unwrap()).unwrap();
-        let new = book.list(&names.view(view), self.moment(now));
-        let new = serde_json::to_string(&new).unwrap();
-        assert_same_text(&sql_names.readable(&sql), &names.readable(&new), view);
-    }
-
-    /// Checks that both show the same details of the tasks called `tasks`, the same timers
-    /// and the same completed tasks.
-    pub async fn check_details(&self, tasks: &[String], now: i64) {
-        let book = self.book();
-        let (sql_names, names) = (Names::of(&self.sql), Names::of(&book));
-        for task in tasks {
-            let sql = edit::get_detail(self.pool, &sql_names.id(task)).await;
-            let sql = sql_names.readable(&format!("{:?}", sql.unwrap()));
-            let new = format!("{:?}", book.get_detail(&names.id(task)).unwrap());
-            assert_eq!(sql, names.readable(&new));
+        let list = book.list(&Names::of(&book).view(view), self.moment(now));
+        for rows in [&list.active, &list.completed] {
+            let all = rows
+                .iter()
+                .flat_map(|row| [row].into_iter().chain(&row.subtasks));
+            let ids: Vec<&str> = all.map(|row| row.id.as_str()).collect();
+            let unique: BTreeSet<&&str> = ids.iter().collect();
+            assert!(unique.len() == ids.len() && ids.len() <= 500, "{view}");
         }
-        let sql = timer_store::status(self.pool, Some(now)).await.unwrap();
-        let new = book.timers(now * SECOND);
-        assert_same_text(
-            &sql_names.readable(&format!("{sql:?}")),
-            &names.readable(&format!("{new:?}")),
-            "timers",
-        );
-        let sql = completed::list(self.pool, self.zone.name(), Some(now)).await;
-        let new = book.completed_list(self.moment(now));
-        assert_same_text(
-            &sql_names.readable(&format!("{:?}", sql.unwrap())),
-            &names.readable(&format!("{new:?}")),
-            "completed tasks",
-        );
-        let sql = store::due_reminders(self.pool, Some(now)).await.unwrap();
-        let new = book.due_reminders(self.moment(now));
-        assert_same_text(
-            &sql_names.readable(&format!("{sql:?}")),
-            &names.readable(&format!("{new:?}")),
-            "reminders of the popup",
-        );
-    }
-
-    /// The backup files of both, made at `now`: with SQL and of the book.
-    pub async fn export(&self, now: i64) -> (Exported, Exported) {
-        let clock = with_clock(self.pool, now).await;
-        let sql = backup::export::export(&clock, self.zone.name()).await;
-        clock.close().await;
-        let new = backup::book::export(&self.book(), self.moment(now));
-        let (sql, new) = (sql.unwrap(), new.unwrap());
-        assert_eq!(sql.file_date, new.file_date);
-        assert_eq!(sql.tasks, new.tasks);
-        (sql, new)
-    }
-
-    /// Checks that both make the same backup file, apart from the handles.
-    pub async fn check_export(&self, now: i64) {
-        let (sql, new) = self.export(now).await;
-        let sql = readable_file(&sql.json, &Names::of(&self.sql));
-        let new = readable_file(&new.json, &Names::of(&self.book()));
-        assert_same_text(&sql, &new, "backup file");
-    }
-
-    /// Restores a checked file at `now` in both, and checks that the counts and the data are
-    /// the same. Returns the counts before and after.
-    pub async fn restore(&mut self, checked: &Checked, now: i64) -> (Counts, Counts) {
-        let clock = with_clock(self.pool, now).await;
-        let sql = backup::import::restore(&clock, checked).await.unwrap();
-        clock.close().await;
-        self.sql = book_of(self.pool).await;
-        let moment = moment(now, &self.zone);
-        let new = backup::book::restore(&mut self.saved, checked, moment).unwrap();
-        assert_eq!(sql, new);
-        let counts = new;
-        let book = self.book();
-        let sql = contents(&self.sql, &Names::of(&self.sql));
-        let new = contents(&book, &Names::of(&book));
-        let only_sql: Vec<_> = sql.difference(&new).collect();
-        let only_new: Vec<_> = new.difference(&sql).collect();
-        assert!(
-            only_sql.is_empty() && only_new.is_empty(),
-            "after a restore\nonly with SQL: {only_sql:#?}\nonly in the book: {only_new:#?}"
-        );
-        assert_nothing_is_gone(&book);
-        counts
-    }
-
-    /// Checks that the backup file of the book, restored in both, gives the same data, and that
-    /// both then make exactly that file again.
-    pub async fn check_restore(&mut self, now: i64) {
-        let (_, file) = self.export(now).await;
-        let parsed = backup::format::parse(&file.json).unwrap();
-        let checked = backup::check::check(&parsed, now);
-        let checked = checked.unwrap_or_else(|e| panic!("{e:?}"));
-        self.restore(&checked, now).await;
-        let (sql, new) = self.export(now).await;
-        let text = |json: &[u8]| String::from_utf8(json.to_owned()).unwrap();
-        assert_same_text(&text(&sql.json), &text(&file.json), "SQL after the restore");
-        assert_same_text(
-            &text(&file.json),
-            &text(&new.json),
-            "book after the restore",
-        );
-    }
-
-    /// Checks that both show the same for every view, event and tag in their dialogs, and the
-    /// same templates, tasks to choose from, repeating tasks and old events.
-    pub async fn check_dialogs(&self, now: i64) {
-        let (pool, zone, book) = (self.pool, self.zone.name(), self.book());
-        let (sql_names, names) = (Names::of(&self.sql), Names::of(&book));
-        let same = |sql: String, new: String, what: &str| {
-            assert_same_text(&sql_names.readable(&sql), &names.readable(&new), what);
-        };
-        for (_, view) in book.views.iter() {
-            let sql = view_store::get_view(pool, &sql_names.id(&view.name)).await;
-            let new = book.get_view(&names.id(&view.name));
-            same(text(sql.unwrap()), text(new.unwrap()), &view.name);
-        }
-        for (_, event) in book.events.iter() {
-            let sql = event_store::get_event(pool, &sql_names.id(&event.name)).await;
-            let new = book.get_event(&names.id(&event.name));
-            same(text(sql.unwrap()), text(new.unwrap()), &event.name);
-        }
-        for (_, tag) in book.tags.iter() {
-            let sql = tag_edit::tag_usage(pool, &sql_names.id(&tag.name)).await;
-            let new = book.tag_usage(&names.id(&tag.name));
-            same(text(sql.unwrap()), text(new.unwrap()), &tag.name);
-        }
-        let sql = template_store::list(pool).await.unwrap();
-        same(text(sql), text(book.templates()), "templates");
-        let sql = template_store::task_choices(pool).await.unwrap();
-        same(text(sql), text(book.task_choices()), "tasks to choose");
-        let sql = event_store::recurring_tasks(pool).await.unwrap();
-        same(text(sql), text(book.recurring_tasks()), "repeating tasks");
-        let sql = event_store::old_events(pool, zone, Some(now)).await;
-        let new = book.old_event_links(self.moment(now).today());
-        same(text(sql.unwrap()), text(new), "old events");
-    }
-
-    /// The change with SQL; the answer has handles.
-    async fn with_sql(
-        &self,
-        names: &Names,
-        change: &Change,
-        token: &str,
-        now: i64,
-    ) -> Result<String, TaskError> {
-        let (pool, zone, at) = (self.pool, self.zone.name(), Some(now));
-        let id = |name: &str| names.id(name);
-        let check = |completed, complete_subtasks, shown_due| Check {
-            completed,
-            complete_subtasks,
-            shown_due,
-            zone,
-        };
-        Ok(match change {
-            Change::Create(new) => {
-                let task = with_new_task!(names, new, |task, in_event| {
-                    create_in_event(pool, &task, &in_event, at).await?
-                });
-                sqlx::query_scalar("SELECT public_id::text FROM tasks WHERE id = $1")
-                    .bind(task)
-                    .fetch_one(pool)
-                    .await?
-            }
-            Change::AddTag(task, tag) => {
-                text(tag_store::add_task_tag(pool, &id(task), tag, at).await?)
-            }
-            Change::RemoveTag(task, tag) => {
-                text(tag_store::remove_task_tag(pool, &id(task), &id(tag)).await?)
-            }
-            Change::Subtask(parent, title) => {
-                text(subtask_store::create(pool, &id(parent), title, at).await?)
-            }
-            Change::SetParent(task, parent) => {
-                text(subtask_store::set_parent(pool, &id(task), &id(parent)).await?)
-            }
-            Change::Pin(view, pinned) => {
-                let view = names.view(view);
-                pin_store::set_pinned(pool, &view, *pinned).await?;
-                // SQL always takes the real time for a new pin.
-                let (table, id, was_pinned) = match &view {
-                    View::Tag(id) => ("tags", id, self.sql.tags.get(id).unwrap().pinned_at),
-                    View::Custom(id) => ("views", id, self.sql.views.get(id).unwrap().pinned_at),
-                    View::Event(id) => ("events", id, self.sql.events.get(id).unwrap().pinned_at),
-                    _ => return Ok(text(())),
-                };
-                if *pinned && was_pinned.is_none() {
-                    let sql = format!(
-                        "UPDATE {table} SET pinned_at = to_timestamp($1) WHERE public_id = $2::uuid"
-                    );
-                    let sql = sqlx::query(AssertSqlSafe(sql)).bind(now as f64).bind(id);
-                    sql.execute(pool).await?;
-                }
-                text(())
-            }
-            Change::Check(task, due, subtasks) => {
-                let check = check(true, *subtasks, due);
-                text(service::set_completed_with(pool, &id(task), &check, at).await?)
-            }
-            Change::Uncheck(task) => {
-                let check = check(false, false, "");
-                text(service::set_completed_with(pool, &id(task), &check, at).await?)
-            }
-            Change::Title(task, title) => {
-                text(edit::update_title(pool, &id(task), title, at).await?)
-            }
-            Change::Description(task, value) => {
-                text(edit::update_description(pool, &id(task), value).await?)
-            }
-            Change::Dates(task, new) => {
-                let (task, recur) = (id(task), new.recur());
-                text(
-                    edit::update_dates(pool, &task, &new.due, &new.start, &recur, new.remind)
-                        .await?,
-                )
-            }
-            Change::Actions(task, trigger, raw) => {
-                text(action_store::save(pool, &id(task), trigger, raw).await?)
-            }
-            Change::Phase(task, event, phase) => {
-                text(phase_store::set_phase(pool, &id(task), &id(event), phase).await?)
-            }
-            Change::Delay(task, to) => delay::delay_task(pool, &id(task), to, zone, at).await?,
-            Change::StartTimer(task, minutes) => {
-                text(timer_store::start(pool, &id(task), minutes, at).await?)
-            }
-            Change::StopTimer(task) => text(timer_store::stop(pool, &id(task)).await?),
-            Change::EndTimers => timer_store::run_due(pool, at).await?.to_string(),
-            Change::Delete(task) => {
-                let token = delete::delete_task(pool, &id(task)).await?;
-                // SQL always takes the real time here.
-                sqlx::query(
-                    "UPDATE deleted_tasks SET deleted_at = to_timestamp($2) WHERE token = $1::uuid",
-                )
-                .bind(&token)
-                .bind(now as f64)
-                .execute(pool)
-                .await?;
-                token
-            }
-            Change::Undo(_) => text(delete::undo_delete_task(pool, token, at).await?),
-            Change::Purge => delete::purge_expired(pool, at).await?.to_string(),
-            Change::Keep(keep) => text(completed::set_keep(pool, keep, at).await?),
-            Change::RemoveOld => completed::remove_old(pool, at).await?.to_string(),
-            Change::CreateView(view) => {
-                let create =
-                    async |form: ViewForm<'_>| view_store::create_view(pool, &form, at).await;
-                text(view.with(names, create).await?)
-            }
-            Change::UpdateView(view, new) => {
-                let id = id(view);
-                let update =
-                    async |form: ViewForm<'_>| view_store::update_view(pool, &id, &form).await;
-                text(new.with(names, update).await?)
-            }
-            Change::DeleteView(view) => text(view_store::delete_view(pool, &id(view)).await?),
-            Change::CreateEvent(event, template) => {
-                let template = id(template);
-                let create = async |form: EventForm<'_>| {
-                    event_store::create_event_from(pool, &form, Some(&template), at).await
-                };
-                text(event.with(names, create).await?)
-            }
-            Change::UpdateEvent(event, new) => {
-                let id = id(event);
-                let update = async |form: EventForm<'_>| {
-                    event_store::update_event(pool, &id, &form, at).await
-                };
-                text(new.with(names, update).await?)
-            }
-            Change::DeleteEvent(event) => {
-                text(event_store::delete_event_at(pool, &id(event), at).await?)
-            }
-            Change::DeleteOldEvents(events) => {
-                let events: Vec<String> = events.iter().map(|event| id(event)).collect();
-                let events = events.join(" ");
-                text(event_store::delete_old_events(pool, &events, zone, at).await?)
-            }
-            Change::SaveTaskTemplate(template, new) => {
-                let (id, form) = (id(template), new.form());
-                text(template_store::save_task_template(pool, &id, &form, at).await?)
-            }
-            Change::SaveEventTemplate(template, new) => {
-                let id = id(template);
-                let save = async |form: EventTemplateForm<'_>| {
-                    template_store::save_event_template(pool, &id, &form, at).await
-                };
-                text(new.with(names, save).await?)
-            }
-            Change::DeleteTemplate(template) => {
-                text(template_store::delete_template(pool, &id(template)).await?)
-            }
-            Change::UseTemplate(template) => {
-                let id = id(template);
-                let task = template_store::create_task_from_template(pool, &id, zone, at).await?;
-                sqlx::query_scalar("SELECT public_id::text FROM tasks WHERE id = $1")
-                    .bind(task)
-                    .fetch_one(pool)
-                    .await?
-            }
-            Change::SaveTask(task) => {
-                text(template_store::save_task_as_template(pool, &id(task), zone, at).await?)
-            }
-            Change::SaveEvent(event) => {
-                text(template_store::save_event_as_template(pool, &id(event), at).await?)
-            }
-            Change::RenameTag(tag, new) => text(tag_edit::rename_tag(pool, &id(tag), new).await?),
-            Change::DeleteTag(tag, confirmed) => {
-                let confirmed: Vec<String> = confirmed.iter().map(|name| id(name)).collect();
-                let clock = with_clock(pool, now).await;
-                let gone = tag_edit::delete_tag(&clock, &id(tag), &confirmed.join(" ")).await;
-                clock.close().await;
-                names.all(gone?)
-            }
-            Change::Remind => {
-                let push = RecordingPush::new();
-                let report = scheduler::run_once(pool, &with_device().await, &push, at).await?;
-                assert_eq!(report.skipped + report.failed, 0);
-                sent(&push, report.stale)
-            }
-            Change::Notify => {
-                let push = RecordingPush::new();
-                let report = outbox::send_waiting(pool, &with_device().await, &push, at).await?;
-                assert_eq!(report.failed, 0);
-                sent(&push, report.stale)
-            }
+        let rows = list.active.into_iter();
+        rows.flat_map(|row| {
+            let subtasks = row.subtasks.into_iter().map(|task| task.title);
+            [row.title].into_iter().chain(subtasks).collect::<Vec<_>>()
         })
+        .collect()
     }
-}
 
-/// Checks that two long texts are the same, and shows only where they begin to differ.
-fn assert_same_text(sql: &str, book: &str, what: &str) {
-    let same = sql.chars().zip(book.chars()).take_while(|(a, b)| a == b);
-    let same = same.count();
-    let near = |text: &str| -> String {
-        text.chars()
-            .skip(same.saturating_sub(150))
-            .take(500)
-            .collect()
-    };
-    assert!(
-        sql == book,
-        "{what}\nwith SQL: {}\nin the book: {}",
-        near(sql),
-        near(book)
-    );
+    /// The backup file, made at `now`.
+    pub fn export(&self, now: i64) -> Vec<u8> {
+        backup::book::export(&self.book(), self.moment(now))
+            .unwrap()
+            .json
+    }
+
+    /// Restores a checked file at `now`. Returns the numbers of tasks, tags, views and events
+    /// before and after.
+    pub fn restore(&mut self, checked: &Checked, now: i64) -> ([usize; 4], [usize; 4]) {
+        let moment = moment(now, &self.zone);
+        let restored = backup::book::restore(&mut self.saved, checked, moment);
+        let (before, after) = restored.unwrap();
+        assert_valid(&self.book());
+        (
+            [before.tasks, before.tags, before.views, before.events],
+            [after.tasks, after.tags, after.views, after.events],
+        )
+    }
+
+    /// Checks that the backup file gives the same data when it is restored, apart from what is
+    /// not in a file, and then makes exactly that file again.
+    pub fn check_restore(&mut self, now: i64) {
+        let file = self.export(now);
+        let parsed = backup::format::parse(&file).unwrap();
+        let checked = backup::check::check(&parsed, now);
+        let mut before = self.book();
+        self.restore(&checked.unwrap_or_else(|e| panic!("{e:?}")), now);
+        let ids = |ids: Vec<&str>| ids.into_iter().map(str::to_owned).collect::<Vec<_>>();
+        for id in ids(before.tasks.iter().map(|(id, _)| id).collect()) {
+            let restored = self.book();
+            let restored = restored.tasks.get(&id).unwrap();
+            let task = before.tasks.get_mut(&id).unwrap();
+            // A file has no running timers and nothing of the check that can be undone. Which
+            // reminders are still to come is decided anew.
+            *task = Task {
+                reminded_for: restored.reminded_for,
+                created_by: None,
+                title_change: None,
+                ..task.at_rest()
+            };
+        }
+        for id in ids(before.deleted_tasks.iter().map(|(id, _)| id).collect()) {
+            before.deleted_tasks.remove(&id);
+        }
+        for id in ids(before.notifications.iter().map(|(id, _)| id).collect()) {
+            before.notifications.remove(&id);
+        }
+        forget_ended_pauses(&mut before, |_| true);
+        assert_same(&before, &self.book(), "after a restore");
+        let text = |json: &[u8]| String::from_utf8(json.to_owned()).unwrap();
+        assert_eq!(text(&self.export(now)), text(&file));
+    }
+
+    /// Opens every task and dialog, and checks what they show with the records.
+    pub fn check_dialogs(&self, now: i64) {
+        let book = self.book();
+        for (id, task) in book.tasks.iter() {
+            let shown = book.get_detail(id).unwrap();
+            assert_eq!(shown.title, task.title);
+            assert_eq!(shown.tags.len(), task.tags.len());
+            let subtasks = book.tasks.iter();
+            let subtasks = subtasks.filter(|(_, other)| other.parent.as_deref() == Some(id));
+            assert_eq!(shown.subtasks.len(), subtasks.count());
+        }
+        for (id, view) in book.views.iter() {
+            let shown = book.get_view(id).unwrap();
+            assert_eq!(
+                (shown.name, shown.tags.len()),
+                (view.name.clone(), view.tags.len())
+            );
+        }
+        for (id, event) in book.events.iter() {
+            let shown = book.get_event(id).unwrap();
+            assert_eq!(
+                (shown.name, shown.tags.len()),
+                (event.name.clone(), event.tags.len())
+            );
+        }
+        for (id, tag) in book.tags.iter() {
+            let family = |id: &String| {
+                let name = name_key(&book.tags.get(id).unwrap().name);
+                let own = name_key(&tag.name);
+                name == own || name.starts_with(&format!("{own}/"))
+            };
+            let tasks = book.tasks.iter();
+            let tasks = tasks.filter(|(_, task)| task.tags.iter().any(family));
+            assert_eq!(book.tag_usage(id).unwrap().tasks as usize, tasks.count());
+        }
+        let templates = book.templates();
+        assert_eq!(templates.tasks.len(), book.task_templates.len());
+        assert_eq!(templates.events.len(), book.event_templates.len());
+        let today = self.moment(now).today();
+        for old in book.old_event_links(today) {
+            assert!(book.events.get(&old.id).unwrap().end < today);
+        }
+    }
 }
 
 /// An answer as text.
@@ -1051,17 +714,17 @@ fn with_book(
         Change::Purge => book.purge_deleted(at).to_string(),
         Change::Keep(keep) => text(book.set_keep_completed(keep, at)?),
         Change::RemoveOld => book.remove_old_completed(at).to_string(),
-        Change::CreateView(view) => text(view.with_now(names, |form| book.create_view(&form, at))?),
+        Change::CreateView(view) => text(view.with(names, |form| book.create_view(&form, at))?),
         Change::UpdateView(view, new) => {
-            text(new.with_now(names, |form| book.update_view(&id(view), &form))?)
+            text(new.with(names, |form| book.update_view(&id(view), &form))?)
         }
         Change::DeleteView(view) => text(book.delete_view(&id(view))?),
         Change::CreateEvent(event, template) => {
             let create = |form: EventForm<'_>| book.create_event(&form, &id(template), now);
-            text(event.with_now(names, create)?)
+            text(event.with(names, create)?)
         }
         Change::UpdateEvent(event, new) => {
-            text(new.with_now(names, |form| book.update_event(&id(event), &form, now))?)
+            text(new.with(names, |form| book.update_event(&id(event), &form, now))?)
         }
         Change::DeleteEvent(event) => text(book.delete_event(&id(event), now)?),
         Change::DeleteOldEvents(events) => {
@@ -1074,7 +737,7 @@ fn with_book(
         Change::SaveEventTemplate(template, new) => {
             let save =
                 |form: EventTemplateForm<'_>| book.save_event_template(&id(template), &form, at);
-            text(new.with_now(names, save)?)
+            text(new.with(names, save)?)
         }
         Change::DeleteTemplate(template) => text(book.delete_template(&id(template))?),
         Change::UseTemplate(template) => book.create_task_from_template(&id(template), now)?,

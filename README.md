@@ -124,14 +124,14 @@ The data is in the file `bocka.redb`. The first build takes several minutes.
 Run the checks. Build once first (`cargo leptos build`), and again after changes in `public/`: some tests read the built files in `target/site`.
 
 ```bash
-scripts/db.sh test                           # all tests, with a temporary database in memory
+cargo test --features ssr                    # all tests
 cargo clippy --features ssr --all-targets
 cargo clippy --lib --features hydrate --target wasm32-unknown-unknown
 cargo fmt --check
 cargo leptos build                           # catches errors clippy misses
 ```
 
-Some older tests still compare with Postgres, which the app itself no longer uses: `scripts/db.sh test` starts one of its own and removes it afterwards. Add a name to run some of the tests: `scripts/db.sh test tasks::tests::tags`.
+Add a name to run some of the tests: `cargo test --features ssr tasks::tests::tags`.
 
 Test the app in a real browser (Firefox, without a window). It needs the guide (`scripts/docs.sh`) and a current `cargo leptos build`, and takes about three minutes.
 

@@ -1,7 +1,7 @@
 //! HTTP tests for events (EV001): `create_event` and `list_recurring_tasks`
 //! through the real router (session, Origin, status codes, limits), the event
 //! page (pane, header, markers, prefill, unknown handles) and the escaping of the
-//! event name. Database-level rules are in `events.rs`.
+//! event name. The rules of the data are in `events.rs`.
 
 use crate::auth::tests::data::{
     NOW, UNKNOWN, add, create, create_event, create_view, due_of, insert_tag, link, one_event,
@@ -79,7 +79,7 @@ async fn direct_event(storage: &Storage, name: &str, tag: &str, k: i64) -> Strin
 }
 
 /// EV001: `create_event` returns the event as JSON (id, name, dates, paused), it is
-/// stored with its tags and pauses, no database ids leak, and the page opens.
+/// stored with its tags and pauses, no internal ids leak, and the page opens.
 #[tokio::test]
 async fn create_event_returns_the_link_and_stores_it() {
     let storage = Storage::in_memory();

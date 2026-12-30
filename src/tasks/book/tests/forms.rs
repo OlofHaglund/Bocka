@@ -41,13 +41,7 @@ impl ViewValues {
     }
 
     /// Calls `work` with the form.
-    pub async fn with<T>(&self, names: &Names, work: impl AsyncFnOnce(ViewForm<'_>) -> T) -> T {
-        let tags = handles(names, &self.tags);
-        work(self.form(&tags)).await
-    }
-
-    /// Calls `work` with the form.
-    pub fn with_now<T>(&self, names: &Names, work: impl FnOnce(ViewForm<'_>) -> T) -> T {
+    pub fn with<T>(&self, names: &Names, work: impl FnOnce(ViewForm<'_>) -> T) -> T {
         work(self.form(&handles(names, &self.tags)))
     }
 
@@ -90,13 +84,7 @@ impl EventValues {
     }
 
     /// Calls `work` with the form.
-    pub async fn with<T>(&self, names: &Names, work: impl AsyncFnOnce(EventForm<'_>) -> T) -> T {
-        let (tags, pauses) = (handles(names, &self.tags), handles(names, &self.pauses));
-        work(self.form(&tags, &pauses)).await
-    }
-
-    /// Calls `work` with the form.
-    pub fn with_now<T>(&self, names: &Names, work: impl FnOnce(EventForm<'_>) -> T) -> T {
+    pub fn with<T>(&self, names: &Names, work: impl FnOnce(EventForm<'_>) -> T) -> T {
         let (tags, pauses) = (handles(names, &self.tags), handles(names, &self.pauses));
         work(self.form(&tags, &pauses))
     }
@@ -172,17 +160,7 @@ impl PlanValues {
     }
 
     /// Calls `work` with the form.
-    pub async fn with<T>(
-        &self,
-        names: &Names,
-        work: impl AsyncFnOnce(EventTemplateForm<'_>) -> T,
-    ) -> T {
-        let (tags, pauses) = (handles(names, &self.tags), handles(names, &self.pauses));
-        work(self.form(&tags, &pauses)).await
-    }
-
-    /// Calls `work` with the form.
-    pub fn with_now<T>(&self, names: &Names, work: impl FnOnce(EventTemplateForm<'_>) -> T) -> T {
+    pub fn with<T>(&self, names: &Names, work: impl FnOnce(EventTemplateForm<'_>) -> T) -> T {
         let (tags, pauses) = (handles(names, &self.tags), handles(names, &self.pauses));
         work(self.form(&tags, &pauses))
     }

@@ -3,13 +3,15 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Serialize, de::DeserializeOwned};
+
 use crate::{
     clock::{self, DAY, MINUTE, SECOND},
     storage::{ReadText as _, StorageError, file::Storage},
     tasks::{
         book::create::NewTask,
         book::{
-            Book, Moment, new_handle,
+            Book, Moment, Records, new_handle,
             records::{
                 CustomView, DELETED_TASKS, EVENT_TEMPLATES, EVENTS, Event, NOTIFICATIONS, Repeat,
                 TAGS, TASK_TEMPLATES, TASKS, Tag, Task, VIEWS,
@@ -46,6 +48,40 @@ pub(crate) async fn look<T: Send + 'static>(
 ) -> T {
     let seen = crate::tasks::book::read(storage, |book| Ok(work(book)));
     seen.await.unwrap()
+}
+
+/// Removes the records of one kind that `which` picks, without a trace and without looking
+/// after what refers to them.
+pub(crate) async fn remove_rows<R: Serialize + DeserializeOwned + 'static>(
+    storage: &Storage,
+    rows: fn(&mut Book) -> &mut Records<R>,
+    which: impl Fn(&R) -> bool + Send + 'static,
+) {
+    change(storage, move |book| {
+        let rows = rows(book);
+        let picked = rows.iter().filter(|(_, row)| which(row));
+        let ids: Vec<String> = picked.map(|(id, _)| id.to_owned()).collect();
+        for id in ids {
+            rows.remove(&id);
+        }
+    })
+    .await;
+}
+
+/// Changes every record of one kind.
+pub(crate) async fn edit_rows<R: Clone + Serialize + DeserializeOwned + 'static>(
+    storage: &Storage,
+    rows: fn(&mut Book) -> &mut Records<R>,
+    work: impl Fn(&mut R) + Send + 'static,
+) {
+    change(storage, move |book| {
+        let rows = rows(book);
+        let ids: Vec<String> = rows.iter().map(|(id, _)| id.to_owned()).collect();
+        for id in ids {
+            work(rows.get_mut(&id).unwrap());
+        }
+    })
+    .await;
 }
 
 /// Everything stored about tasks, tags, views, events and templates, to prove that a request
@@ -96,6 +132,25 @@ pub(crate) fn rule(fields: &RecurFields<'_>, due: CalDate) -> Rule {
     parse_recurrence(fields, Some(due))
         .unwrap()
         .expect("a rule")
+}
+
+/// A text that lives as long as the test program: a transaction runs on another thread, so
+/// what it uses can't be borrowed from the test.
+pub(crate) fn keep(text: &str) -> &'static str {
+    Box::leak(text.to_owned().into_boxed_str())
+}
+
+/// [`keep`] for the fields of a rule.
+pub(crate) fn keep_recur(fields: &RecurFields<'_>) -> RecurFields<'static> {
+    RecurFields {
+        recur: keep(fields.recur),
+        n: keep(fields.n),
+        unit: keep(fields.unit),
+        weekday: keep(fields.weekday),
+        month: keep(fields.month),
+        day: keep(fields.day),
+        until: keep(fields.until),
+    }
 }
 
 /// Repeats every Monday, first on `due`.
@@ -169,13 +224,7 @@ pub(crate) async fn edit_task(
 
 /// Changes every task.
 pub(crate) async fn edit_tasks(storage: &Storage, work: impl Fn(&mut Task) + Send + 'static) {
-    change(storage, move |book| {
-        let ids: Vec<String> = book.tasks.iter().map(|(id, _)| id.to_owned()).collect();
-        for id in ids {
-            work(book.tasks.get_mut(&id).unwrap());
-        }
-    })
-    .await;
+    edit_rows(storage, |book| &mut book.tasks, work).await;
 }
 
 /// The task with this handle.
@@ -218,17 +267,12 @@ pub(crate) async fn count(storage: &Storage) -> usize {
 
 /// Removes every task, without a trace.
 pub(crate) async fn remove_tasks(storage: &Storage) {
-    change(storage, |book| {
-        let ids: Vec<String> = book.tasks.iter().map(|(id, _)| id.to_owned()).collect();
-        for id in ids {
-            book.tasks.remove(&id);
-        }
-    })
-    .await;
+    remove_rows(storage, |book| &mut book.tasks, |_| true).await;
 }
 
-/// Adds `n` tasks made from `make(i)`, `i` from 1, each a second older than the one before;
-/// the first is an hour and a second old. Returns the handles in that order.
+/// Adds `n` tasks made from `make(i)`, `i` from 1. Without a time of creation, each is a
+/// second older than the one before and the first an hour and a second old. Returns the
+/// handles in that order.
 pub(crate) async fn add_many(
     storage: &Storage,
     n: i64,
@@ -238,10 +282,10 @@ pub(crate) async fn add_many(
         let hour_ago = clock::now() - 60 * MINUTE;
         let add = |i| {
             let id = new_handle().unwrap();
-            let task = Task {
-                created_at: hour_ago - i * SECOND,
-                ..make(i)
-            };
+            let mut task = make(i);
+            if task.created_at == 0 {
+                task.created_at = hour_ago - i * SECOND;
+            }
             book.tasks.insert(&id, task);
             id
         };
@@ -444,6 +488,14 @@ pub(crate) async fn tags(storage: &Storage) -> BTreeMap<String, String> {
             .collect()
     })
     .await
+}
+
+/// The titles of all tasks, in alphabetical order.
+pub(crate) async fn task_titles(storage: &Storage) -> Vec<String> {
+    let tasks = tasks(storage).await.into_iter();
+    let mut titles: Vec<String> = tasks.map(|(_, task)| task.title).collect();
+    titles.sort();
+    titles
 }
 
 /// The names of all tags, sorted.

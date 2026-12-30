@@ -1,7 +1,7 @@
 //! HTTP tests for deleting (TK007, VL003): `delete_task`, `undo_delete_task`,
 //! `delete_view` and `delete_event` through the real router (session, Origin,
 //! status codes) and the markup of the left pane and the task rows (context-menu
-//! hooks, escaping). Database rules are in `tests/delete.rs`.
+//! hooks, escaping). The rules of the data are in `tests/delete.rs`.
 
 use crate::auth::tests::data::{
     NOW, UNKNOWN, add, count, create_event, create_view, date_in, insert_tag, link, task_called,

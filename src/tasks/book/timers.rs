@@ -18,6 +18,9 @@ pub const POPUP_HOURS: i32 = 12;
 /// Most ended timers in the popup.
 pub const POPUP_MAX: i64 = 50;
 
+/// Most timers that one pass ends.
+const MAX_PER_PASS: usize = 50;
+
 impl Book {
     /// Starts the timer of a task, or starts it over.
     pub fn start_timer(
@@ -114,11 +117,13 @@ impl Book {
         due.into_iter().map(|(_, id)| id).collect()
     }
 
-    /// Ends every timer whose time is up and runs its actions, all of one timer or none:
+    /// Ends the timers whose time is up, the earliest first and at most [`MAX_PER_PASS`] (the
+    /// rest waits for the next pass, TK013-A4), and runs their actions, all of one timer or none:
     /// when a limit or rule refuses them, the timer ends anyway, with the error code for the
     /// popup and the notification it was to send. Returns how many ended.
     pub fn end_timers(&mut self, now: Moment<'_>) -> Result<usize, TaskError> {
-        let due = self.due_timers(now.at);
+        let mut due = self.due_timers(now.at);
+        due.truncate(MAX_PER_PASS);
         for id in &due {
             let Some(task) = self.tasks.get_mut(id) else {
                 continue;

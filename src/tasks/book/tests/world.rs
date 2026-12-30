@@ -1,14 +1,17 @@
-//! Random data for the comparisons with SQL: tasks, tags, views and events with what is
-//! hard about them (dates around today, times around midnight, tags with similar names,
+//! Random data: tasks, tags, views and events with what is hard about them (dates around today, times around midnight, tags with similar names,
 //! the ends of the date range). The same seed always gives the same data.
 
-use serde_json::{Value, json};
-use sqlx::{AssertSqlSafe, PgPool};
-
-use super::super::super::{
-    recurrence::{Rule, Unit, Weekdays, add_days},
-    tags::{ancestor_names, name_key},
-    validation::{CalDate, DATE_MAX, DATE_MIN, parse_date},
+use super::super::{
+    super::{
+        custom_views::{DateRange, MatchMode, WindowBasis},
+        phases::Phase,
+        recurrence::{Rule, Unit, Weekdays, add_days},
+        tags::{ancestor_names, name_key},
+        validation::{CalDate, DATE_MAX, DATE_MIN, RemindAt, parse_date},
+    },
+    Book, Calendar,
+    records::{CustomView, Event, Repeat, Tag, Task},
+    zone::Zone,
 };
 use crate::clock::{DAY, SECOND};
 
@@ -77,7 +80,7 @@ impl Random {
     }
 }
 
-/// A moment in a time zone, with its day worked out by Postgres.
+/// A moment in a time zone.
 #[derive(Debug, Clone, Copy)]
 pub struct When {
     /// The time zone.
@@ -93,28 +96,30 @@ pub struct When {
 }
 
 impl When {
-    /// The moment when the clocks in `zone` show `local`.
-    pub async fn at(pool: &PgPool, zone: &'static str, local: &str) -> Self {
-        let (now, today, midnight, next_midnight): (i64, String, i64, i64) = sqlx::query_as(
-            "WITH c AS (SELECT $2::text::timestamp AT TIME ZONE $1 AS at,
-                               ($2::text::timestamp AT TIME ZONE $1 AT TIME ZONE $1)::date AS day)
-             SELECT extract(epoch FROM at)::bigint, day::text,
-                    (extract(epoch FROM day::timestamp AT TIME ZONE $1) * 1000000)::bigint,
-                    (extract(epoch FROM (day + 1)::timestamp AT TIME ZONE $1) * 1000000)::bigint
-               FROM c",
-        )
-        .bind(zone)
-        .bind(local)
-        .fetch_one(pool)
-        .await
-        .unwrap();
+    /// The moment when the clocks in `zone` show `local` (`YYYY-MM-DD HH:MM:SS`).
+    pub fn at(zone: &'static str, local: &str) -> Self {
+        let calendar = Zone::named(zone).unwrap();
+        let (day, time) = local.split_once(' ').unwrap();
+        let today = parse_date(day).unwrap().unwrap();
+        let minutes = parse_minutes(&time[..5]);
+        let seconds: i64 = time[6..].parse().unwrap();
+        let midnight = |day| calendar.moment(day, parse_minutes("00:00"));
         Self {
             zone,
-            now,
-            today: parse_date(&today).unwrap().unwrap(),
-            midnight,
-            next_midnight,
+            now: calendar.moment(today, minutes) / SECOND + seconds,
+            today,
+            midnight: midnight(today),
+            next_midnight: midnight(add_days(today, 1).unwrap()),
         }
+    }
+}
+
+/// The time of day written as `HH:MM`.
+fn parse_minutes(text: &str) -> RemindAt {
+    let (hour, minute) = text.split_once(':').unwrap();
+    RemindAt {
+        hour: hour.parse().unwrap(),
+        minute: minute.parse().unwrap(),
     }
 }
 
@@ -169,29 +174,6 @@ pub fn rules() -> Vec<Rule> {
     ]
 }
 
-/// A time as Postgres reads it.
-pub fn time(at: i64) -> String {
-    jiff::Timestamp::from_microsecond(at).unwrap().to_string()
-}
-
-/// Inserts rows given as JSON objects, which all have the same columns.
-pub async fn insert(pool: &PgPool, table: &str, rows: Vec<Value>) {
-    let Some(first) = rows.first().and_then(Value::as_object) else {
-        return;
-    };
-    let columns: Vec<&str> = first.keys().map(String::as_str).collect();
-    let columns = columns.join(", ");
-    let sql = format!(
-        "INSERT INTO {table} ({columns}) OVERRIDING SYSTEM VALUE
-         SELECT {columns} FROM jsonb_populate_recordset(NULL::{table}, $1::text::jsonb)"
-    );
-    sqlx::query(AssertSqlSafe(sql))
-        .bind(Value::from(rows).to_string())
-        .execute(pool)
-        .await
-        .unwrap();
-}
-
 /// A day near `today`, sometimes far away or at an end of the accepted dates.
 fn day(random: &mut Random, today: CalDate) -> CalDate {
     let offset = match random.between(0, 9) {
@@ -238,11 +220,9 @@ fn completed(random: &mut Random, when: &When) -> i64 {
 }
 
 /// When something was pinned; often two at the same time.
-fn pinned(random: &mut Random, when: &When) -> Option<String> {
+fn pinned(random: &mut Random, when: &When) -> Option<i64> {
     let ago = random.between(0, 5) * SECOND;
-    random
-        .chance(30)
-        .then(|| time(when.now * SECOND - DAY - ago))
+    random.chance(30).then(|| when.now * SECOND - DAY - ago)
 }
 
 /// `count` different times of creation in the last 90 days, the oldest first.
@@ -257,12 +237,6 @@ fn created(random: &mut Random, when: &When, count: usize) -> Vec<i64> {
         });
     }
     times.into_iter().collect()
-}
-
-/// The internal numbers of `count` rows: negative, so that the numbers the database gives to
-/// rows added later are free, and in the order of creation as in the app.
-fn numbers(count: usize) -> Vec<i64> {
-    (0..count as i64).map(|i| i - 1_000_000).collect()
 }
 
 /// A random subset of [`TAG_NAMES`] with their parents, main tags first.
@@ -281,52 +255,56 @@ fn tag_names(random: &mut Random) -> Vec<String> {
     names
 }
 
-/// Replaces everything in the database with random data around `when`: `tasks` tasks, some
-/// tags, 8 custom views and 10 events, but no templates.
-pub async fn fill(pool: &PgPool, random: &mut Random, when: &When, tasks: usize) {
-    sqlx::query("TRUNCATE tasks, tags, views, events, task_templates, event_templates CASCADE")
-        .execute(pool)
-        .await
-        .unwrap();
-    let names = tag_names(random);
-    let tag_ids = numbers(names.len());
-    let mut rows = Vec::new();
-    for ((name, id), at) in names
-        .iter()
-        .zip(&tag_ids)
-        .zip(created(random, when, names.len()))
-    {
-        let parent = ancestor_names(name).last().map(|parent| name_key(parent));
-        let parent = parent.map(|key| names.iter().position(|n| name_key(n) == key).unwrap());
-        rows.push(json!({
-            "id": id, "public_id": random.handle(), "name": name, "name_key": name_key(name),
-            "parent_id": parent.map(|at| tag_ids[at]), "created_at": time(at),
-            "pinned_at": pinned(random, when),
-        }));
-    }
-    insert(pool, "tags", rows).await;
-    let (tasks, repeating) = fill_tasks(pool, random, when, tasks, &tag_ids).await;
-    fill_views(pool, random, when, &tag_ids).await;
-    fill_events(pool, random, when, &tag_ids, &tasks, &repeating).await;
+/// Some of the handles `ids`, as many as `most`, in order.
+fn some_of(random: &mut Random, ids: &[String], most: usize) -> Vec<String> {
+    let mut some = random.some(ids, most);
+    some.sort();
+    some
 }
 
-/// Adds the tasks with their repeat rules and tags; returns the numbers of all and of those
-/// that repeat. The number of a task is its time of creation, as in [`distinct_moments`].
-async fn fill_tasks(
-    pool: &PgPool,
+/// Random data around `when`: `tasks` tasks, some tags, 8 custom views and 10 events, but no
+/// templates.
+pub fn fill(random: &mut Random, when: &When, tasks: usize) -> Book {
+    let mut book = Book::empty();
+    book.remember_zone(when.zone);
+    let names = tag_names(random);
+    let times = created(random, when, names.len());
+    let mut tags = Vec::new();
+    for (name, created_at) in names.into_iter().zip(times) {
+        let id = random.handle();
+        let pinned_at = pinned(random, when);
+        let tag = Tag {
+            name,
+            created_at,
+            pinned_at,
+        };
+        book.tags.insert(&id, tag);
+        tags.push(id);
+    }
+    let (tasks, repeating) = fill_tasks(&mut book, random, when, tasks, &tags);
+    fill_views(&mut book, random, when, &tags);
+    fill_events(&mut book, random, when, &tags, &tasks, &repeating);
+    book
+}
+
+/// Adds the tasks with their repeat rules and tags; returns the handles of all and of those
+/// that repeat.
+fn fill_tasks(
+    book: &mut Book,
     random: &mut Random,
     when: &When,
     count: usize,
-    tags: &[i64],
-) -> (Vec<i64>, Vec<i64>) {
-    let ids = created(random, when, count);
+    tags: &[String],
+) -> (Vec<String>, Vec<String>) {
+    let times = created(random, when, count);
     let rules = rules();
-    let (mut tasks, mut repeats, mut links) = (Vec::new(), Vec::new(), Vec::new());
-    let mut repeating = Vec::new();
+    let (mut handles, mut repeating) = (Vec::new(), Vec::new());
+    // The time of creation of each subtask's parent, which can be added later.
+    let mut parent_times = Vec::new();
     // A random third can have subtasks, which can be older than their parent.
-    let order = random.shuffled(&ids);
+    let order = random.shuffled(&times);
     let (parents, others) = order.split_at(count / 3);
-    for (number, id) in ids.iter().enumerate() {
+    for (number, created_at) in times.iter().enumerate() {
         let today = when.today;
         let due = maybe_day(random, today, 75);
         let start = maybe_day(random, today, 40);
@@ -334,151 +312,117 @@ async fn fill_tasks(
             (Some(start), Some(due)) => Some(start.min(due)),
             (start, _) => start,
         };
-        let is_subtask = others.contains(id) && random.chance(40);
+        let is_subtask = others.contains(created_at) && random.chance(40);
         let parent = is_subtask.then(|| *random.pick(parents));
         let anchor = due.filter(|_| !is_subtask && random.chance(45));
         let mut done = random.chance(40).then(|| completed(random, when));
         let mut last_done = random.chance(20).then(|| completed(random, when));
+        let mut repeat = None;
         if let Some(anchor) = anchor {
             let active = random.chance(75);
             if active {
                 done = done.filter(|_| random.chance(10));
             }
             last_done = random.chance(75).then(|| completed(random, when));
-            let spec = random.pick(&rules).to_spec();
+            let rule = *random.pick(&rules);
             let moved = maybe_day(random, today, 10);
             let until = maybe_day(random, today, 40);
             let previous_due = maybe_day(random, today, 80);
             let previous_start = maybe_day(random, today, 40);
             let previous_start = previous_due.and_then(|due| Some(previous_start?.min(due)));
-            repeating.push(*id);
-            repeats.push(json!({
-                "task_id": id, "kind": spec.kind, "n": spec.n, "unit": spec.unit,
-                "weekday": spec.weekday, "month": spec.month, "day": spec.day,
-                "anchor": anchor.to_string(), "active": active,
-                "until": until.map(|day| day.to_string()),
-                "prev_due_date": previous_due.map(|day| day.to_string()),
-                "prev_start_date": previous_start.map(|day| day.to_string()),
-                "unpaused_due_date": moved.map(|_| anchor.to_string()),
-                "moved_due_date": moved.map(|day| day.to_string()),
-            }));
+            repeat = Some(Repeat {
+                active,
+                previous_due,
+                previous_start,
+                unpaused_due: moved.map(|_| anchor),
+                moved_due: moved,
+                ..Repeat::new(rule, until, anchor)
+            });
         }
         let remind = due.filter(|_| random.chance(40));
         let hour = random.between(0, 23);
-        tasks.push(json!({
-            "id": id, "public_id": random.handle(), "title": format!("task {number}"),
-            "description": random.chance(20).then_some("some *text*"),
-            "due_date": due.map(|day| day.to_string()),
-            "start_date": start.map(|day| day.to_string()),
-            "remind_at": remind.map(|_| format!("{hour:02}:{:02}", 5 * (hour % 12))),
-            "reminded_for": remind.filter(|_| random.chance(50)).map(|day| day.to_string()),
-            "created_at": time(*id), "updated_at": time(*id),
-            "completed_at": done.map(time), "last_completed_at": last_done.map(time),
-            "parent_id": parent,
-        }));
+        let id = random.handle();
+        let description = random.chance(20).then(|| "some *text*".to_owned());
+        let reminded_for = remind.filter(|_| random.chance(50));
         let most = *random.pick(&[1, 2, 2, 10]);
-        let linked = random.some(tags, most);
-        links.extend(
-            linked
-                .iter()
-                .map(|tag| json!({"task_id": id, "tag_id": tag})),
-        );
+        let task = Task {
+            title: format!("task {number}"),
+            description,
+            due,
+            start,
+            remind_at: remind.map(|_| RemindAt {
+                hour: hour as u32,
+                minute: 5 * (hour as u32 % 12),
+            }),
+            reminded_for,
+            created_at: *created_at,
+            completed_at: done,
+            last_completed_at: last_done,
+            tags: some_of(random, tags, most),
+            repeat,
+            ..Task::default()
+        };
+        if task.repeat.is_some() {
+            repeating.push(id.clone());
+        }
+        parent_times.push((id.clone(), parent));
+        book.tasks.insert(&id, task);
+        handles.push(id);
     }
-    insert(pool, "tasks", tasks).await;
-    insert(pool, "task_recurrence", repeats).await;
-    insert(pool, "task_tags", links).await;
-    (ids, repeating)
-}
-
-/// Gives new records the times the book gives them: made at the same moment, they are
-/// a microsecond apart. A task gets that time as its number too, so that one that was deleted
-/// and brought back is again sorted where it was; with SQL alone it would come last among
-/// tasks of the same moment. Both are accepted differences (`design/storage.md`).
-pub async fn distinct_moments(pool: &PgPool) {
-    sqlx::raw_sql(
-        "CREATE FUNCTION distinct_moment() RETURNS trigger LANGUAGE plpgsql AS $$
-         DECLARE taken boolean;
-         BEGIN
-             LOOP
-                 EXECUTE format('SELECT EXISTS (SELECT 1 FROM %I WHERE created_at = $1)',
-                                TG_TABLE_NAME) INTO taken USING NEW.created_at;
-                 EXIT WHEN NOT taken;
-                 NEW.created_at := NEW.created_at + interval '1 microsecond';
-             END LOOP;
-             IF TG_TABLE_NAME = 'tasks' THEN
-                 NEW.id := (extract(epoch FROM NEW.created_at) * 1000000)::bigint;
-             END IF;
-             RETURN NEW;
-         END $$;
-         CREATE TRIGGER distinct_moment BEFORE INSERT ON tasks
-             FOR EACH ROW EXECUTE FUNCTION distinct_moment();
-         CREATE TRIGGER distinct_moment BEFORE INSERT ON tags
-             FOR EACH ROW EXECUTE FUNCTION distinct_moment();
-         CREATE TRIGGER distinct_moment BEFORE INSERT ON views
-             FOR EACH ROW EXECUTE FUNCTION distinct_moment();
-         CREATE TRIGGER distinct_moment BEFORE INSERT ON events
-             FOR EACH ROW EXECUTE FUNCTION distinct_moment();
-         CREATE TRIGGER distinct_moment BEFORE INSERT ON task_templates
-             FOR EACH ROW EXECUTE FUNCTION distinct_moment();
-         CREATE TRIGGER distinct_moment BEFORE INSERT ON event_templates
-             FOR EACH ROW EXECUTE FUNCTION distinct_moment();",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
+    for (id, parent) in parent_times {
+        let at = parent.and_then(|parent| times.iter().position(|time| *time == parent));
+        book.tasks.get_mut(&id).unwrap().parent = at.map(|at| handles[at].clone());
+    }
+    (handles, repeating)
 }
 
 /// Adds the custom views, also ones without any condition.
-async fn fill_views(pool: &PgPool, random: &mut Random, when: &When, tags: &[i64]) {
-    let (mut views, mut links) = (Vec::new(), Vec::new());
-    let ids = numbers(8);
-    let created = created(random, when, ids.len());
-    for (id, at) in ids.iter().zip(created) {
+fn fill_views(book: &mut Book, random: &mut Random, when: &When, tags: &[String]) {
+    for (number, created_at) in created(random, when, 8).into_iter().enumerate() {
         let (start_from, start_to) = range(random, when.today, 25);
         let (due_from, due_to) = range(random, when.today, 25);
         let days = *random.pick(&[1, 2, 4, 365]);
-        let basis = random.chance(40).then(|| *random.pick(&["due", "start"]));
-        let name = format!("View {}", id + 1_000_000);
-        views.push(json!({
-            "id": id, "public_id": random.handle(), "name": name, "name_key": name_key(&name),
-            "match_mode": random.pick(&["all", "any"]), "created_at": time(at),
-            "start_from": start_from.map(|day| day.to_string()),
-            "start_to": start_to.map(|day| day.to_string()),
-            "due_from": due_from.map(|day| day.to_string()),
-            "due_to": due_to.map(|day| day.to_string()),
-            "window_basis": basis, "window_days": basis.map(|_| days),
-            "pinned_at": pinned(random, when),
-        }));
+        let bases = [WindowBasis::Due, WindowBasis::Start];
+        let basis = random.chance(40).then(|| *random.pick(&bases));
+        let id = random.handle();
+        let mode = *random.pick(&[MatchMode::All, MatchMode::Any]);
+        let pinned_at = pinned(random, when);
         let most = *random.pick(&[0, 1, 2, 10]);
-        let linked = random.some(tags, most);
-        links.extend(
-            linked
-                .iter()
-                .map(|tag| json!({"view_id": id, "tag_id": tag})),
-        );
+        let view = CustomView {
+            name: format!("View {number}"),
+            mode,
+            start: DateRange {
+                from: start_from,
+                to: start_to,
+            },
+            due: DateRange {
+                from: due_from,
+                to: due_to,
+            },
+            window: basis.map(|basis| (basis, days)),
+            tags: some_of(random, tags, most),
+            created_at,
+            pinned_at,
+        };
+        book.views.insert(&id, view);
     }
-    insert(pool, "views", views).await;
-    insert(pool, "view_tags", links).await;
 }
 
 /// Adds the events with their tags, paused tasks and phases (also of tasks that are not
 /// part of the event any more).
-async fn fill_events(
-    pool: &PgPool,
+fn fill_events(
+    book: &mut Book,
     random: &mut Random,
     when: &When,
-    tags: &[i64],
-    tasks: &[i64],
-    repeating: &[i64],
+    tags: &[String],
+    tasks: &[String],
+    repeating: &[String],
 ) {
-    let (mut events, mut links) = (Vec::new(), Vec::new());
-    let (mut phases, mut pauses) = (Vec::new(), Vec::new());
-    let ids = numbers(10);
-    let mut created = created(random, when, ids.len());
+    let mut created = created(random, when, 10);
     // Created today, so that some repeating tasks were checked before and some after.
     created[8] = when.midnight + SECOND;
     created[9] = when.midnight + SECOND + 1;
-    for (id, at) in ids.iter().zip(created) {
+    for (number, created_at) in created.into_iter().enumerate() {
         let first = day(random, when.today);
         let last = match random.between(0, 2) {
             0 => first,
@@ -486,31 +430,23 @@ async fn fill_events(
             _ => add_days(first, 2).unwrap(),
         };
         let (start, end) = (first.min(last), first.max(last).min(DATE_MAX));
-        let name = format!("Event {}", id + 1_000_000);
-        events.push(json!({
-            "id": id, "public_id": random.handle(), "name": name, "name_key": name_key(&name),
-            "start_date": start.to_string(), "end_date": end.to_string(),
-            "created_at": time(at), "pinned_at": pinned(random, when),
-        }));
-        let linked = random.some(tags, 2);
-        links.extend(
-            linked
-                .iter()
-                .map(|tag| json!({"event_id": id, "tag_id": tag})),
-        );
+        let id = random.handle();
+        let pinned_at = pinned(random, when);
+        let tags = some_of(random, tags, 2);
         for task in random.some(tasks, tasks.len()) {
-            let phase = random.pick(&["start_day", "during", "after"]);
-            phases.push(json!({"event_id": id, "task_id": task, "phase": phase}));
+            let phase = *random.pick(&[Phase::StartDay, Phase::During, Phase::After]);
+            let task = book.tasks.get_mut(&task).unwrap();
+            task.phases.insert(id.clone(), phase);
         }
-        let paused = random.some(repeating, 3);
-        pauses.extend(
-            paused
-                .iter()
-                .map(|task| json!({"event_id": id, "task_id": task})),
-        );
+        let event = Event {
+            name: format!("Event {number}"),
+            start,
+            end,
+            tags,
+            paused: some_of(random, repeating, 3),
+            created_at,
+            pinned_at,
+        };
+        book.events.insert(&id, event);
     }
-    insert(pool, "events", events).await;
-    insert(pool, "event_tags", links).await;
-    insert(pool, "event_task_phases", phases).await;
-    insert(pool, "event_pauses", pauses).await;
 }

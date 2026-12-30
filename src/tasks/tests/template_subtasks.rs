@@ -1,26 +1,32 @@
-//! Database tests for subtasks in templates (TK015), written from
+//! Tests for subtasks in templates (TK015), written from
 //! `user-stories/TK015-Subtasks-In-Templates.md` and `design/templates.md`
 //! "Subtasks in templates": the line rules, saving and editing both kinds,
 //! "Save as template" from a task and from an event, using both kinds (linked, in
-//! order, open, all or nothing at every limit), the database `CHECK`s and templates
-//! saved before the change. HTTP checks are in `http/template_subtasks.rs`, backups
+//! order, open, all or nothing at every limit) and templates
+//! without subtasks. HTTP checks are in `http/template_subtasks.rs`, backups
 //! in `backup/tests/template_subtasks.rs`.
 
-use sqlx::PgPool;
-
 use super::{
-    NOW, UNKNOWN, link, names_on, snapshot,
+    NOW, UNKNOWN, app,
+    app::{create, create_event, create_event_from},
+    link, names_on, snapshot,
     subtasks::sub,
-    templates::{code, et, ev, handle_of, old_tag, save_et, save_tt, world},
+    templates::{LONG_AGO, code, et, ev, old_tag, save_et, save_tt, tags_at, world},
 };
-use crate::tasks::{
-    event_store::create_event,
-    event_store::create_event_from,
-    phases::Phase,
-    service::{NewTask, create},
-    template_store as ts,
-    templates::{
-        MAX_TEMPLATE_SUBTASKS, TaskTemplateForm, parse_lines, parse_subtasks, validate_line,
+use crate::auth::tests::data::{
+    add_many, add_task, complete_at, day, edit_rows, edit_tasks, look, phases, remove_rows,
+    remove_tasks, tasks, time,
+};
+use crate::clock::{MINUTE, SECOND};
+use crate::tasks::book::records::Task;
+use crate::{
+    storage::file::Storage,
+    tasks::{
+        book::create::NewTask,
+        phases::Phase,
+        templates::{
+            MAX_TEMPLATE_SUBTASKS, TaskTemplateForm, parse_lines, parse_subtasks, validate_line,
+        },
     },
 };
 
@@ -41,34 +47,9 @@ fn subs(n: usize) -> String {
         .join("\n")
 }
 
-/// [`world`] plus the subtask rows of task templates, the subtask flags of event
-/// template lines and every task's parent: proves that a call wrote nothing.
-async fn sworld(pool: &PgPool) -> String {
-    let subs: Vec<(i64, i32, String)> = sqlx::query_as(
-        "SELECT template_id, position, text FROM task_template_subtasks
-          ORDER BY template_id, position",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    let flags: Vec<(i64, i32, bool, String)> = sqlx::query_as(
-        "SELECT template_id, position, subtask, phase FROM event_template_tasks
-          ORDER BY template_id, position",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap();
-    let parents: Vec<(i64, Option<i64>)> =
-        sqlx::query_as("SELECT id, parent_id FROM tasks ORDER BY id")
-            .fetch_all(pool)
-            .await
-            .unwrap();
-    format!("{} {subs:?} {flags:?} {parents:?}", world(pool).await)
-}
-
 /// The tag names on a task, sorted ignoring case.
-async fn tags_on(pool: &PgPool, handle: &str) -> Vec<String> {
-    let mut names = names_on(pool, handle).await;
+async fn tags_on(storage: &Storage, handle: &str) -> Vec<String> {
+    let mut names = names_on(storage, handle).await;
     names.sort_by_key(|n| n.to_lowercase());
     names
 }
@@ -76,17 +57,26 @@ async fn tags_on(pool: &PgPool, handle: &str) -> Vec<String> {
 /// One task as read back: title, parent title, due date, completed, handle.
 type Made = (String, Option<String>, Option<String>, bool, String);
 
-/// Every task in creation order (id): title, parent's title, due, completed,
+/// Every task in creation order: title, parent's title, due, completed,
 /// handle.
-async fn made(pool: &PgPool) -> Vec<Made> {
-    sqlx::query_as(
-        "SELECT t.title, p.title, t.due_date::text, t.completed_at IS NOT NULL,
-                t.public_id::text
-           FROM tasks t LEFT JOIN tasks p ON p.id = t.parent_id ORDER BY t.id",
-    )
-    .fetch_all(pool)
-    .await
-    .unwrap()
+async fn made(storage: &Storage) -> Vec<Made> {
+    let tasks = tasks(storage).await;
+    let title_of = |id: &String| {
+        let parent = tasks.iter().find(|(task, _)| task == id).unwrap();
+        parent.1.title.clone()
+    };
+    let row = |(id, task): &(String, Task)| {
+        let due = task.due.map(|day| day.to_string());
+        let parent = task.parent.as_ref().map(title_of);
+        (
+            task.title.clone(),
+            parent,
+            due,
+            task.completed_at.is_some(),
+            id.clone(),
+        )
+    };
+    tasks.iter().map(row).collect()
 }
 
 /// (title, parent title) of every task in creation order.
@@ -96,43 +86,34 @@ fn shape(rows: &[Made]) -> Vec<(&str, Option<&str>)> {
         .collect()
 }
 
-/// Inserts a task directly, created `k` minutes after 2026-01-01, with an optional
-/// parent and due date; returns its id.
+/// Adds a task made `k` minutes after 2026-01-01, with an optional parent and due date;
+/// returns its handle.
 async fn task_at(
-    pool: &PgPool,
+    storage: &Storage,
     title: &str,
-    parent: Option<i64>,
+    parent: Option<&str>,
     due: Option<&str>,
-    k: i32,
-) -> i64 {
-    sqlx::query_scalar(
-        "INSERT INTO tasks (title, parent_id, due_date, created_at)
-         VALUES ($1, $2, $3::date, '2026-01-01'::timestamptz + $4 * interval '1 minute')
-         RETURNING id",
-    )
-    .bind(title)
-    .bind(parent)
-    .bind(due)
-    .bind(k)
-    .fetch_one(pool)
-    .await
-    .unwrap()
+    k: i64,
+) -> String {
+    let task = Task {
+        title: title.into(),
+        parent: parent.map(str::to_owned),
+        due: due.map(day),
+        created_at: time("2026-01-01 00:00Z") + k * MINUTE,
+        ..Task::default()
+    };
+    add_task(storage, task).await
 }
 
-/// Inserts `n` tasks directly with `created_at` = `at` (Unix seconds).
-async fn seed_at(pool: &PgPool, n: i64, at: i64, completed: bool) {
-    sqlx::query(
-        "INSERT INTO tasks (title, created_at, completed_at)
-         SELECT 'seed ' || g, to_timestamp($2::bigint),
-                CASE WHEN $3 THEN '2020-01-02'::timestamptz END
-           FROM generate_series(1, $1::bigint) g",
-    )
-    .bind(n)
-    .bind(at)
-    .bind(completed)
-    .execute(pool)
-    .await
-    .unwrap();
+/// Adds `n` tasks made at `at` (Unix seconds).
+async fn seed_at(storage: &Storage, n: i64, at: i64, completed: bool) {
+    let make = move |i| Task {
+        title: format!("seed {i}"),
+        created_at: at * SECOND,
+        completed_at: completed.then(|| time("2020-01-02 00:00Z")),
+        ..Task::default()
+    };
+    add_many(storage, n, make).await;
 }
 
 /// The (text, days, phase, subtask) of every line of an event template as listed.
@@ -263,60 +244,60 @@ fn task_template_subtasks_are_parsed_as_documented() {
 
 /// TK015 "Edit": subtasks round-trip through the list in order; an edit changes,
 /// adds and removes them; an empty field removes them all.
-#[sqlx::test]
-async fn task_template_subtasks_round_trip_and_edit(pool: PgPool) {
+#[tokio::test]
+async fn task_template_subtasks_round_trip_and_edit() {
+    let storage = Storage::in_memory();
     let t = save_tt(
-        &pool,
+        &storage,
         with_subs("Clean #home", "Kitchen #wet\nBath\n<b>Hall</b>"),
     )
     .await
     .unwrap();
     assert_eq!(t.subtasks, ["Kitchen #wet", "Bath", "<b>Hall</b>"]);
-    assert_eq!(ts::list(&pool).await.unwrap().tasks, vec![t.clone()]);
+    assert_eq!(
+        app::templates(&storage).await.unwrap().tasks,
+        vec![t.clone()]
+    );
     let form = TaskTemplateForm {
         text: "Clean #home",
         subtasks: "Bath\nAttic #dust",
         ..Default::default()
     };
-    let edited = ts::save_task_template(&pool, &t.id, &form, Some(NOW))
+    let edited = app::save_task_template(&storage, &t.id, &form, Some(NOW))
         .await
         .unwrap();
     assert_eq!(edited.subtasks, ["Bath", "Attic #dust"]);
     assert_eq!(
-        ts::list(&pool).await.unwrap().tasks[0].subtasks,
+        app::templates(&storage).await.unwrap().tasks[0].subtasks,
         ["Bath", "Attic #dust"]
     );
-    let none = ts::save_task_template(&pool, &t.id, &with_subs("Clean", ""), Some(NOW + 1))
+    let none = app::save_task_template(&storage, &t.id, &with_subs("Clean", ""), Some(NOW + 1))
         .await
         .unwrap();
     assert!(none.subtasks.is_empty());
-    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM task_template_subtasks")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(rows, 0);
-    // Deleting the template deletes its subtask rows.
-    let again = ts::save_task_template(&pool, &t.id, &with_subs("Clean", "a\nb"), Some(NOW + 2))
-        .await
-        .unwrap();
+    // Deleting the template deletes its subtasks.
+    let again =
+        app::save_task_template(&storage, &t.id, &with_subs("Clean", "a\nb"), Some(NOW + 2))
+            .await
+            .unwrap();
     assert_eq!(again.subtasks.len(), 2);
-    ts::delete_template(&pool, &t.id).await.unwrap();
-    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM task_template_subtasks")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(rows, 0);
+    app::delete_template(&storage, &t.id).await.unwrap();
+    let left = look(&storage, |book| book.task_templates.len()).await;
+    assert_eq!(left, 0);
 }
 
 /// TK015-A1, A2: 50 subtasks are saved; 51 and every bad value give their code and
 /// write nothing, for a new template and for an edit (the old subtasks stay).
-#[sqlx::test]
-async fn bad_task_template_subtasks_write_nothing(pool: PgPool) {
+#[tokio::test]
+async fn bad_task_template_subtasks_write_nothing() {
+    let storage = Storage::in_memory();
     let fifty = subs(50);
-    let t = save_tt(&pool, with_subs("Big", &fifty)).await.unwrap();
+    let t = save_tt(&storage, with_subs("Big", &fifty)).await.unwrap();
     assert_eq!(t.subtasks.len(), 50);
-    let kept = save_tt(&pool, with_subs("Kept", "one\ntwo")).await.unwrap();
-    let before = sworld(&pool).await;
+    let kept = save_tt(&storage, with_subs("Kept", "one\ntwo"))
+        .await
+        .unwrap();
+    let before = world(&storage).await;
     let long = "x".repeat(201);
     let cases: Vec<(String, &str)> = vec![
         (subs(51), "template_subtasks"),
@@ -329,24 +310,26 @@ async fn bad_task_template_subtasks_write_nothing(pool: PgPool) {
         (format!("t #{}", "x".repeat(31)), "tag_long"),
     ];
     for (subtasks, want) in &cases {
-        let r = save_tt(&pool, with_subs("New", subtasks)).await;
+        let r = save_tt(&storage, with_subs("New", subtasks)).await;
         assert_eq!(code(&r), *want, "new {subtasks:?}");
         let r =
-            ts::save_task_template(&pool, &kept.id, &with_subs("Kept", subtasks), Some(NOW)).await;
+            app::save_task_template(&storage, &kept.id, &with_subs("Kept", subtasks), Some(NOW))
+                .await;
         assert_eq!(code(&r), *want, "edit {subtasks:?}");
     }
     // An unknown handle with subtasks is template_gone.
-    let r = ts::save_task_template(&pool, UNKNOWN, &with_subs("X", "a"), Some(NOW)).await;
+    let r = app::save_task_template(&storage, UNKNOWN, &with_subs("X", "a"), Some(NOW)).await;
     assert_eq!(code(&r), "template_gone");
-    assert_eq!(sworld(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK015 "Use": the parent and its subtasks are created, linked, in order, open,
 /// without dates; the subtasks get their own tags only; the template is unchanged.
-#[sqlx::test]
-async fn using_a_task_template_creates_its_subtasks(pool: PgPool) {
+#[tokio::test]
+async fn using_a_task_template_creates_its_subtasks() {
+    let storage = Storage::in_memory();
     let t = save_tt(
-        &pool,
+        &storage,
         TaskTemplateForm {
             text: "Clean #home",
             due_offset: "2",
@@ -356,10 +339,10 @@ async fn using_a_task_template_creates_its_subtasks(pool: PgPool) {
     )
     .await
     .unwrap();
-    let id = ts::create_task_from_template(&pool, &t.id, "UTC", Some(NOW))
+    let id = app::create_task_from_template(&storage, &t.id, "UTC", Some(NOW))
         .await
         .unwrap();
-    let rows = made(&pool).await;
+    let rows = made(&storage).await;
     assert_eq!(
         shape(&rows),
         [
@@ -369,179 +352,161 @@ async fn using_a_task_template_creates_its_subtasks(pool: PgPool) {
             ("<b>Hall</b>", Some("Clean")),
         ]
     );
-    assert_eq!(handle_of(&pool, id).await, rows[0].4);
+    assert_eq!(id, rows[0].4);
     assert_eq!(rows[0].2.as_deref(), Some("2026-11-10"));
     for r in &rows[1..] {
         assert_eq!((r.2.as_deref(), r.3), (None, false), "{}", r.0);
     }
-    assert_eq!(tags_on(&pool, &rows[0].4).await, ["home"]);
-    assert_eq!(tags_on(&pool, &rows[1].4).await, ["wet"]);
-    assert!(tags_on(&pool, &rows[2].4).await.is_empty());
-    assert_eq!(tags_on(&pool, &rows[3].4).await, ["home"]);
+    assert_eq!(tags_on(&storage, &rows[0].4).await, ["home"]);
+    assert_eq!(tags_on(&storage, &rows[1].4).await, ["wet"]);
+    assert!(tags_on(&storage, &rows[2].4).await.is_empty());
+    assert_eq!(tags_on(&storage, &rows[3].4).await, ["home"]);
     // The detail of the parent lists them in that order.
-    let detail = crate::tasks::edit::get_detail(&pool, &rows[0].4)
-        .await
-        .unwrap();
+    let detail = app::get_detail(&storage, &rows[0].4).await.unwrap();
     let listed: Vec<&str> = detail.subtasks.iter().map(|s| s.title.as_str()).collect();
     assert_eq!(listed, ["Kitchen", "Bath", "<b>Hall</b>"]);
-    assert_eq!(ts::list(&pool).await.unwrap().tasks, vec![t]);
+    assert_eq!(app::templates(&storage).await.unwrap().tasks, vec![t]);
 }
 
 /// TK015-A1, A3: a use is checked once against `task_rate` (a full minute refuses it)
 /// and counts every created task towards `task_limit` and `task_total`; a limit reached at a subtask, a new tag of a
 /// subtask over `tag_limit` and a stored subtask with 11 tags write nothing.
-#[sqlx::test]
-async fn using_a_task_template_is_all_or_nothing(pool: PgPool) {
-    let t = save_tt(&pool, with_subs("Parent", "a\nb\nc #brandnew"))
+#[tokio::test]
+async fn using_a_task_template_is_all_or_nothing() {
+    let storage = Storage::in_memory();
+    let t = save_tt(&storage, with_subs("Parent", "a\nb\nc #brandnew"))
         .await
         .unwrap();
-    let attempt = |now: i64| ts::create_task_from_template(&pool, &t.id, "UTC", Some(now));
+    let attempt = |now: i64| app::create_task_from_template(&storage, &t.id, "UTC", Some(now));
     // task_rate: 20 in the last minute, so the minute is full.
-    seed_at(&pool, 20, NOW - 10, false).await;
-    let before = sworld(&pool).await;
+    seed_at(&storage, 20, NOW - 10, false).await;
+    let before = world(&storage).await;
     assert_eq!(code(&attempt(NOW).await), "task_rate");
-    assert_eq!(sworld(&pool).await, before, "task_rate");
-    sqlx::query("DELETE FROM tasks")
-        .execute(&pool)
-        .await
-        .unwrap();
+    assert_eq!(world(&storage).await, before, "task_rate");
+    remove_tasks(&storage).await;
     // 19 leave room for the use, subtasks and all.
-    seed_at(&pool, 19, NOW - 10, false).await;
+    seed_at(&storage, 19, NOW - 10, false).await;
     assert_eq!(code(&attempt(NOW).await), "ok");
-    sqlx::query("DELETE FROM tasks")
-        .execute(&pool)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM tags")
-        .execute(&pool)
-        .await
-        .unwrap();
+    remove_tasks(&storage).await;
+    remove_rows(&storage, |book| &mut book.tags, |_| true).await;
     let later = NOW + 3600;
     // task_limit: 497 active; the third subtask would be the 501st.
-    seed_at(&pool, 497, NOW - 100_000, false).await;
-    let before = sworld(&pool).await;
+    seed_at(&storage, 497, NOW - 100_000, false).await;
+    let before = world(&storage).await;
     assert_eq!(code(&attempt(later).await), "task_limit");
-    assert_eq!(sworld(&pool).await, before, "task_limit");
+    assert_eq!(world(&storage).await, before, "task_limit");
     // task_total: 1997 in all, none active.
-    sqlx::query("UPDATE tasks SET completed_at = '2020-01-02'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    seed_at(&pool, 1500, NOW - 100_000, true).await;
-    let before = sworld(&pool).await;
+    edit_tasks(&storage, |task| task.completed_at = Some(time(LONG_AGO))).await;
+    seed_at(&storage, 1500, NOW - 100_000, true).await;
+    let before = world(&storage).await;
     assert_eq!(code(&attempt(later).await), "task_total");
-    assert_eq!(sworld(&pool).await, before, "task_total");
-    sqlx::query("DELETE FROM tasks")
-        .execute(&pool)
-        .await
-        .unwrap();
+    assert_eq!(world(&storage).await, before, "task_total");
+    remove_tasks(&storage).await;
     // tag_limit: 100 tags; only the last subtask names a new one.
-    sqlx::query(
-        "INSERT INTO tags (name, name_key, created_at)
-         SELECT 'g' || g, 'g' || g, '2020-01-01' FROM generate_series(1, 100) g",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let before = sworld(&pool).await;
+    tags_at(&storage, 100, "g", time(LONG_AGO)).await;
+    let before = world(&storage).await;
     assert_eq!(code(&attempt(later).await), "tag_limit");
-    assert_eq!(sworld(&pool).await, before, "tag_limit");
-    sqlx::query("DELETE FROM tags")
-        .execute(&pool)
-        .await
-        .unwrap();
-    // A stored row the rules would refuse is checked again at use.
-    sqlx::query(
-        "UPDATE task_template_subtasks SET text = 't #a #b #c #d #e #f #g #h #i #j #k'
-          WHERE position = 1",
+    assert_eq!(world(&storage).await, before, "tag_limit");
+    remove_rows(&storage, |book| &mut book.tags, |_| true).await;
+    // A stored template the rules would refuse is checked again at use.
+    edit_rows(
+        &storage,
+        |book| &mut book.task_templates,
+        |template| {
+            template.subtasks[1] = "t #a #b #c #d #e #f #g #h #i #j #k".into();
+        },
     )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let before = sworld(&pool).await;
+    .await;
+    let before = world(&storage).await;
     assert_eq!(code(&attempt(later).await), "tag_count");
-    assert_eq!(sworld(&pool).await, before, "tag_count");
+    assert_eq!(world(&storage).await, before, "tag_count");
 }
 
 /// TK015 "Limits: 50 subtasks work": a saved template with 50 subtasks (which
 /// "Save as template" also makes from a task with 50 subtasks) can be used.
-#[sqlx::test]
-async fn a_task_template_with_50_subtasks_can_be_used(pool: PgPool) {
-    let t = save_tt(&pool, with_subs("Big", &subs(50))).await.unwrap();
-    let r = ts::create_task_from_template(&pool, &t.id, "UTC", Some(NOW)).await;
-    assert_eq!(code(&r), "ok");
-    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM tasks WHERE parent_id IS NOT NULL")
-        .fetch_one(&pool)
+#[tokio::test]
+async fn a_task_template_with_50_subtasks_can_be_used() {
+    let storage = Storage::in_memory();
+    let t = save_tt(&storage, with_subs("Big", &subs(50)))
         .await
         .unwrap();
+    let r = app::create_task_from_template(&storage, &t.id, "UTC", Some(NOW)).await;
+    assert_eq!(code(&r), "ok");
+    let all = tasks(&storage).await;
+    let n = all.iter().filter(|(_, task)| task.parent.is_some()).count();
     assert_eq!(n, 50);
 }
 
 /// The use is checked once against `task_rate` (the task itself), and its tasks count
 /// in the window: a 20-subtask template works in an empty minute, the next use in the
 /// same minute is `task_rate` and writes nothing.
-#[sqlx::test]
-async fn a_task_template_use_fits_in_the_task_rate(pool: PgPool) {
-    let small = save_tt(&pool, with_subs("Nineteen", &subs(19)))
+#[tokio::test]
+async fn a_task_template_use_fits_in_the_task_rate() {
+    let storage = Storage::in_memory();
+    let small = save_tt(&storage, with_subs("Nineteen", &subs(19)))
         .await
         .unwrap();
-    let big = save_tt(&pool, with_subs("Twenty", &subs(20)))
+    let big = save_tt(&storage, with_subs("Twenty", &subs(20)))
         .await
         .unwrap();
-    let r = ts::create_task_from_template(&pool, &big.id, "UTC", Some(NOW)).await;
+    let r = app::create_task_from_template(&storage, &big.id, "UTC", Some(NOW)).await;
     assert_eq!(code(&r), "ok");
-    assert_eq!(made(&pool).await.len(), 21);
-    let before = sworld(&pool).await;
-    let r = ts::create_task_from_template(&pool, &small.id, "UTC", Some(NOW)).await;
+    assert_eq!(made(&storage).await.len(), 21);
+    let before = world(&storage).await;
+    let r = app::create_task_from_template(&storage, &small.id, "UTC", Some(NOW)).await;
     assert_eq!(code(&r), "task_rate");
-    assert_eq!(sworld(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK015 "Save as template" from a task: all its subtasks, checked ones too, in
 /// their order, with their tags; the task and its subtasks are unchanged; using it
 /// gives open subtasks.
-#[sqlx::test]
-async fn save_task_as_template_takes_its_subtasks(pool: PgPool) {
+#[tokio::test]
+async fn save_task_as_template_takes_its_subtasks() {
+    let storage = Storage::in_memory();
     let new = NewTask {
         title: "Trip #travel",
         ..NewTask::default()
     };
-    let parent = create(&pool, &new, Some(NOW - 5000)).await.unwrap();
+    let parent = create(&storage, &new, Some(NOW - 5000)).await.unwrap();
     // Inserted out of their creation order.
-    let (third, _) = sub(&pool, parent, "Charger", 30).await;
-    let (first, first_h) = sub(&pool, parent, "Passport", 10).await;
-    let (second, _) = sub(&pool, parent, "Socks", 20).await;
-    let (zoo, _) = old_tag(&pool, "Zoo").await;
-    let (apple, _) = old_tag(&pool, "apple").await;
-    link(&pool, first, zoo).await;
-    link(&pool, first, apple).await;
-    sqlx::query("UPDATE tasks SET completed_at = now() WHERE id = $1")
-        .bind(second)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let third = sub(&storage, &parent, "Charger", 30).await;
+    let first_h = sub(&storage, &parent, "Passport", 10).await;
+    let second = sub(&storage, &parent, "Socks", 20).await;
+    let zoo = old_tag(&storage, "Zoo").await;
+    let apple = old_tag(&storage, "apple").await;
+    link(&storage, &first_h, &zoo).await;
+    link(&storage, &first_h, &apple).await;
+    complete_at(&storage, &second, "now").await;
     let _ = third;
-    let h = handle_of(&pool, parent).await;
-    let snaps = (snapshot(&pool, &h).await, snapshot(&pool, &first_h).await);
-    let tasks_before = made(&pool).await;
-    let saved = ts::save_task_as_template(&pool, &h, "UTC", Some(NOW))
+    let h = parent;
+    let snaps = (
+        snapshot(&storage, &h).await,
+        snapshot(&storage, &first_h).await,
+    );
+    let tasks_before = made(&storage).await;
+    let saved = app::save_task_as_template(&storage, &h, "UTC", Some(NOW))
         .await
         .unwrap();
     assert_eq!(saved.text, "Trip #travel");
     assert_eq!(saved.subtasks, ["Passport #apple #Zoo", "Socks", "Charger"]);
     assert_eq!(
-        (snapshot(&pool, &h).await, snapshot(&pool, &first_h).await),
+        (
+            snapshot(&storage, &h).await,
+            snapshot(&storage, &first_h).await
+        ),
         snaps
     );
-    assert_eq!(made(&pool).await, tasks_before);
+    assert_eq!(made(&storage).await, tasks_before);
     // Using it: the checked one comes back open.
-    ts::create_task_from_template(&pool, &saved.id, "UTC", Some(NOW))
+    app::create_task_from_template(&storage, &saved.id, "UTC", Some(NOW))
         .await
         .unwrap();
-    let rows = made(&pool).await;
-    let new_rows = &rows[tasks_before.len()..];
+    let rows = made(&storage).await;
+    let old = |row: &Made| tasks_before.iter().any(|before| before.4 == row.4);
+    let new_rows: Vec<Made> = rows.into_iter().filter(|row| !old(row)).collect();
     assert_eq!(
-        shape(new_rows),
+        shape(&new_rows),
         [
             ("Trip", None),
             ("Passport", Some("Trip")),
@@ -550,36 +515,36 @@ async fn save_task_as_template_takes_its_subtasks(pool: PgPool) {
         ]
     );
     assert!(new_rows.iter().all(|r| !r.3));
-    assert_eq!(tags_on(&pool, &new_rows[1].4).await, ["apple", "Zoo"]);
+    assert_eq!(tags_on(&storage, &new_rows[1].4).await, ["apple", "Zoo"]);
 }
 
 /// TK015 "Save as template": a subtask whose composed text passes 200 characters
 /// is `template_text_long` and nothing is saved; a subtask itself has no
 /// subtasks; 50 subtasks are saved.
-#[sqlx::test]
-async fn save_task_as_template_with_subtask_limits(pool: PgPool) {
-    let parent = task_at(&pool, "Parent", None, None, 1).await;
-    let (long, _) = sub(&pool, parent, &"x".repeat(195), 1).await;
-    let (short, _) = sub(&pool, parent, "Short", 2).await;
-    let (tag, _) = old_tag(&pool, "abcdef").await;
-    link(&pool, long, tag).await;
-    let h = handle_of(&pool, parent).await;
-    let before = sworld(&pool).await;
-    let r = ts::save_task_as_template(&pool, &h, "UTC", Some(NOW)).await;
+#[tokio::test]
+async fn save_task_as_template_with_subtask_limits() {
+    let storage = Storage::in_memory();
+    let parent = task_at(&storage, "Parent", None, None, 1).await;
+    let long = sub(&storage, &parent, &"x".repeat(195), 1).await;
+    let short = sub(&storage, &parent, "Short", 2).await;
+    let tag = old_tag(&storage, "abcdef").await;
+    link(&storage, &long, &tag).await;
+    let h = parent;
+    let before = world(&storage).await;
+    let r = app::save_task_as_template(&storage, &h, "UTC", Some(NOW)).await;
     assert_eq!(code(&r), "template_text_long");
-    assert_eq!(sworld(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
     // From the subtask itself: a template without subtasks.
-    let saved = ts::save_task_as_template(&pool, &handle_of(&pool, short).await, "UTC", Some(NOW))
+    let saved = app::save_task_as_template(&storage, &short, "UTC", Some(NOW))
         .await
         .unwrap();
     assert!(saved.subtasks.is_empty());
     // 50 subtasks.
-    let other = task_at(&pool, "Fifty", None, None, 2).await;
-    super::subtasks::seed_subs(&pool, other, 50, "s").await;
-    let saved =
-        ts::save_task_as_template(&pool, &handle_of(&pool, other).await, "UTC", Some(NOW + 61))
-            .await
-            .unwrap();
+    let other = task_at(&storage, "Fifty", None, None, 2).await;
+    super::subtasks::seed_subs(&storage, &other, 50, "s").await;
+    let saved = app::save_task_as_template(&storage, &other, "UTC", Some(NOW + 61))
+        .await
+        .unwrap();
     assert_eq!(saved.subtasks.len(), 50);
     assert_eq!(saved.subtasks[0], "s 1");
     assert_eq!(saved.subtasks[49], "s 50");
@@ -587,19 +552,16 @@ async fn save_task_as_template_with_subtask_limits(pool: PgPool) {
 
 /// TK015 "Choose tasks": every active task comes with the texts of its subtasks,
 /// checked ones too, oldest first; a subtask has none of its own.
-#[sqlx::test]
-async fn task_choices_bring_their_subtasks(pool: PgPool) {
-    let parent = task_at(&pool, "Pack", None, None, 1).await;
-    let a = task_at(&pool, "Socks", Some(parent), None, 3).await;
-    task_at(&pool, "Passport", Some(parent), None, 2).await;
-    let (tag, _) = old_tag(&pool, "Bag").await;
-    link(&pool, a, tag).await;
-    sqlx::query("UPDATE tasks SET completed_at = now() WHERE id = $1")
-        .bind(a)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let got: Vec<(String, Vec<String>)> = ts::task_choices(&pool)
+#[tokio::test]
+async fn task_choices_bring_their_subtasks() {
+    let storage = Storage::in_memory();
+    let parent = task_at(&storage, "Pack", None, None, 1).await;
+    let a = task_at(&storage, "Socks", Some(&parent), None, 3).await;
+    task_at(&storage, "Passport", Some(&parent), None, 2).await;
+    let tag = old_tag(&storage, "Bag").await;
+    link(&storage, &a, &tag).await;
+    complete_at(&storage, &a, "now").await;
+    let got: Vec<(String, Vec<String>)> = app::task_choices(&storage)
         .await
         .unwrap()
         .into_iter()
@@ -623,11 +585,12 @@ async fn task_choices_bring_their_subtasks(pool: PgPool) {
 
 /// TK015 "Edit": subtask lines round-trip through the list under their task; an
 /// edit that leaves out a task line and its subtasks removes them.
-#[sqlx::test]
-async fn event_template_subtask_lines_round_trip(pool: PgPool) {
-    let (_, trip) = old_tag(&pool, "Trip").await;
+#[tokio::test]
+async fn event_template_subtask_lines_round_trip() {
+    let storage = Storage::in_memory();
+    let trip = old_tag(&storage, "Trip").await;
     let t = save_et(
-        &pool,
+        &storage,
         et(
             "Trip",
             "5",
@@ -646,7 +609,10 @@ async fn event_template_subtask_lines_round_trip(pool: PgPool) {
         ("Towel", None, "before", true),
     ];
     assert_eq!(lines_of(&t), want);
-    assert_eq!(lines_of(&ts::list(&pool).await.unwrap().events[0]), want);
+    assert_eq!(
+        lines_of(&app::templates(&storage).await.unwrap().events[0]),
+        want
+    );
     let form = et(
         "Trip",
         "5",
@@ -654,7 +620,7 @@ async fn event_template_subtask_lines_round_trip(pool: PgPool) {
         "",
         "during\t1\tSwim\nsub\t\tTowel\nsub\t\tGoggles",
     );
-    let edited = ts::save_event_template(&pool, &t.id, &form, Some(NOW))
+    let edited = app::save_event_template(&storage, &t.id, &form, Some(NOW))
         .await
         .unwrap();
     assert_eq!(
@@ -669,18 +635,19 @@ async fn event_template_subtask_lines_round_trip(pool: PgPool) {
 
 /// TK015-A1, A2: every bad subtask line gives its code and writes nothing, new or
 /// edited; 50 lines with subtasks are saved, 51 are `template_tasks`.
-#[sqlx::test]
-async fn bad_subtask_lines_write_nothing(pool: PgPool) {
-    let (_, trip) = old_tag(&pool, "Trip").await;
+#[tokio::test]
+async fn bad_subtask_lines_write_nothing() {
+    let storage = Storage::in_memory();
+    let trip = old_tag(&storage, "Trip").await;
     let fifty = format!("1\tA{}", "\nsub\t\ts".repeat(49));
-    let big = save_et(&pool, et("Big", "3", &trip, "", &fifty))
+    let big = save_et(&storage, et("Big", "3", &trip, "", &fifty))
         .await
         .unwrap();
     assert_eq!(big.tasks.len(), 50);
-    let kept = save_et(&pool, et("Kept", "3", &trip, "", "1\tA\nsub\t\tb"))
+    let kept = save_et(&storage, et("Kept", "3", &trip, "", "1\tA\nsub\t\tb"))
         .await
         .unwrap();
-    let before = sworld(&pool).await;
+    let before = world(&storage).await;
     let cases: Vec<(String, &str)> = vec![
         ("sub\t\tfirst".into(), "template_subtask"),
         ("sub\t\tfirst\n1\tA".into(), "template_subtask"),
@@ -698,10 +665,10 @@ async fn bad_subtask_lines_write_nothing(pool: PgPool) {
         ("1\tA\nSUB\t\tb".into(), "event_phase"),
     ];
     for (lines, want) in &cases {
-        let r = save_et(&pool, et("New", "3", &trip, "", lines)).await;
+        let r = save_et(&storage, et("New", "3", &trip, "", lines)).await;
         assert_eq!(code(&r), *want, "new {lines:?}");
-        let r = ts::save_event_template(
-            &pool,
+        let r = app::save_event_template(
+            &storage,
             &kept.id,
             &et("Kept", "3", &trip, "", lines),
             Some(NOW),
@@ -709,16 +676,17 @@ async fn bad_subtask_lines_write_nothing(pool: PgPool) {
         .await;
         assert_eq!(code(&r), *want, "edit {lines:?}");
     }
-    assert_eq!(sworld(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 /// TK015 "Use": each subtask line becomes a subtask of the task line before it, in
 /// order, with the event's tags and its own, no due date and no phase row.
-#[sqlx::test]
-async fn using_an_event_template_creates_the_subtasks(pool: PgPool) {
-    let (_, trip) = old_tag(&pool, "Trip").await;
+#[tokio::test]
+async fn using_an_event_template_creates_the_subtasks() {
+    let storage = Storage::in_memory();
+    let trip = old_tag(&storage, "Trip").await;
     let t = save_et(
-        &pool,
+        &storage,
         et(
             "Trip",
             "7",
@@ -730,14 +698,14 @@ async fn using_an_event_template_creates_the_subtasks(pool: PgPool) {
     .await
     .unwrap();
     let event = create_event_from(
-        &pool,
+        &storage,
         &ev("Trip", "2026-12-20", "2026-12-26", &trip, ""),
         Some(&t.id),
         Some(NOW),
     )
     .await
     .unwrap();
-    let rows = made(&pool).await;
+    let rows = made(&storage).await;
     assert_eq!(
         shape(&rows),
         [
@@ -762,21 +730,18 @@ async fn using_an_event_template_creates_the_subtasks(pool: PgPool) {
         ]
     );
     assert!(rows.iter().all(|r| !r.3));
-    assert_eq!(tags_on(&pool, &rows[1].4).await, ["bag", "Trip"]);
-    assert_eq!(tags_on(&pool, &rows[2].4).await, ["Trip"]);
-    assert_eq!(tags_on(&pool, &rows[4].4).await, ["Trip"]);
-    // Phase rows: only Swim's (during); none for a subtask.
-    let phases: Vec<(String, String)> = sqlx::query_as(
-        "SELECT t.title, p.phase FROM event_task_phases p JOIN tasks t ON t.id = p.task_id
-          ORDER BY t.id",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(phases, [("Swim".to_owned(), "during".to_owned())]);
+    assert_eq!(tags_on(&storage, &rows[1].4).await, ["bag", "Trip"]);
+    assert_eq!(tags_on(&storage, &rows[2].4).await, ["Trip"]);
+    assert_eq!(tags_on(&storage, &rows[4].4).await, ["Trip"]);
+    // Phases: only Swim's (during); none for a subtask.
+    let phases = phases(&storage).await;
+    assert_eq!(
+        phases,
+        [(event.id.clone(), rows[3].4.clone(), "during".into())]
+    );
     // The event lists them all.
-    let listed = crate::tasks::list::list(
-        &pool,
+    let listed = app::list(
+        &storage,
         crate::tasks::views::View::Event(event.id.clone()),
         "UTC",
         Some(NOW),
@@ -789,22 +754,23 @@ async fn using_an_event_template_creates_the_subtasks(pool: PgPool) {
 /// TK015-A3: with `task_limit`, `task_total`, `tag_limit` or `tag_count` reached at
 /// a subtask line, nothing is written: no event, no task, no tag. 49 subtasks under
 /// one task line work (the task rate does not apply to event templates).
-#[sqlx::test]
-async fn using_an_event_template_with_subtasks_is_all_or_nothing(pool: PgPool) {
-    let (_, trip) = old_tag(&pool, "Trip").await;
+#[tokio::test]
+async fn using_an_event_template_with_subtasks_is_all_or_nothing() {
+    let storage = Storage::in_memory();
+    let trip = old_tag(&storage, "Trip").await;
     let mut handles = vec![trip.clone()];
     for i in 0..4 {
-        handles.push(old_tag(&pool, &format!("ev{i}")).await.1);
+        handles.push(old_tag(&storage, &format!("ev{i}")).await);
     }
     let five = handles.join(" ");
     let t = save_et(
-        &pool,
+        &storage,
         et("T", "3", &trip, "", "1\tParent\nsub\t\ta\nsub\t\tb #newtag"),
     )
     .await
     .unwrap();
     let many = save_et(
-        &pool,
+        &storage,
         et(
             "Many",
             "3",
@@ -817,71 +783,55 @@ async fn using_an_event_template_with_subtasks_is_all_or_nothing(pool: PgPool) {
     .unwrap();
     let form = ev("T", "2026-12-01", "2026-12-03", &trip, "");
     let later = NOW + 10_000;
-    let attempt = |now: i64| create_event_from(&pool, &form, Some(t.id.as_str()), Some(now));
+    let attempt = |now: i64| create_event_from(&storage, &form, Some(t.id.as_str()), Some(now));
     // task_limit: 498 active; `b` would be the 501st.
-    seed_at(&pool, 498, NOW - 100_000, false).await;
-    let before = sworld(&pool).await;
+    seed_at(&storage, 498, NOW - 100_000, false).await;
+    let before = world(&storage).await;
     assert_eq!(code(&attempt(later).await), "task_limit");
-    assert_eq!(sworld(&pool).await, before, "task_limit");
+    assert_eq!(world(&storage).await, before, "task_limit");
     // task_total: 1998 in all.
-    sqlx::query("UPDATE tasks SET completed_at = '2020-01-02'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    seed_at(&pool, 1500, NOW - 100_000, true).await;
-    let before = sworld(&pool).await;
+    edit_tasks(&storage, |task| task.completed_at = Some(time(LONG_AGO))).await;
+    seed_at(&storage, 1500, NOW - 100_000, true).await;
+    let before = world(&storage).await;
     assert_eq!(code(&attempt(later).await), "task_total");
-    assert_eq!(sworld(&pool).await, before, "task_total");
-    sqlx::query("DELETE FROM tasks")
-        .execute(&pool)
-        .await
-        .unwrap();
+    assert_eq!(world(&storage).await, before, "task_total");
+    remove_tasks(&storage).await;
     // tag_limit: 100 tags with the event's; only `b` names a new one.
-    sqlx::query(
-        "INSERT INTO tags (name, name_key, created_at)
-         SELECT 'g' || g, 'g' || g, '2020-01-01' FROM generate_series(1, 95) g",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let before = sworld(&pool).await;
+    tags_at(&storage, 95, "g", time(LONG_AGO)).await;
+    let before = world(&storage).await;
     assert_eq!(code(&attempt(later).await), "tag_limit");
-    assert_eq!(sworld(&pool).await, before, "tag_limit");
-    sqlx::query("DELETE FROM tags WHERE name LIKE 'g%'")
-        .execute(&pool)
-        .await
-        .unwrap();
+    assert_eq!(world(&storage).await, before, "tag_limit");
+    remove_rows(&storage, |book| &mut book.tags, |t| t.name.starts_with('g')).await;
     // tag_count: 5 event tags and 6 of the subtask's own.
-    let before = sworld(&pool).await;
+    let before = world(&storage).await;
     let r = create_event_from(
-        &pool,
+        &storage,
         &ev("Many", "2026-12-01", "2026-12-03", &five, ""),
         Some(&many.id),
         Some(later),
     )
     .await;
     assert_eq!(code(&r), "tag_count");
-    assert_eq!(sworld(&pool).await, before, "tag_count");
+    assert_eq!(world(&storage).await, before, "tag_count");
     // With room it works; 49 subtasks under one line as well.
     assert_eq!(code(&attempt(later).await), "ok");
     let fifty = format!("1\tA{}", "\nsub\t\ts".repeat(49));
-    let big = save_et(&pool, et("Big", "3", &trip, "", &fifty))
+    let big = save_et(&storage, et("Big", "3", &trip, "", &fifty))
         .await
         .unwrap();
     let r = create_event_from(
-        &pool,
+        &storage,
         &ev("Big", "2026-12-05", "2026-12-07", &trip, ""),
         Some(&big.id),
         Some(later + 61),
     )
     .await;
     assert_eq!(code(&r), "ok");
-    let n: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM tasks s JOIN tasks p ON p.id = s.parent_id WHERE p.title = 'A'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    let all = made(&storage).await;
+    let n = all
+        .iter()
+        .filter(|row| row.1.as_deref() == Some("A"))
+        .count();
     assert_eq!(n, 49);
 }
 
@@ -889,35 +839,32 @@ async fn using_an_event_template_with_subtasks_is_all_or_nothing(pool: PgPool) {
 /// subtasks (checked ones too, without the event's tags); a subtask that is part
 /// of the event is saved only under its parent; one whose parent isn't part of the
 /// event is a task line of its own. Nothing about the tasks changes.
-#[sqlx::test]
-async fn save_event_as_template_takes_the_subtasks(pool: PgPool) {
-    let (trip_id, trip) = old_tag(&pool, "Trip").await;
-    let (docs, _) = old_tag(&pool, "Docs").await;
+#[tokio::test]
+async fn save_event_as_template_takes_the_subtasks() {
+    let storage = Storage::in_memory();
+    let trip = old_tag(&storage, "Trip").await;
+    let docs = old_tag(&storage, "Docs").await;
     let event = create_event(
-        &pool,
+        &storage,
         &ev("Holiday", "2026-12-20", "2026-12-26", &trip, ""),
         Some(NOW),
     )
     .await
     .unwrap();
-    let pack = task_at(&pool, "Pack", None, Some("2026-12-17"), 1).await;
-    let garden = task_at(&pool, "Garden", None, None, 2).await;
-    let hotel = task_at(&pool, "Book hotel", None, None, 3).await;
-    let passport = task_at(&pool, "Passport", Some(pack), None, 10).await;
-    let socks = task_at(&pool, "Socks", Some(pack), None, 11).await;
-    let charger = task_at(&pool, "Charger", Some(pack), None, 12).await;
-    let water = task_at(&pool, "Water plants", Some(garden), None, 13).await;
-    for id in [pack, hotel, passport, charger, water] {
-        link(&pool, id, trip_id).await;
+    let pack = task_at(&storage, "Pack", None, Some("2026-12-17"), 1).await;
+    let garden = task_at(&storage, "Garden", None, None, 2).await;
+    let hotel = task_at(&storage, "Book hotel", None, None, 3).await;
+    let passport = task_at(&storage, "Passport", Some(&pack), None, 10).await;
+    let socks = task_at(&storage, "Socks", Some(&pack), None, 11).await;
+    let charger = task_at(&storage, "Charger", Some(&pack), None, 12).await;
+    let water = task_at(&storage, "Water plants", Some(&garden), None, 13).await;
+    for id in [&pack, &hotel, &passport, &charger, &water] {
+        link(&storage, id, &trip).await;
     }
-    link(&pool, passport, docs).await;
-    sqlx::query("UPDATE tasks SET completed_at = now() WHERE id = $1")
-        .bind(socks)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let before = made(&pool).await;
-    let saved = ts::save_event_as_template(&pool, &event.id, Some(NOW + 1))
+    link(&storage, &passport, &docs).await;
+    complete_at(&storage, &socks, "now").await;
+    let before = made(&storage).await;
+    let saved = app::save_event_as_template(&storage, &event.id, Some(NOW + 1))
         .await
         .unwrap();
     assert_eq!(
@@ -931,17 +878,17 @@ async fn save_event_as_template_takes_the_subtasks(pool: PgPool) {
             ("Charger", None, "before", true),
         ]
     );
-    assert_eq!(made(&pool).await, before);
+    assert_eq!(made(&storage).await, before);
     // Using it again rebuilds the same shape.
     let r = create_event_from(
-        &pool,
+        &storage,
         &ev("Again", "2027-01-10", "2027-01-16", &trip, ""),
         Some(&saved.id),
         Some(NOW + 61),
     )
     .await;
     assert_eq!(code(&r), "ok");
-    let rows = made(&pool).await;
+    let rows = made(&storage).await;
     assert_eq!(
         shape(&rows[before.len()..]),
         [
@@ -957,161 +904,74 @@ async fn save_event_as_template_takes_the_subtasks(pool: PgPool) {
 
 /// TK015-A1 "Save as template" from an event: 50 lines with subtasks are saved,
 /// 51 are `template_tasks` and nothing is written.
-#[sqlx::test]
-async fn save_event_as_template_counts_subtasks_in_the_limit(pool: PgPool) {
-    let (trip_id, trip) = old_tag(&pool, "Trip").await;
+#[tokio::test]
+async fn save_event_as_template_counts_subtasks_in_the_limit() {
+    let storage = Storage::in_memory();
+    let trip = old_tag(&storage, "Trip").await;
     let event = create_event(
-        &pool,
+        &storage,
         &ev("Holiday", "2026-12-20", "2026-12-26", &trip, ""),
         Some(NOW),
     )
     .await
     .unwrap();
     for i in 0..10 {
-        let parent = task_at(&pool, &format!("p{i}"), None, None, i).await;
-        link(&pool, parent, trip_id).await;
+        let parent = task_at(&storage, &format!("p{i}"), None, None, i).await;
+        link(&storage, &parent, &trip).await;
         for j in 0..4 {
             task_at(
-                &pool,
+                &storage,
                 &format!("p{i} s{j}"),
-                Some(parent),
+                Some(&parent),
                 None,
                 100 + i * 10 + j,
             )
             .await;
         }
     }
-    let extra = task_at(&pool, "one too many", None, None, 50).await;
-    task_at(&pool, "extra sub", Some(extra), None, 500).await;
-    let before = sworld(&pool).await;
+    let extra = task_at(&storage, "one too many", None, None, 50).await;
+    task_at(&storage, "extra sub", Some(&extra), None, 500).await;
+    let before = world(&storage).await;
     // The extra task has no Trip tag: its subtask isn't part of the event either.
-    let saved = ts::save_event_as_template(&pool, &event.id, Some(NOW + 1)).await;
+    let saved = app::save_event_as_template(&storage, &event.id, Some(NOW + 1)).await;
     assert_eq!(code(&saved), "ok");
     assert_eq!(saved.unwrap().tasks.len(), 50);
-    ts::delete_template(&pool, &ts::list(&pool).await.unwrap().events[0].id.clone())
-        .await
-        .unwrap();
-    assert_eq!(sworld(&pool).await, before);
-    link(&pool, extra, trip_id).await;
-    let before = sworld(&pool).await;
-    let r = ts::save_event_as_template(&pool, &event.id, Some(NOW + 100)).await;
+    app::delete_template(
+        &storage,
+        &app::templates(&storage).await.unwrap().events[0].id.clone(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(world(&storage).await, before);
+    link(&storage, &extra, &trip).await;
+    let before = world(&storage).await;
+    let r = app::save_event_as_template(&storage, &event.id, Some(NOW + 100)).await;
     assert_eq!(code(&r), "template_tasks");
-    assert_eq!(sworld(&pool).await, before);
+    assert_eq!(world(&storage).await, before);
 }
 
 // ---------------------------------------------------------------------------
-// Second layer and older templates
+// Templates without subtasks
 // ---------------------------------------------------------------------------
 
-/// TK015-A2 "Second layer": the database refuses subtask rows the rules would
-/// refuse.
-#[sqlx::test]
-async fn the_database_refuses_bad_subtask_rows(pool: PgPool) {
-    let tt_id: i64 =
-        sqlx::query_scalar("INSERT INTO task_templates (text) VALUES ('ok') RETURNING id")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    let et_id: i64 = sqlx::query_scalar(
-        "INSERT INTO event_templates (name, name_key, length_days) VALUES ('Ok', 'ok', 3) RETURNING id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO task_template_subtasks (template_id, position, text) VALUES ({tt_id}, 0, 'a');
-         INSERT INTO event_template_tasks (template_id, position, text) VALUES ({et_id}, 0, 'a')"
-    )))
-    .execute(&pool)
-    .await
-    .unwrap();
-    let long = "x".repeat(201);
-    let bad = [
-        format!("INSERT INTO task_template_subtasks VALUES ({tt_id}, -1, 'a')"),
-        format!("INSERT INTO task_template_subtasks VALUES ({tt_id}, 50, 'a')"),
-        format!("INSERT INTO task_template_subtasks VALUES ({tt_id}, 1, '')"),
-        format!("INSERT INTO task_template_subtasks VALUES ({tt_id}, 1, '{long}')"),
-        format!("INSERT INTO task_template_subtasks VALUES ({tt_id}, 0, 'dup')"),
-        format!("INSERT INTO task_template_subtasks VALUES ({tt_id}, 1, NULL)"),
-        "INSERT INTO task_template_subtasks VALUES (999999, 1, 'a')".into(),
-        format!(
-            "INSERT INTO event_template_tasks (template_id, position, text, subtask)
-             VALUES ({et_id}, 1, 's', NULL)"
-        ),
-        "INSERT INTO event_templates (name, name_key, length_days) VALUES ('F', 'f', 3);
-         INSERT INTO event_template_tasks (template_id, position, text, subtask)
-         SELECT id, 0, 'first', true FROM event_templates WHERE name = 'F'"
-            .into(),
-        format!(
-            "INSERT INTO event_template_tasks (template_id, position, text, days_before, subtask)
-             VALUES ({et_id}, 1, 's', 2, true)"
-        ),
-        format!(
-            "INSERT INTO event_template_tasks (template_id, position, text, phase, subtask)
-             VALUES ({et_id}, 1, 's', 'during', true)"
-        ),
-        format!("UPDATE event_template_tasks SET subtask = true WHERE template_id = {et_id}"),
-    ];
-    for sql in &bad {
-        let mut tx = pool.begin().await.unwrap();
-        let r = sqlx::raw_sql(sqlx::AssertSqlSafe(sql.clone()))
-            .execute(&mut *tx)
-            .await;
-        assert!(r.is_err(), "accepted: {sql}");
-    }
-    // The good ones, and the cascade.
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO task_template_subtasks VALUES ({tt_id}, 49, '{}');
-         INSERT INTO event_template_tasks (template_id, position, text, subtask)
-         VALUES ({et_id}, 1, 's', true)",
-        "x".repeat(200)
-    )))
-    .execute(&pool)
-    .await
-    .unwrap();
-    sqlx::query("DELETE FROM task_templates")
-        .execute(&pool)
+/// TK015: templates without subtasks have none in the list and make none when used.
+#[tokio::test]
+async fn templates_without_subtasks_make_none() {
+    let storage = Storage::in_memory();
+    let trip = old_tag(&storage, "Trip").await;
+    save_tt(&storage, with_subs("Old #x", "")).await.unwrap();
+    let lines = "\tline 0\n\tline 1";
+    save_et(&storage, et("Old trip", "3", &trip, "", lines))
         .await
         .unwrap();
-    sqlx::query("DELETE FROM event_templates")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let left: (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM task_template_subtasks),
-                (SELECT count(*) FROM event_template_tasks)",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(left, (0, 0));
-}
-
-/// TK015 "Templates saved before this change still work and have no subtasks":
-/// rows written without the new column and table read and use as before.
-#[sqlx::test]
-async fn templates_saved_before_have_no_subtasks(pool: PgPool) {
-    let (trip_id, trip) = old_tag(&pool, "Trip").await;
-    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO task_templates (text, due_offset, created_at) VALUES ('Old #x', 1, '2020-01-01');
-         INSERT INTO event_templates (name, name_key, length_days, created_at)
-         VALUES ('Old trip', 'old trip', 3, '2020-01-01');
-         INSERT INTO event_template_tags (template_id, tag_id)
-         SELECT id, {trip_id} FROM event_templates;
-         INSERT INTO event_template_tasks (template_id, position, text, days_before)
-         SELECT id, p, 'line ' || p, NULL FROM event_templates, generate_series(0, 1) p"
-    )))
-    .execute(&pool)
-    .await
-    .unwrap();
-    let list = ts::list(&pool).await.unwrap();
+    let list = app::templates(&storage).await.unwrap();
     assert!(list.tasks[0].subtasks.is_empty());
     assert!(list.events[0].tasks.iter().all(|l| !l.subtask));
-    ts::create_task_from_template(&pool, &list.tasks[0].id, "UTC", Some(NOW))
+    app::create_task_from_template(&storage, &list.tasks[0].id, "UTC", Some(NOW))
         .await
         .unwrap();
     create_event_from(
-        &pool,
+        &storage,
         &ev("Old trip", "2026-12-01", "2026-12-03", &trip, ""),
         Some(&list.events[0].id),
         Some(NOW),
@@ -1119,7 +979,7 @@ async fn templates_saved_before_have_no_subtasks(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(
-        shape(&made(&pool).await),
+        shape(&made(&storage).await),
         [("Old", None), ("line 0", None), ("line 1", None)]
     );
 }

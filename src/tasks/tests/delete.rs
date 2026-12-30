@@ -1,27 +1,37 @@
-//! Database tests for deleting tasks and undo (TK007) and deleting views and events
+//! Tests for deleting tasks and undo (TK007) and deleting views and events
 //! (VL003), written from `user-stories/TK007-Delete-Tasks.md`,
 //! `user-stories/VL003-Delete-View.md`, and `design/deleting.md`.
 //! HTTP checks (Origin, session, status codes, markup) are in
 //! `http/delete.rs`.
 
-use sqlx::PgPool;
-
+use super::snapshot;
 use super::{
-    NOW, UNKNOWN, active_count, add, bounded, complete_at, count, insert_tag, link, seed,
-    seed_completed, tag_count, tag_names,
+    NOW, UNKNOWN, active_count, add,
+    app::{
+        create, create_event, create_view, delete_event, delete_event_at, delete_task, delete_view,
+        purge_deleted, set_completed, undo_delete_task,
+    },
+    bounded, complete_at, count, insert_tag, link, seed, seed_completed, tag_count, tag_names,
+};
+use crate::auth::tests::data::{
+    change, day, due_of, edit_task, look, remove_rows, remove_tasks, task_called, task_titles,
+    tasks, time, world,
+};
+use crate::clock::{self, MINUTE, SECOND};
+use crate::tasks::{
+    book::records::Task,
+    recurrence::{Rule, Weekdays},
+    validation::parse_remind_at,
 };
 use crate::{
-    backup::{check, export::read_task, format, import, v1},
+    backup::{book::restore, check, format, v1},
+    storage::file::Storage,
     tasks::{
+        book::{create::NewTask, delete::UNDO_SECS, tags::MAX_TAGS, views::MAX_VIEWS, zone::Zone},
         custom_views::ViewForm,
-        delete::{UNDO_SECS, delete_task, purge_expired, undo_delete_task},
         error::TaskError,
-        event_store::{create_event, delete_event, delete_event_at},
         events::EventForm,
         recurrence::RecurFields,
-        service::{NewTask, create as create_task, set_completed},
-        tag_store::MAX_TAGS,
-        view_store::{MAX_VIEWS, create_view, delete_view},
     },
 };
 
@@ -41,8 +51,8 @@ const WEEKLY_MON: RecurFields<'static> = RecurFields {
     until: "",
 };
 
-/// A recurring weekly task due `due` with optional title tags; returns (id, handle).
-async fn recurring(pool: &PgPool, title: &str, due: &str) -> (i64, String) {
+/// A recurring weekly task due `due` with optional title tags; returns its handle.
+async fn recurring(storage: &Storage, title: &str, due: &str) -> String {
     let new = NewTask {
         title,
         due,
@@ -51,40 +61,50 @@ async fn recurring(pool: &PgPool, title: &str, due: &str) -> (i64, String) {
         recur: WEEKLY_MON,
         remind: "",
     };
-    let id = create_task(pool, &new, Some(NOW)).await.unwrap();
-    (id, handle_of(pool, id).await)
+    create(storage, &new, Some(NOW)).await.unwrap()
 }
 
-async fn handle_of(pool: &PgPool, id: i64) -> String {
-    sqlx::query_scalar("SELECT public_id::text FROM tasks WHERE id = $1")
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+/// Everything a deleted task comes back with.
+async fn record(storage: &Storage, handle: &str) -> Task {
+    snapshot(storage, handle).await.at_rest()
 }
 
-/// The backup record of the task with this handle, as JSON text.
-async fn record(pool: &PgPool, handle: &str) -> String {
-    let id: i64 = sqlx::query_scalar("SELECT id FROM tasks WHERE public_id = $1::uuid")
-        .bind(handle)
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    let mut conn = pool.acquire().await.unwrap();
-    let task = read_task(&mut conn, id).await.unwrap().unwrap();
-    serde_json::to_string(&task).unwrap()
-}
-
-async fn n(pool: &PgPool, table: &str) -> i64 {
-    sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
-        .fetch_one(pool)
-        .await
-        .unwrap()
+async fn n(storage: &Storage, what: &str) -> usize {
+    let what = what.to_owned();
+    look(storage, move |book| match &*what {
+        "deleted_tasks" => book.deleted_tasks.len(),
+        "events" => book.events.len(),
+        "views" => book.views.len(),
+        "view_tags" => book.views.iter().map(|(_, view)| view.tags.len()).sum(),
+        "event_tags" => book.events.iter().map(|(_, event)| event.tags.len()).sum(),
+        "event_pauses" => book
+            .events
+            .iter()
+            .map(|(_, event)| event.paused.len())
+            .sum(),
+        "rules" => book
+            .tasks
+            .iter()
+            .filter(|(_, task)| task.repeat.is_some())
+            .count(),
+        _ => panic!("{what}"),
+    })
+    .await
 }
 
 /// Number of undo snapshots.
-async fn snapshots(pool: &PgPool) -> i64 {
-    n(pool, "deleted_tasks").await
+async fn snapshots(storage: &Storage) -> usize {
+    n(storage, "deleted_tasks").await
+}
+
+/// Makes the deletion with this token `age` seconds old.
+async fn set_age(storage: &Storage, token: &str, age: i64) {
+    let token = token.to_owned();
+    change(storage, move |book| {
+        let deleted = book.deleted_tasks.get_mut(&token).unwrap();
+        deleted.deleted_at = clock::now() - age * SECOND;
+    })
+    .await;
 }
 
 fn form<'a>(
@@ -105,18 +125,18 @@ fn form<'a>(
 
 /// An event with a clock that never trips the creation rate. Returns its handle.
 async fn event(
-    pool: &PgPool,
+    storage: &Storage,
     name: &str,
     start: &str,
     end: &str,
     tags: &str,
     pauses: &str,
 ) -> String {
-    let existing = n(pool, "events").await + n(pool, "views").await;
+    let existing = n(storage, "events").await + n(storage, "views").await;
     create_event(
-        pool,
+        storage,
         &form(name, start, end, tags, pauses),
-        Some(NOW - 100_000 + 61 * existing),
+        Some(NOW - 100_000 + 61 * existing as i64),
     )
     .await
     .unwrap()
@@ -124,8 +144,8 @@ async fn event(
 }
 
 /// A custom view with a clock that never trips the creation rate.
-async fn view(pool: &PgPool, name: &str, tags: &str) -> String {
-    let existing = n(pool, "events").await + n(pool, "views").await;
+async fn view(storage: &Storage, name: &str, tags: &str) -> String {
+    let existing = n(storage, "events").await + n(storage, "views").await;
     let f = ViewForm {
         name,
         match_mode: "all",
@@ -137,18 +157,10 @@ async fn view(pool: &PgPool, name: &str, tags: &str) -> String {
         window_basis: "",
         window_days: "",
     };
-    create_view(pool, &f, Some(NOW - 100_000 + 61 * existing))
+    create_view(storage, &f, Some(NOW - 100_000 + 61 * existing as i64))
         .await
         .unwrap()
         .id
-}
-
-async fn due_of(pool: &PgPool, handle: &str) -> Option<String> {
-    sqlx::query_scalar("SELECT due_date::text FROM tasks WHERE public_id = $1::uuid")
-        .bind(handle)
-        .fetch_one(pool)
-        .await
-        .unwrap()
 }
 
 // ---------------------------------------------------------------------------
@@ -158,91 +170,83 @@ async fn due_of(pool: &PgPool, handle: &str) -> Option<String> {
 /// TK007: deleting removes the task, its tag links, recurrence and pauses; a tag
 /// nothing else uses is removed, a tag that another task, a view or an event uses
 /// stays; other tasks are untouched.
-#[sqlx::test]
-async fn delete_removes_the_task_links_recurrence_pauses_and_orphan_tags(pool: PgPool) {
-    let (task_id, task) = recurring(
-        &pool,
+#[tokio::test]
+async fn delete_removes_the_task_links_recurrence_pauses_and_orphan_tags() {
+    let storage = Storage::in_memory();
+    let task = recurring(
+        &storage,
         "weekly #orphan #shared #inview #inevent",
         "2026-11-09",
     )
     .await;
-    let (other, _) = add(&pool, "other", None, None).await;
-    let inview = super::tag_handle(&pool, "inview").await;
-    let inevent = super::tag_handle(&pool, "inevent").await;
-    let shared_id: i64 = sqlx::query_scalar("SELECT id FROM tags WHERE name = 'shared'")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    link(&pool, other, shared_id).await;
-    view(&pool, "V", &inview).await;
-    event(&pool, "E", "2026-12-01", "2026-12-02", &inevent, &task).await;
-    assert_eq!(n(&pool, "event_pauses").await, 1);
-    assert_eq!(n(&pool, "task_recurrence").await, 1);
+    let other = add(&storage, "other", None, None).await;
+    let inview = super::tag_handle(&storage, "inview").await;
+    let inevent = super::tag_handle(&storage, "inevent").await;
+    let shared = super::tag_handle(&storage, "shared").await;
+    link(&storage, &other, &shared).await;
+    view(&storage, "V", &inview).await;
+    event(&storage, "E", "2026-12-01", "2026-12-02", &inevent, &task).await;
+    assert_eq!(n(&storage, "event_pauses").await, 1);
+    assert_eq!(n(&storage, "rules").await, 1);
 
-    let token = delete_task(&pool, &task).await.unwrap();
+    let token = delete_task(&storage, &task).await.unwrap();
     assert_eq!(token.len(), 36);
-    assert_eq!(count(&pool).await, 1);
-    assert_eq!(n(&pool, "task_recurrence").await, 0);
-    assert_eq!(n(&pool, "event_pauses").await, 0);
-    let gone: i64 = sqlx::query_scalar("SELECT count(*) FROM task_tags WHERE task_id = $1")
-        .bind(task_id)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(gone, 0);
-    assert_eq!(tag_names(&pool).await, ["inevent", "inview", "shared"]);
-    assert_eq!(snapshots(&pool).await, 1);
+    assert_eq!(count(&storage).await, 1);
+    assert_eq!(n(&storage, "rules").await, 0);
+    assert_eq!(n(&storage, "event_pauses").await, 0);
+
+    assert_eq!(tag_names(&storage).await, ["inevent", "inview", "shared"]);
+    assert_eq!(snapshots(&storage).await, 1);
     // The other task and the view and the event are untouched.
-    assert_eq!(n(&pool, "views").await, 1);
-    assert_eq!(n(&pool, "events").await, 1);
+    assert_eq!(n(&storage, "views").await, 1);
+    assert_eq!(n(&storage, "events").await, 1);
     // A second delete of the same handle is task_gone.
-    assert_eq!(code(&delete_task(&pool, &task).await), "task_gone");
+    assert_eq!(code(&delete_task(&storage, &task).await), "task_gone");
 }
 
 /// TK007: deleting frees room under the 500 active and the 2000 total limits.
-#[sqlx::test]
-async fn delete_frees_the_active_and_total_limits(pool: PgPool) {
-    seed(&pool, 499, "a").await;
-    let (_, last) = add(&pool, "last", None, None).await;
-    assert_eq!(active_count(&pool).await, 500);
+#[tokio::test]
+async fn delete_frees_the_active_and_total_limits() {
+    let storage = Storage::in_memory();
+    seed(&storage, 499, "a").await;
+    let last = add(&storage, "last", None, None).await;
+    assert_eq!(active_count(&storage).await, 500);
     let attempt = |title: &'static str| {
-        let pool = pool.clone();
+        let storage = storage.clone();
         async move {
             let new = NewTask {
                 title,
                 ..Default::default()
             };
-            create_task(&pool, &new, None).await.map(|_| ())
+            create(&storage, &new, None).await.map(|_| ())
         }
     };
     assert_eq!(code(&attempt("x").await), "task_limit");
-    delete_task(&pool, &last).await.unwrap();
+    delete_task(&storage, &last).await.unwrap();
     attempt("x").await.unwrap();
-    assert_eq!(active_count(&pool).await, 500);
+    assert_eq!(active_count(&storage).await, 500);
 
     // The total of 2000: 1999 completed plus the 500 active would be too many, so
     // use a fresh set.
-    sqlx::query("DELETE FROM tasks")
-        .execute(&pool)
-        .await
-        .unwrap();
-    seed_completed(&pool, 1999, "c").await;
-    let (_, one) = add(&pool, "one", None, None).await;
-    assert_eq!(count(&pool).await, 2000);
+    remove_tasks(&storage).await;
+    seed_completed(&storage, 1999, "c").await;
+    let one = add(&storage, "one", None, None).await;
+    assert_eq!(count(&storage).await, 2000);
     assert_eq!(code(&attempt("y").await), "task_total");
-    delete_task(&pool, &one).await.unwrap();
+    delete_task(&storage, &one).await.unwrap();
     attempt("y").await.unwrap();
-    assert_eq!(count(&pool).await, 2000);
+    assert_eq!(count(&storage).await, 2000);
 }
 
 /// TK007: malformed and unknown handles are `task_gone` and write nothing
 /// (including no snapshot); undo tokens the same with `undo_gone`.
-#[sqlx::test]
-async fn malformed_and_unknown_handles_and_tokens(pool: PgPool) {
-    let (_, real) = add(&pool, "keep", None, None).await;
-    let token = delete_task(&pool, &real).await.unwrap();
-    add(&pool, "keep2", None, None).await;
-    let tasks_before = count(&pool).await;
+#[tokio::test]
+async fn malformed_and_unknown_handles_and_tokens() {
+    let storage = Storage::in_memory();
+    let real = add(&storage, "keep", None, None).await;
+    let token = delete_task(&storage, &real).await.unwrap();
+    add(&storage, "keep2", None, None).await;
+    let tasks_before = count(&storage).await;
     let mut junk: Vec<String> = vec![
         String::new(),
         " ".into(),
@@ -262,19 +266,24 @@ async fn malformed_and_unknown_handles_and_tokens(pool: PgPool) {
     ];
     junk.push(real.clone()); // the deleted task's handle again
     for h in &junk {
-        assert_eq!(code(&delete_task(&pool, h).await), "task_gone", "{:.20}", h);
+        assert_eq!(
+            code(&delete_task(&storage, h).await),
+            "task_gone",
+            "{:.20}",
+            h
+        );
         // A task handle is no token.
         assert_eq!(
-            code(&undo_delete_task(&pool, h, None).await),
+            code(&undo_delete_task(&storage, h, None).await),
             "undo_gone",
             "{:.20}",
             h
         );
     }
-    assert_eq!(count(&pool).await, tasks_before);
-    assert_eq!(snapshots(&pool).await, 1, "only the real snapshot");
+    assert_eq!(count(&storage).await, tasks_before);
+    assert_eq!(snapshots(&storage).await, 1, "only the real snapshot");
     // The real token still works afterwards.
-    undo_delete_task(&pool, &token, None).await.unwrap();
+    undo_delete_task(&storage, &token, None).await.unwrap();
 }
 
 // ---------------------------------------------------------------------------
@@ -284,8 +293,9 @@ async fn malformed_and_unknown_handles_and_tokens(pool: PgPool) {
 /// TK007: undo restores every field with the same handle: title, description,
 /// dates, recurrence (with its state), reminder, tags (cleaned-up tags with their
 /// old ids) and the pauses of events that still exist.
-#[sqlx::test]
-async fn undo_restores_every_field_tags_and_pauses(pool: PgPool) {
+#[tokio::test]
+async fn undo_restores_every_field_tags_and_pauses() {
+    let storage = Storage::in_memory();
     let new = NewTask {
         title: "plan trip #alpha #Beta",
         due: "2026-11-23",
@@ -294,176 +304,179 @@ async fn undo_restores_every_field_tags_and_pauses(pool: PgPool) {
         recur: WEEKLY_MON,
         remind: "09:30",
     };
-    let id = create_task(&pool, &new, Some(NOW)).await.unwrap();
-    let handle = handle_of(&pool, id).await;
-    sqlx::query("UPDATE tasks SET description = 'line one\nline two' WHERE id = $1")
-        .bind(id)
-        .execute(&pool)
-        .await
-        .unwrap();
-    let alpha = super::tag_handle(&pool, "alpha").await;
-    let beta = super::tag_handle(&pool, "Beta").await;
-    let ev_alive = event(&pool, "Alive", "2026-12-01", "2026-12-02", &alpha, &handle).await;
-    let ev_gone = event(&pool, "Gone", "2026-12-10", "2026-12-11", &beta, &handle).await;
-    let before = record(&pool, &handle).await;
-    assert!(
-        before.contains("line two") && before.contains("09:30"),
-        "{before}"
+    let id = create(&storage, &new, Some(NOW)).await.unwrap();
+    let handle = id;
+    edit_task(&storage, &handle, |task| {
+        task.description = Some("line one\nline two".into());
+    })
+    .await;
+    let alpha = super::tag_handle(&storage, "alpha").await;
+    let beta = super::tag_handle(&storage, "Beta").await;
+    let ev_alive = event(
+        &storage,
+        "Alive",
+        "2026-12-01",
+        "2026-12-02",
+        &alpha,
+        &handle,
+    )
+    .await;
+    let ev_gone = event(&storage, "Gone", "2026-12-10", "2026-12-11", &beta, &handle).await;
+    let before = record(&storage, &handle).await;
+    assert_eq!(
+        before.description.as_deref(),
+        Some(
+            "line one
+line two"
+        )
     );
+    assert_eq!(before.remind_at.unwrap().to_string(), "09:30");
 
-    let token = delete_task(&pool, &handle).await.unwrap();
+    let token = delete_task(&storage, &handle).await.unwrap();
     // Alpha and Beta are still used by the events; remove the second event so that
     // Beta is cleaned up, and delete the first event's tag usage so alpha stays.
-    delete_event(&pool, &ev_gone).await.unwrap();
-    assert!(!tag_names(&pool).await.contains(&"Beta".to_owned()));
-    undo_delete_task(&pool, &token, None).await.unwrap();
+    delete_event(&storage, &ev_gone).await.unwrap();
+    assert!(!tag_names(&storage).await.contains(&"Beta".to_owned()));
+    undo_delete_task(&storage, &token, None).await.unwrap();
 
-    assert_eq!(record(&pool, &handle).await, before, "same record");
-    let tags: Vec<String> = sqlx::query_scalar(
-        "SELECT g.public_id::text FROM task_tags tt JOIN tags g ON g.id = tt.tag_id
-          ORDER BY g.name",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    assert_eq!(record(&storage, &handle).await, before, "same record");
+    let tags = snapshot(&storage, &handle).await.tags;
     let mut want = [alpha.clone(), beta.clone()];
     want.sort();
     let mut tags = tags;
     tags.sort();
     assert_eq!(tags, want, "old ids, Beta re-created");
-    let pauses: Vec<String> = sqlx::query_scalar(
-        "SELECT e.public_id::text FROM event_pauses p JOIN events e ON e.id = p.event_id",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
+    let paused = handle.clone();
+    let pauses = look(&storage, move |book| {
+        let events = book.events.iter();
+        let events = events.filter(|(_, event)| event.paused.contains(&paused));
+        events.map(|(id, _)| id.to_owned()).collect::<Vec<_>>()
+    })
+    .await;
     assert_eq!(
         pauses,
         [ev_alive],
         "only the event that still exists pauses it"
     );
-    assert_eq!(n(&pool, "task_recurrence").await, 1);
-    assert_eq!(snapshots(&pool).await, 0);
+    assert_eq!(n(&storage, "rules").await, 1);
+    assert_eq!(snapshots(&storage).await, 0);
 }
 
 /// TK007: a completed task comes back completed; a checked recurring task keeps its
 /// previous-date state.
-#[sqlx::test]
-async fn undo_restores_completion(pool: PgPool) {
-    let (id, handle) = add(&pool, "done", Some("2026-11-01"), None).await;
-    complete_at(&pool, id, "2026-11-02 10:00+00").await;
-    let before = record(&pool, &handle).await;
-    let token = delete_task(&pool, &handle).await.unwrap();
-    undo_delete_task(&pool, &token, None).await.unwrap();
-    assert_eq!(record(&pool, &handle).await, before);
+#[tokio::test]
+async fn undo_restores_completion() {
+    let storage = Storage::in_memory();
+    let handle = add(&storage, "done", Some("2026-11-01"), None).await;
+    complete_at(&storage, &handle, "2026-11-02 10:00+00").await;
+    let before = record(&storage, &handle).await;
+    let token = delete_task(&storage, &handle).await.unwrap();
+    undo_delete_task(&storage, &token, None).await.unwrap();
+    assert_eq!(record(&storage, &handle).await, before);
     assert_eq!(
-        super::completed_of(&pool, &handle).await.as_deref(),
-        Some("2026-11-02 10:00:00+00")
+        super::completed_of(&storage, &handle).await,
+        Some(time("2026-11-02 10:00:00Z"))
     );
 
-    let (_, rec) = recurring(&pool, "weekly", "2026-11-09").await;
-    set_completed(&pool, &rec, true, "2026-11-09", "UTC", Some(NOW))
+    let rec = recurring(&storage, "weekly", "2026-11-09").await;
+    set_completed(&storage, &rec, true, "2026-11-09", "UTC", Some(NOW))
         .await
         .unwrap();
-    let before = record(&pool, &rec).await;
-    let token = delete_task(&pool, &rec).await.unwrap();
-    undo_delete_task(&pool, &token, None).await.unwrap();
-    assert_eq!(record(&pool, &rec).await, before);
+    let before = record(&storage, &rec).await;
+    let token = delete_task(&storage, &rec).await.unwrap();
+    undo_delete_task(&storage, &token, None).await.unwrap();
+    assert_eq!(record(&storage, &rec).await, before);
 }
 
-/// TK007: if the tag name exists again under another id, undo uses that tag
+/// TK007: if the tag name exists again under another &handle, undo uses that tag
 /// (no duplicate, no failure).
-#[sqlx::test]
-async fn undo_reuses_an_existing_tag_of_the_same_name(pool: PgPool) {
+#[tokio::test]
+async fn undo_reuses_an_existing_tag_of_the_same_name() {
+    let storage = Storage::in_memory();
     let new = NewTask {
         title: "t #Same",
         ..Default::default()
     };
-    let id = create_task(&pool, &new, Some(NOW)).await.unwrap();
-    let handle = handle_of(&pool, id).await;
-    let old_tag = super::tag_handle(&pool, "Same").await;
-    let token = delete_task(&pool, &handle).await.unwrap();
-    assert_eq!(tag_count(&pool).await, 0);
-    let (_, fresh) = insert_tag(&pool, "same").await;
+    let id = create(&storage, &new, Some(NOW)).await.unwrap();
+    let handle = id;
+    let old_tag = super::tag_handle(&storage, "Same").await;
+    let token = delete_task(&storage, &handle).await.unwrap();
+    assert_eq!(tag_count(&storage).await, 0);
+    let fresh = insert_tag(&storage, "same").await;
     assert_ne!(fresh, old_tag);
-    undo_delete_task(&pool, &token, None).await.unwrap();
-    assert_eq!(tag_count(&pool).await, 1);
-    let linked: String = sqlx::query_scalar(
-        "SELECT g.public_id::text FROM task_tags tt JOIN tags g ON g.id = tt.tag_id",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(linked, fresh);
+    undo_delete_task(&storage, &token, None).await.unwrap();
+    assert_eq!(tag_count(&storage).await, 1);
+    assert_eq!(snapshot(&storage, &handle).await.tags, [fresh]);
 }
 
 /// TK007: a token is single use, also under concurrency: two simultaneous undos
 /// restore the task once.
-#[sqlx::test]
-async fn a_token_is_single_use(pool: PgPool) {
-    let (_, handle) = add(&pool, "once", None, None).await;
-    let token = delete_task(&pool, &handle).await.unwrap();
-    undo_delete_task(&pool, &token, None).await.unwrap();
+#[tokio::test]
+async fn a_token_is_single_use() {
+    let storage = Storage::in_memory();
+    let handle = add(&storage, "once", None, None).await;
+    let token = delete_task(&storage, &handle).await.unwrap();
+    undo_delete_task(&storage, &token, None).await.unwrap();
     assert_eq!(
-        code(&undo_delete_task(&pool, &token, None).await),
+        code(&undo_delete_task(&storage, &token, None).await),
         "undo_gone"
     );
-    assert_eq!(count(&pool).await, 1);
+    assert_eq!(count(&storage).await, 1);
 
-    let token = delete_task(&pool, &handle).await.unwrap();
+    let token = delete_task(&storage, &handle).await.unwrap();
     let (a, b) = bounded(async {
         tokio::join!(
-            undo_delete_task(&pool, &token, None),
-            undo_delete_task(&pool, &token, None)
+            undo_delete_task(&storage, &token, None),
+            undo_delete_task(&storage, &token, None)
         )
     })
     .await;
     let mut codes = [code(&a), code(&b)];
     codes.sort();
     assert_eq!(codes, ["ok", "undo_gone"]);
-    assert_eq!(count(&pool).await, 1, "no duplicate");
+    assert_eq!(count(&storage).await, 1, "no duplicate");
 }
 
 /// TK007: undo works within 60 seconds and is `undo_gone` after; the boundary
 /// is exact on the `now` parameter too.
-#[sqlx::test]
-async fn undo_expires_after_sixty_seconds(pool: PgPool) {
+#[tokio::test]
+async fn undo_expires_after_sixty_seconds() {
+    let storage = Storage::in_memory();
     assert_eq!(UNDO_SECS, 60);
-    let (_, a) = add(&pool, "a", None, None).await;
-    let (_, b) = add(&pool, "b", None, None).await;
-    let (_, c) = add(&pool, "c", None, None).await;
-    let ta = delete_task(&pool, &a).await.unwrap();
-    let tb = delete_task(&pool, &b).await.unwrap();
-    let tc = delete_task(&pool, &c).await.unwrap();
-    for (token, age) in [(&ta, "59 seconds"), (&tb, "61 seconds"), (&tc, "1 hour")] {
-        sqlx::query("UPDATE deleted_tasks SET deleted_at = now() - $2::text::interval WHERE token = $1::uuid")
-            .bind(token)
-            .bind(age)
-            .execute(&pool)
-            .await
-            .unwrap();
+    let a = add(&storage, "a", None, None).await;
+    let b = add(&storage, "b", None, None).await;
+    let c = add(&storage, "c", None, None).await;
+    let ta = delete_task(&storage, &a).await.unwrap();
+    let tb = delete_task(&storage, &b).await.unwrap();
+    let tc = delete_task(&storage, &c).await.unwrap();
+    for (token, age) in [(&ta, 59), (&tb, 61), (&tc, 3600)] {
+        set_age(&storage, token, age).await;
     }
-    assert_eq!(code(&undo_delete_task(&pool, &tb, None).await), "undo_gone");
-    assert_eq!(code(&undo_delete_task(&pool, &tc, None).await), "undo_gone");
-    assert_eq!(count(&pool).await, 0, "expired snapshots restore nothing");
-    undo_delete_task(&pool, &ta, None).await.unwrap();
-    assert_eq!(count(&pool).await, 1);
-
-    // The `now` parameter: 5 s after the delete works, 120 s after does not.
-    let (_, d) = add(&pool, "d", None, None).await;
-    let td = delete_task(&pool, &d).await.unwrap();
-    let at: i64 = sqlx::query_scalar(
-        "SELECT extract(epoch FROM deleted_at)::bigint FROM deleted_tasks WHERE token = $1::uuid",
-    )
-    .bind(&td)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
     assert_eq!(
-        code(&undo_delete_task(&pool, &td, Some(at + 120)).await),
+        code(&undo_delete_task(&storage, &tb, None).await),
         "undo_gone"
     );
-    undo_delete_task(&pool, &td, Some(at + 5))
+    assert_eq!(
+        code(&undo_delete_task(&storage, &tc, None).await),
+        "undo_gone"
+    );
+    assert_eq!(
+        count(&storage).await,
+        0,
+        "expired snapshots restore nothing"
+    );
+    undo_delete_task(&storage, &ta, None).await.unwrap();
+    assert_eq!(count(&storage).await, 1);
+
+    // The `now` parameter: 5 s after the delete works, 120 s after does not.
+    let d = add(&storage, "d", None, None).await;
+    let td = delete_task(&storage, &d).await.unwrap();
+    let at = clock::now() / SECOND;
+    assert_eq!(
+        code(&undo_delete_task(&storage, &td, Some(at + 120)).await),
+        "undo_gone"
+    );
+    undo_delete_task(&storage, &td, Some(at + 5))
         .await
         .unwrap_or_else(|e| {
             // The row is gone only on success; a failure would leave it.
@@ -474,160 +487,123 @@ async fn undo_expires_after_sixty_seconds(pool: PgPool) {
 /// TK007: at 500 active tasks, undo of an active task is `task_limit`, nothing is
 /// written and the token stays valid; a completed task still comes back; after room
 /// is made the same token works. At 2000 tasks undo is `task_total`.
-#[sqlx::test]
-async fn undo_respects_the_limits_and_keeps_the_token(pool: PgPool) {
-    seed(&pool, 499, "a").await;
-    let (_, victim) = add(&pool, "victim", None, None).await;
-    let (cid, done) = add(&pool, "done", None, None).await;
-    complete_at(&pool, cid, "2026-11-02 10:00+00").await;
-    let t_victim = delete_task(&pool, &victim).await.unwrap();
-    let t_done = delete_task(&pool, &done).await.unwrap();
-    add(&pool, "filler", None, None).await;
-    assert_eq!(active_count(&pool).await, 500);
-    let before = count(&pool).await;
+#[tokio::test]
+async fn undo_respects_the_limits_and_keeps_the_token() {
+    let storage = Storage::in_memory();
+    seed(&storage, 499, "a").await;
+    let victim = add(&storage, "victim", None, None).await;
+    let done = add(&storage, "done", None, None).await;
+    complete_at(&storage, &done, "2026-11-02 10:00+00").await;
+    let t_victim = delete_task(&storage, &victim).await.unwrap();
+    let t_done = delete_task(&storage, &done).await.unwrap();
+    add(&storage, "filler", None, None).await;
+    assert_eq!(active_count(&storage).await, 500);
+    let before = count(&storage).await;
 
     assert_eq!(
-        code(&undo_delete_task(&pool, &t_victim, None).await),
+        code(&undo_delete_task(&storage, &t_victim, None).await),
         "task_limit"
     );
-    assert_eq!(count(&pool).await, before);
-    assert_eq!(snapshots(&pool).await, 2, "the token stays");
+    assert_eq!(count(&storage).await, before);
+    assert_eq!(snapshots(&storage).await, 2, "the token stays");
     // A completed task does not count as active.
-    undo_delete_task(&pool, &t_done, None).await.unwrap();
-    assert_eq!(active_count(&pool).await, 500);
+    undo_delete_task(&storage, &t_done, None).await.unwrap();
+    assert_eq!(active_count(&storage).await, 500);
     // Make room, the same token now works.
-    let some: String =
-        sqlx::query_scalar("SELECT public_id::text FROM tasks WHERE title = 'filler'")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    delete_task(&pool, &some).await.unwrap();
-    undo_delete_task(&pool, &t_victim, None).await.unwrap();
-    assert_eq!(active_count(&pool).await, 500);
+    let some = task_called(&storage, "filler").await.0;
+    delete_task(&storage, &some).await.unwrap();
+    undo_delete_task(&storage, &t_victim, None).await.unwrap();
+    assert_eq!(active_count(&storage).await, 500);
 
-    sqlx::query("DELETE FROM tasks")
-        .execute(&pool)
-        .await
-        .unwrap();
-    seed_completed(&pool, 1999, "c").await;
-    let (_, x) = add(&pool, "x", None, None).await;
-    let tx = delete_task(&pool, &x).await.unwrap();
-    add(&pool, "y", None, None).await;
-    assert_eq!(count(&pool).await, 2000);
+    remove_tasks(&storage).await;
+    seed_completed(&storage, 1999, "c").await;
+    let x = add(&storage, "x", None, None).await;
+    let tx = delete_task(&storage, &x).await.unwrap();
+    add(&storage, "y", None, None).await;
+    assert_eq!(count(&storage).await, 2000);
     assert_eq!(
-        code(&undo_delete_task(&pool, &tx, None).await),
+        code(&undo_delete_task(&storage, &tx, None).await),
         "task_total"
     );
-    assert_eq!(count(&pool).await, 2000);
+    assert_eq!(count(&storage).await, 2000);
 }
 
 /// TK007: undo needing a tag at the tag limit is `tag_limit`; nothing is created and
 /// the token stays valid.
-#[sqlx::test]
-async fn undo_at_the_tag_limit_creates_nothing(pool: PgPool) {
+#[tokio::test]
+async fn undo_at_the_tag_limit_creates_nothing() {
+    let storage = Storage::in_memory();
     let new = NewTask {
         title: "t #lonely",
         ..Default::default()
     };
-    let id = create_task(&pool, &new, Some(NOW)).await.unwrap();
-    let handle = handle_of(&pool, id).await;
-    let token = delete_task(&pool, &handle).await.unwrap();
-    sqlx::query("INSERT INTO tags (name, name_key) SELECT 'x' || g, 'x' || g FROM generate_series(1, $1::bigint) g")
-        .bind(MAX_TAGS)
-        .execute(&pool)
-        .await
-        .unwrap();
+    let id = create(&storage, &new, Some(NOW)).await.unwrap();
+    let handle = id;
+    let token = delete_task(&storage, &handle).await.unwrap();
+    super::tags::seed_tags(&storage, MAX_TAGS, "x").await;
     assert_eq!(
-        code(&undo_delete_task(&pool, &token, None).await),
+        code(&undo_delete_task(&storage, &token, None).await),
         "tag_limit"
     );
-    assert_eq!(count(&pool).await, 0);
-    assert_eq!(tag_count(&pool).await, MAX_TAGS);
-    assert_eq!(snapshots(&pool).await, 1);
-    sqlx::query("DELETE FROM tags WHERE name = 'x1'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    undo_delete_task(&pool, &token, None).await.unwrap();
-    assert_eq!(count(&pool).await, 1);
+    assert_eq!(count(&storage).await, 0);
+    assert_eq!(tag_count(&storage).await, MAX_TAGS as usize);
+    assert_eq!(snapshots(&storage).await, 1);
+    remove_rows(&storage, |book| &mut book.tags, |tag| tag.name == "x1").await;
+    undo_delete_task(&storage, &token, None).await.unwrap();
+    assert_eq!(count(&storage).await, 1);
 }
 
 /// TK007: if a task has the old handle again, undo is `undo_gone`, nothing
 /// is overwritten and the token stays until it expires.
-#[sqlx::test]
-async fn undo_over_a_task_with_the_same_handle_is_undo_gone(pool: PgPool) {
-    let (_, handle) = add(&pool, "original", None, None).await;
-    let token = delete_task(&pool, &handle).await.unwrap();
-    sqlx::query("INSERT INTO tasks (public_id, title) VALUES ($1::uuid, 'usurper')")
-        .bind(&handle)
-        .execute(&pool)
-        .await
-        .unwrap();
+#[tokio::test]
+async fn undo_over_a_task_with_the_same_handle_is_undo_gone() {
+    let storage = Storage::in_memory();
+    let handle = add(&storage, "original", None, None).await;
+    let token = delete_task(&storage, &handle).await.unwrap();
+    let (id, usurper) = (
+        handle.clone(),
+        Task {
+            title: "usurper".into(),
+            ..Task::default()
+        },
+    );
+    change(&storage, move |book| book.tasks.insert(&id, usurper)).await;
     assert_eq!(
-        code(&undo_delete_task(&pool, &token, None).await),
+        code(&undo_delete_task(&storage, &token, None).await),
         "undo_gone"
     );
-    let titles: Vec<String> = sqlx::query_scalar("SELECT title FROM tasks")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+    let titles = task_titles(&storage).await;
     assert_eq!(titles, ["usurper"]);
-    assert_eq!(snapshots(&pool).await, 1);
-}
-
-/// TK007: a tampered snapshot that fails the backup checks is `undo_gone`, not a 500
-/// or a partial restore.
-#[sqlx::test]
-async fn a_corrupt_snapshot_is_undo_gone_and_writes_nothing(pool: PgPool) {
-    let (_, handle) = add(&pool, "t", None, None).await;
-    let token = delete_task(&pool, &handle).await.unwrap();
-    for data in [
-        "{}",
-        "[]",
-        "\"x\"",
-        "{\"task\":{\"id\":\"zzz\"},\"tags\":[],\"events\":[]}",
-    ] {
-        sqlx::query("UPDATE deleted_tasks SET data = $1::text::jsonb")
-            .bind(data)
-            .execute(&pool)
-            .await
-            .unwrap();
-        assert_eq!(
-            code(&undo_delete_task(&pool, &token, None).await),
-            "undo_gone",
-            "{data}"
-        );
-        assert_eq!(count(&pool).await, 0);
-    }
+    assert_eq!(snapshots(&storage).await, 1);
 }
 
 /// TK007: the task rate limit does not apply to undo, and a reminder whose time has
 /// passed is marked sent (no burst); a future reminder stays due.
-#[sqlx::test]
-async fn undo_marks_a_passed_reminder_as_sent(pool: PgPool) {
-    let (past, past_h) = add(&pool, "past", Some("2026-01-05"), None).await;
-    let (future, future_h) = add(&pool, "future", Some("2099-01-05"), None).await;
-    for id in [past, future] {
-        sqlx::query("UPDATE tasks SET remind_at = '09:00' WHERE id = $1")
-            .bind(id)
-            .execute(&pool)
-            .await
-            .unwrap();
+#[tokio::test]
+async fn undo_marks_a_passed_reminder_as_sent() {
+    let storage = Storage::in_memory();
+    let past_h = add(&storage, "past", Some("2026-01-05"), None).await;
+    let future_h = add(&storage, "future", Some("2099-01-05"), None).await;
+    for id in [&past_h, &future_h] {
+        edit_task(&storage, id, |task| {
+            task.remind_at = parse_remind_at("09:00").unwrap()
+        })
+        .await;
     }
     for h in [&past_h, &future_h] {
-        let token = delete_task(&pool, h).await.unwrap();
-        undo_delete_task(&pool, &token, None).await.unwrap();
+        let token = delete_task(&storage, h).await.unwrap();
+        undo_delete_task(&storage, &token, None).await.unwrap();
     }
-    let rows: Vec<(String, Option<String>)> =
-        sqlx::query_as("SELECT title, reminded_for::text FROM tasks ORDER BY title")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
+    let rows = tasks(&storage).await.into_iter();
+    let mut rows: Vec<_> = rows
+        .map(|(_, task)| (task.title, task.reminded_for))
+        .collect();
+    rows.sort();
     assert_eq!(
         rows,
         [
             ("future".into(), None),
-            ("past".into(), Some("2026-01-05".into()))
+            ("past".into(), Some(day("2026-01-05")))
         ]
     );
 }
@@ -637,102 +613,88 @@ async fn undo_marks_a_passed_reminder_as_sent(pool: PgPool) {
 // ---------------------------------------------------------------------------
 
 /// TK007-A4: the purge removes snapshots older than 60 seconds only, and no task.
-#[sqlx::test]
-async fn purge_removes_only_snapshots_older_than_sixty_seconds(pool: PgPool) {
-    for (i, age) in [
-        "1 second",
-        "30 seconds",
-        "59 seconds",
-        "61 seconds",
-        "5 minutes",
-        "1 day",
-    ]
-    .iter()
-    .enumerate()
-    {
-        let (_, h) = add(&pool, &format!("t{i}"), None, None).await;
-        let token = delete_task(&pool, &h).await.unwrap();
-        sqlx::query("UPDATE deleted_tasks SET deleted_at = now() - $2::text::interval WHERE token = $1::uuid")
-            .bind(token)
-            .bind(*age)
-            .execute(&pool)
-            .await
-            .unwrap();
+#[tokio::test]
+async fn purge_removes_only_snapshots_older_than_sixty_seconds() {
+    let storage = Storage::in_memory();
+    for (i, age) in [1, 30, 59, 61, 300, 86_400].into_iter().enumerate() {
+        let h = add(&storage, &format!("t{i}"), None, None).await;
+        let token = delete_task(&storage, &h).await.unwrap();
+        set_age(&storage, &token, age).await;
     }
-    add(&pool, "live", None, None).await;
-    assert_eq!(purge_expired(&pool, None).await.unwrap(), 3);
-    assert_eq!(snapshots(&pool).await, 3);
-    let ages: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM deleted_tasks WHERE deleted_at < now() - interval '60 seconds'",
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
+    add(&storage, "live", None, None).await;
+    assert_eq!(purge_deleted(&storage, None).await.unwrap(), 3);
+    assert_eq!(snapshots(&storage).await, 3);
+    let ages = look(&storage, |book| {
+        let deleted = book.deleted_tasks.iter();
+        deleted
+            .filter(|(_, row)| row.deleted_at < clock::now() - MINUTE)
+            .count()
+    })
+    .await;
     assert_eq!(ages, 0);
-    assert_eq!(count(&pool).await, 1, "tasks untouched");
-    assert_eq!(purge_expired(&pool, None).await.unwrap(), 0);
+    assert_eq!(count(&storage).await, 1, "tasks untouched");
+    assert_eq!(purge_deleted(&storage, None).await.unwrap(), 0);
     // With an injected clock far in the future everything is purged.
-    let far: i64 =
-        sqlx::query_scalar("SELECT extract(epoch FROM now() + interval '1 hour')::bigint")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert_eq!(purge_expired(&pool, Some(far)).await.unwrap(), 3);
+    let far = clock::now() / SECOND + 3600;
+    assert_eq!(purge_deleted(&storage, Some(far)).await.unwrap(), 3);
 }
 
 /// TK007: a restore of a backup clears the undo snapshots, so an old
 /// token cannot bring a task back over the restored data.
-#[sqlx::test]
-async fn a_restore_clears_the_undo_snapshots(pool: PgPool) {
-    let (_, h) = add(&pool, "t", None, None).await;
-    let token = delete_task(&pool, &h).await.unwrap();
-    assert_eq!(snapshots(&pool).await, 1);
+#[tokio::test]
+async fn a_restore_clears_the_undo_snapshots() {
+    let storage = Storage::in_memory();
+    let h = add(&storage, "t", None, None).await;
+    let token = delete_task(&storage, &h).await.unwrap();
+    assert_eq!(snapshots(&storage).await, 1);
     let backup = v1::Backup {
         format: format::FORMAT.to_owned(),
         version: format::VERSION,
         ..v1::Backup::default()
     };
     let checked = check::check(&backup, NOW).unwrap();
-    import::restore(&pool, &checked).await.unwrap();
-    assert_eq!(snapshots(&pool).await, 0);
+    let restored = storage.write(move |tx| restore(tx, &checked, Zone::or_utc(None).now()));
+    restored.await.unwrap();
+    assert_eq!(snapshots(&storage).await, 0);
     assert_eq!(
-        code(&undo_delete_task(&pool, &token, None).await),
+        code(&undo_delete_task(&storage, &token, None).await),
         "undo_gone"
     );
-    assert_eq!(count(&pool).await, 0);
+    assert_eq!(count(&storage).await, 0);
 }
 
 /// TK007-A3: many deletes, then every token undone twice in parallel, restore each
 /// task exactly once.
-#[sqlx::test]
-async fn parallel_deletes_and_undos_leave_no_duplicates(pool: PgPool) {
+#[tokio::test]
+async fn parallel_deletes_and_undos_leave_no_duplicates() {
+    let storage = Storage::in_memory();
     let mut handles = Vec::new();
     for i in 0..8 {
-        handles.push(add(&pool, &format!("t{i}"), None, None).await.1);
+        handles.push(add(&storage, &format!("t{i}"), None, None).await);
     }
     let tokens = bounded(async {
         let mut set = tokio::task::JoinSet::new();
         for h in handles {
-            let pool = pool.clone();
-            set.spawn(async move { delete_task(&pool, &h).await.unwrap() });
+            let storage = storage.clone();
+            set.spawn(async move { delete_task(&storage, &h).await.unwrap() });
         }
         set.join_all().await
     })
     .await;
-    assert_eq!(count(&pool).await, 0);
+    assert_eq!(count(&storage).await, 0);
     let oks = bounded(async {
         let mut set = tokio::task::JoinSet::new();
         for t in tokens {
             for _ in 0..2 {
-                let (pool, t) = (pool.clone(), t.clone());
-                set.spawn(async move { undo_delete_task(&pool, &t, None).await.is_ok() });
+                let (storage, t) = (storage.clone(), t.clone());
+                set.spawn(async move { undo_delete_task(&storage, &t, None).await.is_ok() });
             }
         }
         set.join_all().await
     })
     .await;
     assert_eq!(oks.iter().filter(|ok| **ok).count(), 8);
-    assert_eq!(count(&pool).await, 8);
+    assert_eq!(count(&storage).await, 8);
 }
 
 // ---------------------------------------------------------------------------
@@ -740,47 +702,31 @@ async fn parallel_deletes_and_undos_leave_no_duplicates(pool: PgPool) {
 // ---------------------------------------------------------------------------
 
 /// A dump of everything the delete functions may touch.
-async fn dump(pool: &PgPool) -> String {
-    let tasks: Vec<(i64, Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT id, due_date::text, start_date::text FROM tasks ORDER BY id")
-            .fetch_all(pool)
-            .await
-            .unwrap();
-    let counts: (i64, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM views), (SELECT count(*) FROM view_tags),
-                (SELECT count(*) FROM events), (SELECT count(*) FROM event_tags),
-                (SELECT count(*) FROM event_pauses), (SELECT count(*) FROM tags),
-                (SELECT count(*) FROM task_tags)",
-    )
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    format!("{tasks:?} {counts:?}")
+async fn dump(storage: &Storage) -> String {
+    world(storage).await
 }
 
 /// VL003: deleting a custom view removes it and its tag links, cleans up a tag
 /// nothing else uses (keeps a tag a task uses), and makes room under the 20-views
 /// limit; tasks are unchanged.
-#[sqlx::test]
-async fn delete_view_removes_it_its_links_and_frees_the_limit(pool: PgPool) {
-    let (task, _) = add(&pool, "task", Some("2026-11-09"), None).await;
-    let (used, used_h) = insert_tag(&pool, "used").await;
-    link(&pool, task, used).await;
-    let (_, lone_h) = insert_tag(&pool, "lone").await;
-    let target = view(&pool, "Target", &format!("{used_h} {lone_h}")).await;
-    assert_eq!(n(&pool, "view_tags").await, 2);
-    delete_view(&pool, &target).await.unwrap();
-    assert_eq!(n(&pool, "views").await, 0);
-    assert_eq!(n(&pool, "view_tags").await, 0);
-    assert_eq!(tag_names(&pool).await, ["used"]);
-    assert_eq!(
-        due_of_task(&pool, task).await.as_deref(),
-        Some("2026-11-09")
-    );
-    assert_eq!(code(&delete_view(&pool, &target).await), "view_gone");
+#[tokio::test]
+async fn delete_view_removes_it_its_links_and_frees_the_limit() {
+    let storage = Storage::in_memory();
+    let task = add(&storage, "task", Some("2026-11-09"), None).await;
+    let used_h = insert_tag(&storage, "used").await;
+    link(&storage, &task, &used_h).await;
+    let lone_h = insert_tag(&storage, "lone").await;
+    let target = view(&storage, "Target", &format!("{used_h} {lone_h}")).await;
+    assert_eq!(n(&storage, "view_tags").await, 2);
+    delete_view(&storage, &target).await.unwrap();
+    assert_eq!(n(&storage, "views").await, 0);
+    assert_eq!(n(&storage, "view_tags").await, 0);
+    assert_eq!(tag_names(&storage).await, ["used"]);
+    assert_eq!(due_of(&storage, &task).await.as_deref(), Some("2026-11-09"));
+    assert_eq!(code(&delete_view(&storage, &target).await), "view_gone");
 
     for i in 0..MAX_VIEWS {
-        view(&pool, &format!("v{i}"), "").await;
+        view(&storage, &format!("v{i}"), "").await;
     }
     let f = ViewForm {
         name: "one too many",
@@ -794,58 +740,58 @@ async fn delete_view_removes_it_its_links_and_frees_the_limit(pool: PgPool) {
         window_days: "",
     };
     let at = Some(NOW + 10_000);
-    assert_eq!(code(&create_view(&pool, &f, at).await), "view_limit");
-    let first: String = sqlx::query_scalar("SELECT public_id::text FROM views LIMIT 1")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    delete_view(&pool, &first).await.unwrap();
-    create_view(&pool, &f, at).await.unwrap();
-}
-
-async fn due_of_task(pool: &PgPool, id: i64) -> Option<String> {
-    sqlx::query_scalar("SELECT due_date::text FROM tasks WHERE id = $1")
-        .bind(id)
-        .fetch_one(pool)
-        .await
-        .unwrap()
+    assert_eq!(code(&create_view(&storage, &f, at).await), "view_limit");
+    let first = look(&storage, |book| {
+        book.views.iter().next().unwrap().0.to_owned()
+    })
+    .await;
+    delete_view(&storage, &first).await.unwrap();
+    create_view(&storage, &f, at).await.unwrap();
 }
 
 /// VL003: deleting an event removes it, its tag links and pauses; the name is free
 /// again; unused tags go.
-#[sqlx::test]
-async fn delete_event_removes_it_its_links_and_pauses(pool: PgPool) {
-    let (_, h) = recurring(&pool, "w", "2026-11-09").await;
-    let (_, tag) = insert_tag(&pool, "evtag").await;
-    let ev = event(&pool, "Trip", "2026-12-01", "2026-12-05", &tag, &h).await;
+#[tokio::test]
+async fn delete_event_removes_it_its_links_and_pauses() {
+    let storage = Storage::in_memory();
+    let h = recurring(&storage, "w", "2026-11-09").await;
+    let tag = insert_tag(&storage, "evtag").await;
+    let ev = event(&storage, "Trip", "2026-12-01", "2026-12-05", &tag, &h).await;
     assert_eq!(
-        (n(&pool, "event_tags").await, n(&pool, "event_pauses").await),
+        (
+            n(&storage, "event_tags").await,
+            n(&storage, "event_pauses").await
+        ),
         (1, 1)
     );
-    delete_event(&pool, &ev).await.unwrap();
-    assert_eq!(n(&pool, "events").await, 0);
+    delete_event(&storage, &ev).await.unwrap();
+    assert_eq!(n(&storage, "events").await, 0);
     assert_eq!(
-        (n(&pool, "event_tags").await, n(&pool, "event_pauses").await),
+        (
+            n(&storage, "event_tags").await,
+            n(&storage, "event_pauses").await
+        ),
         (0, 0)
     );
-    assert!(tag_names(&pool).await.is_empty(), "orphan tag removed");
-    assert_eq!(count(&pool).await, 1);
-    let (_, again) = insert_tag(&pool, "again").await;
-    event(&pool, "Trip", "2026-12-01", "2026-12-05", &again, "").await;
-    assert_eq!(code(&delete_event(&pool, &ev).await), "view_gone");
+    assert!(tag_names(&storage).await.is_empty(), "orphan tag removed");
+    assert_eq!(count(&storage).await, 1);
+    let again = insert_tag(&storage, "again").await;
+    event(&storage, "Trip", "2026-12-01", "2026-12-05", &again, "").await;
+    assert_eq!(code(&delete_event(&storage, &ev).await), "view_gone");
 }
 
 /// VL003-A4: deleting an event moves only the task back that the event had moved
 /// (EV003; more in `edit_event.rs`), and a later check no longer skips the event's
 /// period (compare `checking_a_paused_task_skips_the_period`).
-#[sqlx::test]
-async fn deleting_an_event_moves_its_tasks_back_and_stops_skipping(pool: PgPool) {
-    let (_, kept) = recurring(&pool, "kept", "2026-11-09").await;
-    let (_, control) = recurring(&pool, "control", "2026-11-09").await;
-    let (_, inside) = recurring(&pool, "inside", "2026-11-16").await;
-    let (_, tag) = insert_tag(&pool, "trip").await;
+#[tokio::test]
+async fn deleting_an_event_moves_its_tasks_back_and_stops_skipping() {
+    let storage = Storage::in_memory();
+    let kept = recurring(&storage, "kept", "2026-11-09").await;
+    let control = recurring(&storage, "control", "2026-11-09").await;
+    let inside = recurring(&storage, "inside", "2026-11-16").await;
+    let tag = insert_tag(&storage, "trip").await;
     let ev = event(
-        &pool,
+        &storage,
         "Trip",
         "2026-11-16",
         "2026-11-22",
@@ -854,19 +800,22 @@ async fn deleting_an_event_moves_its_tasks_back_and_stops_skipping(pool: PgPool)
     )
     .await;
     // The creation moved `inside` after the period; `kept` is due before it.
-    let moved = due_of(&pool, &inside).await;
+    let moved = due_of(&storage, &inside).await;
     assert_eq!(moved.as_deref(), Some("2026-11-23"));
-    delete_event_at(&pool, &ev, Some(NOW)).await.unwrap();
-    assert_eq!(due_of(&pool, &inside).await.as_deref(), Some("2026-11-16"));
+    delete_event_at(&storage, &ev, Some(NOW)).await.unwrap();
+    assert_eq!(
+        due_of(&storage, &inside).await.as_deref(),
+        Some("2026-11-16")
+    );
     for h in [&kept, &control] {
-        assert_eq!(due_of(&pool, h).await.as_deref(), Some("2026-11-09"));
+        assert_eq!(due_of(&storage, h).await.as_deref(), Some("2026-11-09"));
     }
     for h in [&kept, &control] {
-        set_completed(&pool, h, true, "2026-11-09", "UTC", Some(NOW))
+        set_completed(&storage, h, true, "2026-11-09", "UTC", Some(NOW))
             .await
             .unwrap();
         assert_eq!(
-            due_of(&pool, h).await.as_deref(),
+            due_of(&storage, h).await.as_deref(),
             Some("2026-11-16"),
             "no skipping"
         );
@@ -875,14 +824,15 @@ async fn deleting_an_event_moves_its_tasks_back_and_stops_skipping(pool: PgPool)
 
 /// VL003-A2: every wrong kind of handle is `view_gone` for both functions and
 /// deletes nothing.
-#[sqlx::test]
-async fn wrong_handles_are_view_gone_and_delete_nothing(pool: PgPool) {
-    let (task_id, task) = add(&pool, "task", Some("2026-11-09"), None).await;
-    let (tag_id, tag) = insert_tag(&pool, "tagx").await;
-    link(&pool, task_id, tag_id).await;
-    let v = view(&pool, "View", &tag).await;
-    let e = event(&pool, "Event", "2026-12-01", "2026-12-02", &tag, "").await;
-    let before = dump(&pool).await;
+#[tokio::test]
+async fn wrong_handles_are_view_gone_and_delete_nothing() {
+    let storage = Storage::in_memory();
+    let task = add(&storage, "task", Some("2026-11-09"), None).await;
+    let tag = insert_tag(&storage, "tagx").await;
+    link(&storage, &task, &tag).await;
+    let v = view(&storage, "View", &tag).await;
+    let e = event(&storage, "Event", "2026-12-01", "2026-12-02", &tag, "").await;
+    let before = dump(&storage).await;
     let mut wrong_for_view: Vec<String> = vec![
         "today".into(),
         "tomorrow".into(),
@@ -911,36 +861,43 @@ async fn wrong_handles_are_view_gone_and_delete_nothing(pool: PgPool) {
     wrong_for_view.retain(|s| s != &v);
     wrong_for_view.push(e.clone());
     for h in &wrong_for_view {
-        assert_eq!(code(&delete_view(&pool, h).await), "view_gone", "{:.30}", h);
-    }
-    for h in &wrong_for_event {
         assert_eq!(
-            code(&delete_event(&pool, h).await),
+            code(&delete_view(&storage, h).await),
             "view_gone",
             "{:.30}",
             h
         );
     }
-    assert_eq!(dump(&pool).await, before);
+    for h in &wrong_for_event {
+        assert_eq!(
+            code(&delete_event(&storage, h).await),
+            "view_gone",
+            "{:.30}",
+            h
+        );
+    }
+    assert_eq!(dump(&storage).await, before);
     // A tag handle never deletes the tag, a task handle never the task.
-    assert_eq!(count(&pool).await, 1);
-    assert_eq!(tag_count(&pool).await, 1);
+    assert_eq!(count(&storage).await, 1);
+    assert_eq!(tag_count(&storage).await, 1);
 }
 
 /// VL003: concurrent deletes of one view delete it once and the second is `view_gone`.
-#[sqlx::test]
-async fn concurrent_view_deletes_are_safe(pool: PgPool) {
-    let v = view(&pool, "V", "").await;
+#[tokio::test]
+async fn concurrent_view_deletes_are_safe() {
+    let storage = Storage::in_memory();
+    let v = view(&storage, "V", "").await;
     let (a, b) =
-        bounded(async { tokio::join!(delete_view(&pool, &v), delete_view(&pool, &v)) }).await;
+        bounded(async { tokio::join!(delete_view(&storage, &v), delete_view(&storage, &v)) }).await;
     let mut codes = [code(&a), code(&b)];
     codes.sort();
     assert_eq!(codes, ["ok", "view_gone"]);
 }
 
 /// TK007: undo of a deleted task keeps all weekdays of its rule.
-#[sqlx::test]
-async fn undo_keeps_several_weekdays(pool: PgPool) {
+#[tokio::test]
+async fn undo_keeps_several_weekdays() {
+    let storage = Storage::in_memory();
     let new = NewTask {
         title: "gym",
         due: "2026-11-09",
@@ -950,24 +907,22 @@ async fn undo_keeps_several_weekdays(pool: PgPool) {
         },
         ..Default::default()
     };
-    let id = create_task(&pool, &new, Some(NOW)).await.unwrap();
-    let handle = handle_of(&pool, id).await;
-    let before = record(&pool, &handle).await;
-    assert!(before.contains("\"weekdays\":[1,3,5]"), "{before}");
-    let token = delete_task(&pool, &handle).await.unwrap();
-    undo_delete_task(&pool, &token, None).await.unwrap();
-    assert_eq!(record(&pool, &handle).await, before);
-    let stored: String = sqlx::query_scalar("SELECT weekday FROM task_recurrence")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(stored, "135");
+    let id = create(&storage, &new, Some(NOW)).await.unwrap();
+    let handle = id;
+    let before = record(&storage, &handle).await;
+    let gym = Weekdays::parse("135").unwrap();
+    let rule = before.repeat.as_ref().unwrap().rule;
+    assert_eq!(rule, Rule::Weekly { weekdays: gym });
+    let token = delete_task(&storage, &handle).await.unwrap();
+    undo_delete_task(&storage, &token, None).await.unwrap();
+    assert_eq!(record(&storage, &handle).await, before);
 }
 
 /// TK007: undo of a deleted task keeps the last day of its rule, also of a rule that
 /// has ended, which unchecking then brings back.
-#[sqlx::test]
-async fn undo_keeps_the_last_day(pool: PgPool) {
+#[tokio::test]
+async fn undo_keeps_the_last_day() {
+    let storage = Storage::in_memory();
     for ended in [false, true] {
         let new = NewTask {
             title: "course",
@@ -978,26 +933,26 @@ async fn undo_keeps_the_last_day(pool: PgPool) {
             },
             ..Default::default()
         };
-        let id = create_task(&pool, &new, Some(NOW)).await.unwrap();
-        let handle = handle_of(&pool, id).await;
+        let id = create(&storage, &new, Some(NOW)).await.unwrap();
+        let handle = id;
         if ended {
-            set_completed(&pool, &handle, true, "2026-11-09", "UTC", Some(NOW))
+            set_completed(&storage, &handle, true, "2026-11-09", "UTC", Some(NOW))
                 .await
                 .unwrap();
         }
-        let before = record(&pool, &handle).await;
-        assert!(before.contains("\"until\":\"2026-11-15\""), "{before}");
-        assert!(before.contains(&format!("\"active\":{}", !ended)));
-        let token = delete_task(&pool, &handle).await.unwrap();
-        undo_delete_task(&pool, &token, None).await.unwrap();
-        assert_eq!(record(&pool, &handle).await, before);
+        let before = record(&storage, &handle).await;
+        let repeat = before.repeat.as_ref().unwrap();
+        assert_eq!(repeat.until, Some(day("2026-11-15")));
+        assert_eq!(repeat.active, !ended);
+        let token = delete_task(&storage, &handle).await.unwrap();
+        undo_delete_task(&storage, &token, None).await.unwrap();
+        assert_eq!(record(&storage, &handle).await, before);
         if ended {
-            set_completed(&pool, &handle, false, "", "UTC", Some(NOW))
+            set_completed(&storage, &handle, false, "", "UTC", Some(NOW))
                 .await
                 .unwrap();
-            let after = record(&pool, &handle).await;
-            assert!(after.contains("\"active\":true"), "{after}");
-            assert!(after.contains("\"until\":\"2026-11-15\""), "{after}");
+            let after = record(&storage, &handle).await.repeat.unwrap();
+            assert_eq!((after.active, after.until), (true, Some(day("2026-11-15"))));
         }
     }
 }

@@ -1,26 +1,30 @@
 //! Reminders, the popup, waiting notifications and the owner's time zone: what is due at which
-//! second, compared with SQL ([`super::pair`]), and the rules that only the book has.
+//! second.
+
+use std::collections::BTreeSet;
 
 use serde_json::json;
-use sqlx::PgPool;
 
 use super::{
     super::{
-        Book,
-        records::{SETTINGS, Settings},
+        super::{
+            recurrence::add_days,
+            validation::{RemindAt, parse_date},
+        },
+        Book, Calendar, new_handle,
+        records::{Notification, SETTINGS, Settings, Task},
         reminders::Fired,
         zone::Zone,
     },
     NOW,
     forms::EventValues,
     moment,
-    pair::{Change, Names, New, Pair},
-    world::{Random, When, distinct_moments, insert, time},
+    pair::{Change, Names, New, Steps},
+    world::{Random, When},
 };
 use crate::{
     clock::SECOND,
     storage::{Read, memory::Memory},
-    tasks::recurrence::add_days,
 };
 
 /// Something done to the book.
@@ -58,149 +62,258 @@ fn reminded(titles: &[(&str, &str)], too_old: u32) -> String {
     format!("{payloads:?}, too old: {too_old}")
 }
 
-/// Replaces the tasks with `count` that have reminders around `when`, some handled already,
-/// some completed.
-async fn fill(pool: &PgPool, random: &mut Random, when: &When, count: usize) {
-    sqlx::query("TRUNCATE tasks CASCADE")
-        .execute(pool)
-        .await
-        .unwrap();
-    let mut rows = Vec::new();
+/// `count` tasks that have reminders around `when`, some handled already, some completed.
+fn fill(random: &mut Random, when: &When, count: i64) -> Book {
+    let mut book = Book::empty();
+    book.remember_zone(when.zone);
     for number in 0..count {
         let days = *random.pick(&[-2, -1, -1, 0, 0, 0, 0, 1]);
-        let due = add_days(when.today, days).unwrap().to_string();
+        let due = add_days(when.today, days);
         // Mostly in the hours after midnight, where the clocks change.
         let last = *random.pick(&[3, 3, 23]);
         let (hour, minute) = (random.between(0, last), 5 * random.between(0, 11));
-        let handled = match random.between(0, 9) {
-            0..=1 => Some(due.clone()),
-            2 => Some("2026-01-01".to_owned()),
+        let reminded_for = match random.between(0, 9) {
+            0..=1 => due,
+            2 => parse_date("2026-01-01").unwrap(),
             _ => None,
         };
         // Newer tasks are not later in the list of handles.
-        let at = (when.now - 90 * 24 * HOUR + number as i64) * SECOND;
-        rows.push(json!({
-            "id": at, "public_id": random.handle(), "title": format!("task {number}"),
-            "due_date": due, "remind_at": format!("{hour:02}:{minute:02}"),
-            "reminded_for": handled, "created_at": time(at), "updated_at": time(at),
-            "completed_at": random.chance(10).then(|| time(at)),
-        }));
+        let created_at = (when.now - 90 * 24 * HOUR + number) * SECOND;
+        let id = random.handle();
+        let task = Task {
+            title: format!("task {number}"),
+            due,
+            remind_at: Some(RemindAt {
+                hour: hour as u32,
+                minute: minute as u32,
+            }),
+            reminded_for,
+            created_at,
+            completed_at: random.chance(10).then_some(created_at),
+            ..Task::default()
+        };
+        book.tasks.insert(&id, task);
     }
-    insert(pool, "tasks", rows).await;
+    book
 }
 
-/// The same reminders are sent in the same order, pass after pass, and the popup shows the
-/// same: in zones on both sides of UTC, and on the days when a time doesn't exist or comes
-/// twice.
-#[sqlx::test]
-async fn reminders_are_the_same_in_every_zone(pool: PgPool) {
+/// How many reminders each pass sends, how many it finds too old, and how many the popup
+/// shows: in zones on both sides of UTC, and on the days when a time doesn't exist or comes
+/// twice. The numbers are those of the version with Postgres.
+#[test]
+fn the_right_number_of_reminders_in_every_zone() {
     let mut random = Random::new(6000);
-    let mut most = 0;
-    for (zone, local) in [
-        ("UTC", "2026-06-15 01:00:00"),
-        ("Pacific/Kiritimati", "2026-06-15 03:00:00"),
-        ("Pacific/Pago_Pago", "2026-06-15 23:55:00"),
-        ("Europe/Stockholm", "2026-03-29 03:10:00"),
-        ("Europe/Stockholm", "2026-10-25 02:30:00"),
-        ("America/St_Johns", "2026-03-08 03:05:00"),
-        ("Australia/Lord_Howe", "2026-04-05 01:45:00"),
-        ("Australia/Lord_Howe", "2026-10-04 02:30:00"),
-    ] {
-        let when = When::at(&pool, zone, local).await;
-        fill(&pool, &mut random, &when, 160).await;
-        let mut pair = Pair::in_zone(&pool, zone).await;
-        for later in [0, 1, 2, 5 * 60, 35 * 60, 60 * 60, 26 * HOUR] {
+    let expected = [
+        (
+            "UTC",
+            "2026-06-15 01:00:00",
+            [
+                (27, 23, 18),
+                (2, 0, 18),
+                (0, 0, 18),
+                (0, 0, 18),
+                (6, 0, 26),
+                (6, 0, 32),
+                (32, 9, 23),
+            ],
+        ),
+        (
+            "Pacific/Kiritimati",
+            "2026-06-15 03:00:00",
+            [
+                (20, 30, 38),
+                (20, 0, 38),
+                (0, 0, 38),
+                (1, 0, 39),
+                (2, 0, 41),
+                (4, 0, 44),
+                (35, 0, 22),
+            ],
+        ),
+        (
+            "Pacific/Pago_Pago",
+            "2026-06-15 23:55:00",
+            [
+                (0, 50, 10),
+                (50, 0, 10),
+                (2, 0, 10),
+                (1, 0, 11),
+                (5, 0, 14),
+                (1, 0, 15),
+                (8, 0, 1),
+            ],
+        ),
+        (
+            "Europe/Stockholm",
+            "2026-03-29 03:10:00",
+            [
+                (22, 28, 38),
+                (22, 0, 38),
+                (0, 0, 38),
+                (2, 0, 40),
+                (6, 0, 50),
+                (5, 0, 50),
+                (31, 0, 26),
+            ],
+        ),
+        (
+            "Europe/Stockholm",
+            "2026-10-25 02:30:00",
+            [
+                (21, 29, 39),
+                (25, 0, 39),
+                (0, 0, 39),
+                (3, 0, 42),
+                (6, 0, 48),
+                (7, 0, 50),
+                (23, 2, 20),
+            ],
+        ),
+        (
+            "America/St_Johns",
+            "2026-03-08 03:05:00",
+            [
+                (22, 28, 33),
+                (16, 0, 33),
+                (0, 0, 33),
+                (4, 0, 37),
+                (8, 0, 48),
+                (6, 0, 50),
+                (26, 2, 24),
+            ],
+        ),
+        (
+            "Australia/Lord_Howe",
+            "2026-04-05 01:45:00",
+            [
+                (24, 26, 27),
+                (10, 0, 27),
+                (0, 0, 27),
+                (0, 0, 27),
+                (7, 0, 34),
+                (4, 0, 37),
+                (26, 11, 20),
+            ],
+        ),
+        (
+            "Australia/Lord_Howe",
+            "2026-10-04 02:30:00",
+            [
+                (23, 27, 34),
+                (15, 0, 34),
+                (0, 0, 34),
+                (1, 0, 37),
+                (10, 0, 48),
+                (3, 0, 50),
+                (24, 4, 18),
+            ],
+        ),
+    ];
+    for (zone, local, expected) in expected {
+        let when = When::at(zone, local);
+        let mut owner = Steps::with(&fill(&mut random, &when, 160), zone);
+        let calendar = Zone::named(zone).unwrap();
+        let mut sent = BTreeSet::new();
+        let passes = [0, 1, 2, 5 * 60, 35 * 60, 60 * 60, 26 * HOUR].map(|later| {
             let now = when.now + later;
-            let answer = pair.done(Change::Remind, now).await;
-            most = most.max(answer.matches("Due: ").count());
-            pair.check_details(&[], now).await;
-        }
+            let before = owner.book();
+            let answer = owner.done(Change::Remind, now);
+            let mut last = 0;
+            let mut stale = 0;
+            for (id, task) in owner.book().tasks.iter() {
+                if before.tasks.get(id).unwrap().reminded_for != task.reminded_for {
+                    // Handled in this pass: it was due, and never before.
+                    let due = calendar.moment(task.due.unwrap(), task.remind_at.unwrap());
+                    assert!(due <= now * SECOND && sent.insert(id.to_owned()));
+                    stale += usize::from(due < (now - 24 * HOUR) * SECOND);
+                    last = last.max(due);
+                }
+            }
+            let (_, old) = answer.rsplit_once(", too old: ").unwrap();
+            assert_eq!(old, stale.to_string());
+            let popup = owner.book().due_reminders(moment(now, &calendar)).len();
+            (answer.matches("Due: ").count(), stale, popup)
+        });
+        assert_eq!(passes, expected, "{zone} {local}");
     }
-    assert!(most > 20, "too few reminders to compare: {most}");
 }
 
 /// A reminder is sent from its second on, and until it is exactly 24 hours old; after that it
 /// is only marked. Each is sent once.
-#[sqlx::test]
-async fn a_reminder_is_sent_once_and_only_within_a_day(pool: PgPool) {
-    let mut pair = Pair::new(&pool).await;
+#[test]
+fn a_reminder_is_sent_once_and_only_within_a_day() {
+    let mut owner = Steps::new();
     // NOW is 12:00.
     for (title, day, time) in [
         ("just now", "2026-11-08", "12:00"),
         ("next", "2026-11-08", "12:05"),
         ("a day", "2026-11-07", "12:00"),
     ] {
-        pair.done(reminding(title, day, time), NOW - 3 * 24 * HOUR)
-            .await;
+        owner.done(reminding(title, day, time), NOW - 3 * 24 * HOUR);
     }
     let none = reminded(&[], 0);
     assert_eq!(
-        pair.done(Change::Remind, NOW - 24 * HOUR - 1).await,
+        owner.done(Change::Remind, NOW - 24 * HOUR - 1),
         none,
         "a second too early"
     );
-    let mut later = Pair::new(&pool).await;
+    let mut later = owner;
     let both = reminded(&[("a day", "12:00"), ("just now", "12:00")], 0);
-    assert_eq!(later.done(Change::Remind, NOW).await, both);
-    assert_eq!(later.done(Change::Remind, NOW).await, none);
-    assert_eq!(later.done(Change::Remind, NOW + 299).await, none);
+    assert_eq!(later.done(Change::Remind, NOW), both);
+    assert_eq!(later.done(Change::Remind, NOW), none);
+    assert_eq!(later.done(Change::Remind, NOW + 299), none);
     // The third is now a day and a second old.
     let too_late = NOW + 300 + 24 * HOUR + 1;
-    assert_eq!(later.done(Change::Remind, too_late).await, reminded(&[], 1));
-    assert_eq!(later.done(Change::Remind, too_late).await, none);
+    assert_eq!(later.done(Change::Remind, too_late), reminded(&[], 1));
+    assert_eq!(later.done(Change::Remind, too_late), none);
 }
 
 /// Another due date brings the reminder back, and so does the next date of a repeating task;
 /// a completed or deleted task has none.
-#[sqlx::test]
-async fn a_new_date_reminds_again(pool: PgPool) {
-    let mut pair = Pair::new(&pool).await;
-    pair.done(reminding("moved", "2026-11-08", "12:00"), NOW - HOUR)
-        .await;
-    pair.done(reminding("done", "2026-11-08", "12:00"), NOW - HOUR)
-        .await;
-    pair.done(reminding("deleted", "2026-11-08", "12:00"), NOW - HOUR)
-        .await;
+#[test]
+fn a_new_date_reminds_again() {
+    let mut owner = Steps::new();
+    owner.done(reminding("moved", "2026-11-08", "12:00"), NOW - HOUR);
+    owner.done(reminding("done", "2026-11-08", "12:00"), NOW - HOUR);
+    owner.done(reminding("deleted", "2026-11-08", "12:00"), NOW - HOUR);
     let check = Change::Check("done".into(), "2026-11-08".into(), true);
-    pair.done(check, NOW - 60).await;
-    pair.done(Change::Delete("deleted".into()), NOW - 30).await;
+    owner.done(check, NOW - 60);
+    owner.done(Change::Delete("deleted".into()), NOW - 30);
     let sent = reminded(&[("moved", "12:00")], 0);
-    assert_eq!(pair.done(Change::Remind, NOW).await, sent);
-    pair.done(dates("moved", "2026-11-09", "12:00"), NOW + 1)
-        .await;
-    assert_eq!(pair.done(Change::Remind, NOW + 2).await, reminded(&[], 0));
-    assert_eq!(pair.done(Change::Remind, NOW + 24 * HOUR).await, sent);
+    assert_eq!(owner.done(Change::Remind, NOW), sent);
+    owner.done(dates("moved", "2026-11-09", "12:00"), NOW + 1);
+    assert_eq!(owner.done(Change::Remind, NOW + 2), reminded(&[], 0));
+    assert_eq!(owner.done(Change::Remind, NOW + 24 * HOUR), sent);
     // What comes back by an undo or an uncheck isn't reminded of the past.
-    pair.done(Change::Uncheck("done".into()), NOW + 24 * HOUR + 1)
-        .await;
-    pair.run(&Change::Remind, NOW + 24 * HOUR + 2)
-        .await
-        .unwrap();
+    owner.done(Change::Uncheck("done".into()), NOW + 24 * HOUR + 1);
+    owner.run(&Change::Remind, NOW + 24 * HOUR + 2).unwrap();
 }
 
 /// At most 50 are sent per pass, the earliest first; the rest waits for the next one. The popup
 /// has at most 50 too, also those already sent.
-#[sqlx::test]
-async fn more_than_fifty_reminders_wait_for_the_next_pass(pool: PgPool) {
-    distinct_moments(&pool).await;
-    sqlx::query(
-        "INSERT INTO tasks (title, created_at, due_date, remind_at)
-         SELECT 'task ' || g, to_timestamp($1) - g * interval '1 hour', '2026-11-08',
-                make_time(g % 12, 0, 0)
-           FROM generate_series(1, 60) AS g",
-    )
-    .bind(NOW as f64)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let mut pair = Pair::new(&pool).await;
-    pair.check_details(&[], NOW).await;
+#[test]
+fn more_than_fifty_reminders_wait_for_the_next_pass() {
+    let mut owner = Steps::new();
+    owner.edit(|book| {
+        for i in 1..=60 {
+            let task = Task {
+                title: format!("task {i}"),
+                due: parse_date("2026-11-08").unwrap(),
+                remind_at: Some(RemindAt {
+                    hour: i % 12,
+                    minute: 0,
+                }),
+                created_at: (NOW - i64::from(i) * HOUR) * SECOND,
+                ..Task::default()
+            };
+            book.tasks.insert(&new_handle().unwrap(), task);
+        }
+    });
     for expected in [50, 10, 0] {
-        let sent = pair.done(Change::Remind, NOW).await;
+        let sent = owner.done(Change::Remind, NOW);
         assert_eq!(sent.matches("Due: ").count(), expected);
-        pair.check_details(&[], NOW).await;
     }
-    let book = pair.book();
+    let book = owner.book();
     let popup = book.due_reminders(moment(NOW, &Zone::or_utc(None)));
     assert_eq!(popup.len(), 50);
     // Those of 00:00 are exactly 12 hours old and are not shown any more.
@@ -216,7 +329,7 @@ fn a_reminder_is_looked_at_again_before_it_is_sent() {
     let utc = Zone::or_utc(None);
     let now = moment(NOW, &utc);
     let mut book = Book::empty();
-    let new = super::super::super::service::NewTask {
+    let new = super::super::create::NewTask {
         title: "a task",
         due: "2026-11-08",
         remind: "12:00",
@@ -279,40 +392,40 @@ fn a_reminder_is_looked_at_again_before_it_is_sent() {
 
 /// Notifications are sent the oldest first, 50 per pass, and the rest stays in the queue. One
 /// that waited more than 24 hours is dropped.
-#[sqlx::test]
-async fn notifications_are_taken_in_order(pool: PgPool) {
-    sqlx::raw_sql(
-        "INSERT INTO tasks (title, created_at)
-         SELECT 'task ' || g, '2026-01-01'::timestamptz + g * interval '1 second'
-           FROM generate_series(1, 62) AS g;",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
+#[test]
+fn notifications_are_taken_in_order() {
+    let mut owner = Steps::new();
     // The newest task waits longest; the first two for 24 hours and a second, and exactly 24.
-    sqlx::query(
-        "INSERT INTO action_notifications (task_id, title, body, created_at)
-         SELECT id, title, 'Checked', to_timestamp($1) - interval '24 hours'
-                + (row_number() OVER (ORDER BY created_at DESC) - 2) * interval '1 second'
-           FROM tasks",
-    )
-    .bind(NOW as f64)
-    .execute(&pool)
-    .await
-    .unwrap();
-    let mut pair = Pair::new(&pool).await;
-    let sent = pair.done(Change::Notify, NOW).await;
+    owner.edit(|book| {
+        for i in 1..=62 {
+            let title = format!("task {i}");
+            let note = Notification {
+                title: title.clone(),
+                body: "Checked".into(),
+                created_at: (NOW - 24 * HOUR + 61 - i) * SECOND,
+            };
+            let task = Task {
+                title,
+                created_at: i,
+                ..Task::default()
+            };
+            let id = new_handle().unwrap();
+            book.tasks.insert(&id, task);
+            book.notifications.insert(&id, note);
+        }
+    });
+    let sent = owner.done(Change::Notify, NOW);
     assert_eq!(sent.matches("Checked").count(), 49);
     assert!(sent.ends_with(", too old: 1"));
     let first = json!({"title": "task 61", "body": "Checked"}).to_string();
     assert!(sent.starts_with(&format!("[{first:?}")), "{sent}");
-    assert_eq!(pair.book().notifications.len(), 12);
+    assert_eq!(owner.book().notifications.len(), 12);
     // The queue goes on where it stopped.
-    let sent = pair.done(Change::Notify, NOW).await;
+    let sent = owner.done(Change::Notify, NOW);
     let first = json!({"title": "task 12", "body": "Checked"}).to_string();
     assert!(sent.starts_with(&format!("[{first:?}")), "{sent}");
     assert_eq!(sent.matches("Checked").count(), 12);
-    assert_eq!(pair.done(Change::Notify, NOW).await, "[], too old: 0");
+    assert_eq!(owner.done(Change::Notify, NOW), "[], too old: 0");
 }
 
 /// The zone is stored once, with the other settings left alone, and those leave it alone.
@@ -362,11 +475,10 @@ fn the_time_zone_is_one_of_the_settings() {
     assert!(!settings.keep_completed);
 }
 
-/// Handled reminders and phases follow a task that is moved out of an event, as with SQL.
-#[sqlx::test]
-async fn a_paused_task_reminds_on_its_new_date(pool: PgPool) {
-    distinct_moments(&pool).await;
-    let mut pair = Pair::new(&pool).await;
+/// Handled reminders and phases follow a task that is moved out of an event.
+#[test]
+fn a_paused_task_reminds_on_its_new_date() {
+    let mut owner = Steps::new();
     let new = New {
         title: "run #a".into(),
         due: "2026-11-08".into(),
@@ -376,14 +488,13 @@ async fn a_paused_task_reminds_on_its_new_date(pool: PgPool) {
         unit: "day",
         ..New::default()
     };
-    pair.done(Change::Create(Box::new(new)), NOW - HOUR).await;
+    owner.done(Change::Create(Box::new(new)), NOW - HOUR);
     let sent = reminded(&[("run", "12:00")], 0);
-    assert_eq!(pair.done(Change::Remind, NOW).await, sent);
+    assert_eq!(owner.done(Change::Remind, NOW), sent);
     let event = EventValues::new("e", ("2026-11-08", "2026-11-09"), &["a"], &["run"]);
-    pair.done(Change::CreateEvent(event, String::new()), NOW + 1)
-        .await;
-    assert_eq!(Names::of(&pair.book()).tasks, ["run"]);
+    owner.done(Change::CreateEvent(event, String::new()), NOW + 1);
+    assert_eq!(Names::of(&owner.book()).tasks, ["run"]);
     let none = reminded(&[], 0);
-    assert_eq!(pair.done(Change::Remind, NOW + 24 * HOUR).await, none);
-    assert_eq!(pair.done(Change::Remind, NOW + 48 * HOUR).await, sent);
+    assert_eq!(owner.done(Change::Remind, NOW + 24 * HOUR), none);
+    assert_eq!(owner.done(Change::Remind, NOW + 48 * HOUR), sent);
 }

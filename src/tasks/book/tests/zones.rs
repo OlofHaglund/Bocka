@@ -1,162 +1,112 @@
-//! Time zones: the copy in the program must give the same days as Postgres, and only exact
+//! Time zones: the days and moments in the copy of the zone data in the program, and only exact
 //! names count.
 
-use std::collections::{BTreeMap, BTreeSet};
-
-use jiff::{
-    Timestamp, ToSpan,
-    civil::{Date, Time, date, time},
-    tz::{AmbiguousOffset, TimeZone, TimeZoneDatabase},
-};
-use sqlx::PgPool;
+use jiff::{Timestamp, tz::TimeZoneDatabase};
 
 use super::super::{
-    super::validation::{RemindAt, parse_date},
+    super::{
+        recurrence::add_days,
+        validation::{RemindAt, parse_date},
+    },
     Calendar,
     zone::Zone,
 };
 use crate::clock::SECOND;
 
-/// How many zones may differ. The two copies are rarely of the same release, and each
-/// release changes a few zones (with their other names); a mistake of ours changes hundreds.
-/// More than this means that `jiff` or the Postgres image is years old.
-const MAX_DIFFERENT: usize = 40;
-
-/// Names that Postgres reads as abbreviations: a fixed distance from UTC, without the summer
-/// time these zones have.
-const ABBREVIATIONS: [&str; 4] = ["CET", "EET", "MET", "WET"];
-
-/// The last second of a day and the first of the next must be on the same days for both, in
-/// every zone both know, twice a year from 1990 to 2037. Prints what differs.
-#[sqlx::test]
-async fn days_are_the_same_as_in_postgres(pool: PgPool) {
-    let rows: Vec<(String, i64, String, String)> = sqlx::query_as(
-        "WITH midnights AS (
-             SELECT n.name, extract(epoch FROM d AT TIME ZONE n.name)::bigint AS at
-               FROM pg_timezone_names n,
-                    generate_series(timestamp '1990-01-10', '2037-12-31', interval '181 days') d)
-         SELECT name, at, (to_timestamp(at - 1) AT TIME ZONE name)::date::text,
-                (to_timestamp(at) AT TIME ZONE name)::date::text
-           FROM midnights",
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    let (mut compared, mut only_postgres) = (BTreeSet::new(), BTreeSet::new());
-    let mut different: BTreeMap<&str, String> = BTreeMap::new();
-    for (name, at, before, after) in &rows {
-        let Some(zone) = Zone::named(name) else {
-            only_postgres.insert(name.as_str());
+/// In every zone a day begins at the moment of its midnight, and the hours before belong to the
+/// day before. From 2012 on, after the last zone that left out a whole day.
+#[test]
+fn days_begin_at_midnight_in_every_zone() {
+    let midnight = RemindAt { hour: 0, minute: 0 };
+    let mut count = 0;
+    for name in TimeZoneDatabase::bundled().available() {
+        let Some(zone) = Zone::named(name.as_str()) else {
             continue;
         };
-        assert_eq!(zone.name(), name);
-        compared.insert(name.as_str());
-        let days = [at - 1, *at].map(|at| zone.day(at * SECOND).to_string());
-        if days != [before.clone(), after.clone()] && !ABBREVIATIONS.contains(&name.as_str()) {
-            different.insert(name, format!("{at}: {before} {after}, not {days:?}"));
+        count += 1;
+        let mut day = parse_date("2012-01-10").unwrap().unwrap();
+        while day.year < 2038 {
+            let at = zone.moment(day, midnight);
+            assert_eq!(zone.day(at), day, "{name}");
+            // Some zones went back over midnight, by at most three hours.
+            let before = zone.day(at - 4 * 3600 * SECOND);
+            assert_eq!(add_days(before, 1), Some(day), "{name}");
+            day = add_days(day, 61).unwrap();
         }
     }
-    let ours: BTreeSet<String> = TimeZoneDatabase::bundled()
-        .available()
-        .map(|name| name.to_string())
-        .collect();
-    let only_ours: Vec<&String> = ours
-        .iter()
-        .filter(|name| !rows.iter().any(|row| row.0 == **name))
-        .collect();
-    println!("compared: {}", compared.len());
-    println!("only Postgres: {only_postgres:?}\nonly ours: {only_ours:?}");
-    println!("different: {different:#?}");
-    assert!(compared.len() > 500, "{}", compared.len());
-    assert!(different.len() <= MAX_DIFFERENT, "{different:#?}");
+    assert!(count > 500, "{count}");
 }
 
-/// The local times to compare in a zone, as (day, time): on ordinary days, and every quarter
-/// of an hour around each change of its clocks from 2020 to 2030.
-fn local_times(zone: &TimeZone) -> BTreeSet<(Date, Time)> {
-    let mut out = BTreeSet::new();
-    for month in 1..=12 {
-        for (hour, minute) in [(0, 0), (8, 5), (23, 55)] {
-            out.insert((date(2026, month, 13), time(hour, minute, 0, 0)));
-        }
-    }
-    let start: Timestamp = "2020-01-01T00:00:00Z".parse().unwrap();
-    for change in zone.following(start) {
-        let after = zone.to_datetime(change.timestamp());
-        if after.year() > 2030 {
-            break;
-        }
-        for quarter in -12..=12 {
-            let at = after.saturating_add((15 * quarter).minutes());
-            // Reminders are at every fifth minute; some old changes were not.
-            let minute = at.minute() / 5 * 5;
-            out.insert((at.date(), time(at.hour(), minute, 0, 0)));
-        }
-    }
-    out
-}
-
-/// A reminder's day and time are the same moment as in Postgres, in every zone both know:
-/// also when the clocks skip the time, or it comes twice.
-#[sqlx::test]
-async fn moments_are_the_same_as_in_postgres(pool: PgPool) {
-    let known: Vec<String> = sqlx::query_scalar("SELECT name FROM pg_timezone_names")
-        .fetch_all(&pool)
-        .await
-        .unwrap();
-    let (mut names, mut texts, mut ours) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut skipped, mut twice) = (0, 0);
-    for name in &known {
-        let Some(zone) = Zone::named(name) else {
-            continue;
-        };
-        let rules = TimeZoneDatabase::bundled().get(name).unwrap();
-        for (day, time) in local_times(&rules) {
-            let local = day.to_datetime(time);
-            match rules.to_ambiguous_timestamp(local).offset() {
-                AmbiguousOffset::Gap { .. } => skipped += 1,
-                AmbiguousOffset::Fold { .. } => twice += 1,
-                AmbiguousOffset::Unambiguous { .. } => {}
-            }
-            let day = parse_date(&day.to_string()).unwrap().unwrap();
-            let remind_at = RemindAt {
-                hour: time.hour() as u32,
-                minute: time.minute() as u32,
-            };
-            names.push(name.as_str());
-            texts.push(local.to_string());
-            ours.push(zone.moment(day, remind_at));
-        }
-    }
-    assert!(names.len() > 50_000 && skipped > 5_000 && twice > 5_000);
-    let sql: Vec<i64> = sqlx::query_scalar(
-        "SELECT (extract(epoch FROM l.at::timestamp AT TIME ZONE l.name) * 1000000)::bigint
-           FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS l(name, at, n) ORDER BY l.n",
-    )
-    .bind(&names)
-    .bind(&texts)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    let mut different: BTreeMap<&str, String> = BTreeMap::new();
-    for (((name, text), ours), sql) in names.iter().zip(&texts).zip(&ours).zip(&sql) {
-        if ours != sql && !ABBREVIATIONS.contains(name) {
-            different.insert(name, format!("{text}: {sql}, not {ours}"));
-        }
-    }
-    println!(
-        "compared: {} ({skipped} skipped, {twice} twice)",
-        names.len()
-    );
-    println!("different: {different:#?}");
-    assert!(different.len() <= MAX_DIFFERENT, "{different:#?}");
-    for name in [
-        "UTC",
-        "Europe/Stockholm",
-        "Europe/Dublin",
-        "Australia/Lord_Howe",
+/// The moment of a day and time in UTC, as Postgres gives it: on ordinary days, when the clocks
+/// skip the time or it comes twice, also by half an hour, at the ends of the accepted dates,
+/// and long after the last change that the data lists.
+#[test]
+fn moments_are_those_of_postgres() {
+    for (zone, local, expected) in [
+        ("Europe/Dublin", "2026-03-29 00:55", "2026-03-29 00:55"),
+        ("Europe/Dublin", "2026-03-29 01:30", "2026-03-29 01:30"),
+        ("Europe/Dublin", "2026-03-29 02:00", "2026-03-29 01:00"),
+        ("Europe/Dublin", "2026-10-25 01:30", "2026-10-25 01:30"),
+        ("America/New_York", "2026-03-08 02:30", "2026-03-08 07:30"),
+        ("America/New_York", "2026-03-08 03:00", "2026-03-08 07:00"),
+        ("America/New_York", "2026-11-01 01:00", "2026-11-01 06:00"),
+        ("America/New_York", "2026-11-01 02:00", "2026-11-01 07:00"),
+        ("America/St_Johns", "2026-03-08 02:15", "2026-03-08 05:45"),
+        ("America/St_Johns", "2026-07-01 08:00", "2026-07-01 10:30"),
+        ("America/St_Johns", "2026-11-01 01:55", "2026-11-01 05:25"),
+        ("America/St_Johns", "2026-11-01 02:00", "2026-11-01 05:30"),
+        (
+            "Australia/Lord_Howe",
+            "2026-04-05 01:45",
+            "2026-04-04 15:15",
+        ),
+        (
+            "Australia/Lord_Howe",
+            "2026-04-05 02:00",
+            "2026-04-04 15:30",
+        ),
+        (
+            "Australia/Lord_Howe",
+            "2026-10-04 02:15",
+            "2026-10-03 15:45",
+        ),
+        (
+            "Australia/Lord_Howe",
+            "2026-10-04 02:30",
+            "2026-10-03 15:30",
+        ),
+        ("America/Santiago", "2026-04-04 23:30", "2026-04-05 03:30"),
+        ("America/Santiago", "2026-04-05 00:00", "2026-04-05 04:00"),
+        ("America/Santiago", "2026-09-06 00:00", "2026-09-06 04:00"),
+        ("America/Santiago", "2026-09-06 00:30", "2026-09-06 04:30"),
+        ("Asia/Kathmandu", "2026-01-01 00:00", "2025-12-31 18:15"),
+        ("Asia/Kathmandu", "2026-07-01 00:00", "2026-06-30 18:15"),
+        ("Asia/Kathmandu", "2000-01-01 00:00", "1999-12-31 18:15"),
+        ("Asia/Kathmandu", "2100-12-31 23:55", "2100-12-31 18:10"),
+        ("Pacific/Kiritimati", "2026-01-01 00:00", "2025-12-31 10:00"),
+        ("Pacific/Kiritimati", "2026-07-01 13:55", "2026-06-30 23:55"),
+        ("Pacific/Kiritimati", "2000-01-01 00:00", "1999-12-31 10:00"),
+        ("Pacific/Kiritimati", "2100-12-31 23:55", "2100-12-31 09:55"),
+        ("Pacific/Pago_Pago", "2026-01-01 00:00", "2026-01-01 11:00"),
+        ("Pacific/Pago_Pago", "2026-07-01 13:00", "2026-07-02 00:00"),
+        ("Pacific/Pago_Pago", "2000-01-01 00:00", "2000-01-01 11:00"),
+        ("Pacific/Pago_Pago", "2100-12-31 23:55", "2101-01-01 10:55"),
+        ("Europe/Stockholm", "2050-07-01 12:00", "2050-07-01 10:00"),
+        ("Europe/Stockholm", "2050-12-01 12:00", "2050-12-01 11:00"),
+        ("Europe/Stockholm", "2100-07-01 12:00", "2100-07-01 10:00"),
+        ("Europe/Stockholm", "2100-12-01 12:00", "2100-12-01 11:00"),
     ] {
-        assert!(!different.contains_key(name), "{different:#?}");
+        let (day, time) = local.split_once(' ').unwrap();
+        let (hour, minute) = time.split_once(':').unwrap();
+        let time = RemindAt {
+            hour: hour.parse().unwrap(),
+            minute: minute.parse().unwrap(),
+        };
+        let day = parse_date(day).unwrap().unwrap();
+        let at = Zone::named(zone).unwrap().moment(day, time);
+        let expected = format!("{}:00Z", expected.replace(' ', "T"));
+        let expected: Timestamp = expected.parse().unwrap();
+        assert_eq!(at, expected.as_microsecond(), "{zone} {local}");
     }
 }
 
@@ -178,7 +128,7 @@ fn moments_when_the_clocks_change_are_the_later_ones() {
     }
 }
 
-/// The zones that Postgres reads as abbreviations have summer time.
+/// The zones that are called like abbreviations have summer time.
 #[test]
 fn zones_called_like_abbreviations_have_summer_time() {
     // 2026-07-01 21:30 UTC.

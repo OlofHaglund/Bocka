@@ -3,7 +3,7 @@
 //! error codes, redirects of the form action, the `tz` cookie), and the
 //! server-rendered markup (the Templates page, the pane link, the create form's
 //! templates button, the event header's "Save as template", the create-event
-//! dialog's Template select, escaping). Database rules are in `../templates.rs`.
+//! dialog's Template select, escaping). The rules of the data are in `../templates.rs`.
 
 use crate::auth::tests::data::{
     NOW, UNKNOWN, add, change, count, create_event, date_in, day, edit_task, insert_tag, link,
@@ -817,7 +817,7 @@ async fn create_event_with_a_template_over_http() {
 }
 
 /// TK008-A5: the 11th new template within a minute is 400 `template_rate` over
-/// HTTP (database clock), shared by both kinds.
+/// HTTP (the real clock), shared by both kinds.
 #[tokio::test]
 async fn template_rate_over_http() {
     let storage = Storage::in_memory();

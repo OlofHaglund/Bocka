@@ -1,19 +1,18 @@
 //! Checking, timers, deleting and removing, and what undoes them, at every limit and in the
-//! rare cases that random changes seldom meet. Each change is made on the book and with SQL
-//! ([`super::pair`]), which compares the answers and all data.
-
-use sqlx::PgPool;
+//! rare cases that random changes seldom meet. [`super::pair`] makes the changes.
 
 use super::{
     super::{
-        Book,
-        records::{Event, Task},
+        super::{recurrence::Rule, validation::parse_date},
+        Book, new_handle,
+        records::{Event, Repeat, Task},
         zone::Zone,
     },
-    NOW, moment,
+    NOW,
+    forms::EventValues,
+    moment,
     operations::{add_tags, add_tasks},
-    pair::{Change, Names, New, Pair},
-    world::distinct_moments,
+    pair::{Change, Names, New, Steps},
 };
 use crate::clock::SECOND;
 
@@ -61,176 +60,203 @@ fn due(task: &Task) -> String {
 }
 
 /// The names of all tasks of the book.
-fn tasks(pair: &Pair<'_>) -> Vec<String> {
-    Names::of(&pair.book()).tasks
+fn tasks(owner: &Steps) -> Vec<String> {
+    Names::of(&owner.book()).tasks
 }
 
 /// The names of the tags of a task.
-fn tags(pair: &Pair<'_>, task: &str) -> Vec<String> {
-    let book = pair.book();
+fn tags(owner: &Steps, task: &str) -> Vec<String> {
+    let book = owner.book();
     let tags = book.tags_of_task(&Names::of(&book).id(task));
     tags.into_iter().map(|tag| tag.name).collect()
 }
 
+/// A subtask that was reopened under a completed parent gets the parent's time when the
+/// parent is checked again, so both leave the lists together.
+#[test]
+fn a_reopened_subtask_is_completed_at_the_time_of_its_parent() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 2, "task", false, 3);
+    let change = Change::SetParent("task 2".into(), "task 1".into());
+    owner.done(change, NOW);
+    let check_all = || Change::Check("task 1".into(), String::new(), true);
+    owner.done(check_all(), NOW + 1);
+    owner.done(uncheck("task 2"), NOW + 2);
+    assert_eq!(owner.task("task 2").completed_at, None);
+    owner.done(check_all(), NOW + 3);
+    let at = Some((NOW + 1) * SECOND);
+    let times = ["task 1", "task 2"].map(|task| owner.task(task).completed_at);
+    assert_eq!(times, [at, at]);
+}
+
+/// Saving the dates of a completed task whose rule ended, without changing them, keeps the
+/// rule as it was: after an uncheck it has its last day again.
+#[test]
+fn saving_the_same_dates_keeps_an_ended_rule() {
+    let mut owner = Steps::new();
+    owner.done(daily("run", "2026-11-08", "2026-11-08"), NOW);
+    owner.done(check_due("run", "2026-11-08"), NOW + 1);
+    let before = owner.task("run");
+    assert!(before.completed_at.is_some() && before.active_repeat().is_none());
+    let same = New {
+        due: "2026-11-08".into(),
+        ..New::default()
+    };
+    owner.done(Change::Dates("run".into(), Box::new(same)), NOW + 2);
+    assert_eq!(owner.task("run"), before);
+}
+
 /// At most 500 open tasks: unchecking one more is refused and nothing is saved.
-#[sqlx::test]
-async fn an_uncheck_holds_the_task_limit(pool: PgPool) {
-    add_tasks(&pool, 500, "open", false, 3).await;
-    add_tasks(&pool, 1, "done", true, 2).await;
-    let mut pair = Pair::new(&pool).await;
-    assert_eq!(pair.run(&uncheck("done 1"), NOW).await, Err("task_limit"));
-    assert!(pair.task("done 1").completed_at.is_some());
-    pair.done(delete("open 1"), NOW + 1).await;
-    pair.done(uncheck("done 1"), NOW + 2).await;
-    assert_eq!(pair.task("done 1").completed_at, None);
+#[test]
+fn an_uncheck_holds_the_task_limit() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 500, "open", false, 3);
+    add_tasks(&mut owner, 1, "done", true, 2);
+    assert_eq!(owner.run(&uncheck("done 1"), NOW), Err("task_limit"));
+    assert!(owner.task("done 1").completed_at.is_some());
+    owner.done(delete("open 1"), NOW + 1);
+    owner.done(uncheck("done 1"), NOW + 2);
+    assert_eq!(owner.task("done 1").completed_at, None);
 }
 
 /// What the actions created is removed before the limit is looked at, so an uncheck has room.
 /// When the owner changed the created task it stays, and then the limit refuses the uncheck
 /// with everything it would undo.
-#[sqlx::test]
-async fn an_uncheck_first_removes_what_the_check_created(pool: PgPool) {
-    add_tasks(&pool, 500, "open", false, 3).await;
-    let mut pair = Pair::new(&pool).await;
+#[test]
+fn an_uncheck_first_removes_what_the_check_created() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 500, "open", false, 3);
     let lines = "create_task\t\tmade\nchange_title\t\tturned";
-    pair.done(actions("open 1", lines), NOW).await;
-    pair.done(check("open 1"), NOW + 1).await;
-    assert_eq!(pair.book().active_tasks(), 500);
-    pair.done(uncheck("turned"), NOW + 2).await;
-    assert_eq!(pair.book().active_tasks(), 500);
-    assert!(!tasks(&pair).contains(&"made".into()));
-    assert!(tasks(&pair).contains(&"open 1".into()));
+    owner.done(actions("open 1", lines), NOW);
+    owner.done(check("open 1"), NOW + 1);
+    assert_eq!(owner.book().active_tasks(), 500);
+    owner.done(uncheck("turned"), NOW + 2);
+    assert_eq!(owner.book().active_tasks(), 500);
+    assert!(!tasks(&owner).contains(&"made".into()));
+    assert!(tasks(&owner).contains(&"open 1".into()));
 
-    pair.done(check("open 1"), NOW + 3).await;
+    owner.done(check("open 1"), NOW + 3);
     let change = Change::Description("made".into(), "x".into());
-    pair.done(change, NOW + 4).await;
-    assert_eq!(
-        pair.run(&uncheck("turned"), NOW + 5).await,
-        Err("task_limit")
-    );
-    assert!(pair.task("made").created_by.is_some());
-    assert!(pair.task("turned").title_change.is_some());
-    pair.done(delete("made"), NOW + 6).await;
-    pair.done(uncheck("turned"), NOW + 7).await;
-    assert_eq!(pair.task("open 1").title_change, None);
+    owner.done(change, NOW + 4);
+    assert_eq!(owner.run(&uncheck("turned"), NOW + 5), Err("task_limit"));
+    assert!(owner.task("made").created_by.is_some());
+    assert!(owner.task("turned").title_change.is_some());
+    owner.done(delete("made"), NOW + 6);
+    owner.done(uncheck("turned"), NOW + 7);
+    assert_eq!(owner.task("open 1").title_change, None);
 }
 
 /// A repeating task that moves on opens its subtasks again, within the limit. Otherwise the
 /// check is refused and the task stays where it was.
-#[sqlx::test]
-async fn reopening_subtasks_holds_the_task_limit(pool: PgPool) {
-    add_tasks(&pool, 497, "open", false, 3).await;
-    let mut pair = Pair::new(&pool).await;
-    pair.done(daily("daily", "2026-11-08", ""), NOW).await;
+#[test]
+fn reopening_subtasks_holds_the_task_limit() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 497, "open", false, 3);
+    owner.done(daily("daily", "2026-11-08", ""), NOW);
     for title in ["sub 1", "sub 2"] {
         let subtask = Change::Subtask("daily".into(), title.into());
-        pair.done(subtask, NOW).await;
-        pair.done(check(title), NOW).await;
+        owner.done(subtask, NOW);
+        owner.done(check(title), NOW);
     }
-    pair.done(New::titled("499"), NOW + 1).await;
-    let refused = pair.run(&check_due("daily", "2026-11-08"), NOW + 2).await;
+    owner.done(New::titled("499"), NOW + 1);
+    let refused = owner.run(&check_due("daily", "2026-11-08"), NOW + 2);
     assert_eq!(refused, Err("task_limit"));
-    assert_eq!(due(&pair.task("daily")), "2026-11-08");
-    pair.done(delete("499"), NOW + 3).await;
-    pair.done(check_due("daily", "2026-11-08"), NOW + 4).await;
-    assert_eq!(due(&pair.task("daily")), "2026-11-09");
-    assert_eq!(pair.task("sub 1").completed_at, None);
-    assert_eq!(pair.book().active_tasks(), 500);
+    assert_eq!(due(&owner.task("daily")), "2026-11-08");
+    owner.done(delete("499"), NOW + 3);
+    owner.done(check_due("daily", "2026-11-08"), NOW + 4);
+    assert_eq!(due(&owner.task("daily")), "2026-11-09");
+    assert_eq!(owner.task("sub 1").completed_at, None);
+    assert_eq!(owner.book().active_tasks(), 500);
 }
 
 /// When an action reaches the limit of open tasks, nothing of the check is saved.
-#[sqlx::test]
-async fn actions_hold_the_task_limit(pool: PgPool) {
-    add_tasks(&pool, 500, "open", false, 3).await;
-    let mut pair = Pair::new(&pool).await;
+#[test]
+fn actions_hold_the_task_limit() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 500, "open", false, 3);
     let two = "change_title\t\tturned\nnotify\t\t\ncreate_task\t\tmade 1\ncreate_task\t\tmade 2";
-    pair.done(actions("open 1", two), NOW).await;
-    assert_eq!(pair.run(&check("open 1"), NOW + 1).await, Err("task_limit"));
-    let book = pair.book();
+    owner.done(actions("open 1", two), NOW);
+    assert_eq!(owner.run(&check("open 1"), NOW + 1), Err("task_limit"));
+    let book = owner.book();
     assert_eq!(book.tasks.len(), 500);
-    assert_eq!(pair.task("open 1").completed_at, None);
+    assert_eq!(owner.task("open 1").completed_at, None);
     assert!(book.notifications.is_empty());
-    pair.done(actions("open 1", "create_task\t\tmade 1"), NOW + 2)
-        .await;
-    pair.done(check("open 1"), NOW + 3).await;
-    assert!(tasks(&pair).contains(&"made 1".into()));
+    owner.done(actions("open 1", "create_task\t\tmade 1"), NOW + 2);
+    owner.done(check("open 1"), NOW + 3);
+    assert!(tasks(&owner).contains(&"made 1".into()));
 }
 
 /// The same with 2,000 tasks in all.
-#[sqlx::test]
-async fn actions_hold_the_limit_of_all_tasks(pool: PgPool) {
-    add_tasks(&pool, 1999, "done", true, 3).await;
-    add_tasks(&pool, 1, "open", false, 2).await;
-    let mut pair = Pair::new(&pool).await;
-    pair.done(actions("open 1", "create_task\t\tmade"), NOW)
-        .await;
-    assert_eq!(pair.run(&check("open 1"), NOW + 1).await, Err("task_total"));
-    assert_eq!(pair.task("open 1").completed_at, None);
-    pair.done(delete("done 1"), NOW + 2).await;
-    pair.done(check("open 1"), NOW + 3).await;
+#[test]
+fn actions_hold_the_limit_of_all_tasks() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 1999, "done", true, 3);
+    add_tasks(&mut owner, 1, "open", false, 2);
+    owner.done(actions("open 1", "create_task\t\tmade"), NOW);
+    assert_eq!(owner.run(&check("open 1"), NOW + 1), Err("task_total"));
+    assert_eq!(owner.task("open 1").completed_at, None);
+    owner.done(delete("done 1"), NOW + 2);
+    owner.done(check("open 1"), NOW + 3);
 }
 
 /// The tags of an action count toward the 100 tags, with their parents.
-#[sqlx::test]
-async fn actions_hold_the_tag_limit(pool: PgPool) {
-    add_tasks(&pool, 1, "open", false, 1).await;
-    add_tags(&pool, 99, "t", 3600).await;
-    let mut pair = Pair::new(&pool).await;
-    pair.done(actions("open 1", "create_task\t\tmade #a/b"), NOW)
-        .await;
-    assert_eq!(pair.run(&check("open 1"), NOW + 1).await, Err("tag_limit"));
-    assert_eq!(pair.task("open 1").completed_at, None);
-    pair.done(actions("open 1", "create_task\t\tmade #a #T1"), NOW + 2)
-        .await;
-    pair.done(check("open 1"), NOW + 3).await;
-    assert_eq!(tags(&pair, "made"), ["a", "t1"]);
+#[test]
+fn actions_hold_the_tag_limit() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 1, "open", false, 1);
+    add_tags(&mut owner, 99, "t", 3600);
+    owner.done(actions("open 1", "create_task\t\tmade #a/b"), NOW);
+    assert_eq!(owner.run(&check("open 1"), NOW + 1), Err("tag_limit"));
+    assert_eq!(owner.task("open 1").completed_at, None);
+    owner.done(actions("open 1", "create_task\t\tmade #a #T1"), NOW + 2);
+    owner.done(check("open 1"), NOW + 3);
+    assert_eq!(tags(&owner, "made"), ["a", "t1"]);
 }
 
 /// A created task has the tags of the action, and those of its source as far as 10 allow.
-#[sqlx::test]
-async fn a_created_task_has_at_most_ten_tags(pool: PgPool) {
-    add_tags(&pool, 12, "t", 3600).await;
-    let mut pair = Pair::new(&pool).await;
+#[test]
+fn a_created_task_has_at_most_ten_tags() {
+    let mut owner = Steps::new();
+    add_tags(&mut owner, 12, "t", 3600);
     let source = Change::Create(Box::new(New {
         title: "source".into(),
         tags: (1..=10).map(|i| format!("t{i}")).collect(),
         ..New::default()
     }));
-    pair.done(source, NOW).await;
+    owner.done(source, NOW);
     let line = "create_task\t3\tmade #T2 #t11 #t12";
-    pair.done(actions("source", line), NOW + 1).await;
-    pair.done(check("source"), NOW + 2).await;
+    owner.done(actions("source", line), NOW + 1);
+    owner.done(check("source"), NOW + 2);
     let expected = [
         "t1", "t10", "t11", "t12", "t2", "t3", "t4", "t5", "t6", "t7",
     ];
-    assert_eq!(tags(&pair, "made"), expected);
-    assert_eq!(due(&pair.task("made")), "2026-11-11");
+    assert_eq!(tags(&owner, "made"), expected);
+    assert_eq!(due(&owner.task("made")), "2026-11-11");
 }
 
 /// The last occurrence completes the task and ends its rule; an uncheck brings both back.
 /// The rule ends at its last day, and at the end of the accepted dates.
-#[sqlx::test]
-async fn a_rule_that_ended_goes_on_after_an_uncheck(pool: PgPool) {
-    let mut pair = Pair::new(&pool).await;
+#[test]
+fn a_rule_that_ended_goes_on_after_an_uncheck() {
+    let mut owner = Steps::new();
     for (title, day, until) in [
         ("until", "2026-11-08", "2026-11-08"),
         ("end", "2100-12-31", ""),
     ] {
-        pair.done(daily(title, day, until), NOW).await;
-        pair.done(Change::Subtask(title.into(), format!("{title} sub")), NOW)
-            .await;
+        owner.done(daily(title, day, until), NOW);
+        owner.done(Change::Subtask(title.into(), format!("{title} sub")), NOW);
         for now in [NOW + 1, NOW + 40 * 24 * 3600] {
-            pair.done(check_due(title, day), now).await;
-            let task = pair.task(title);
+            owner.done(check_due(title, day), now);
+            let task = owner.task(title);
             assert_eq!((due(&task).as_str(), task.active_repeat()), (day, None));
             assert_eq!(task.completed_at, Some(now * SECOND));
             // Again changes nothing.
-            pair.done(check_due(title, day), now + 1).await;
-            pair.done(uncheck(title), now + 2).await;
-            let task = pair.task(title);
+            owner.done(check_due(title, day), now + 1);
+            owner.done(uncheck(title), now + 2);
+            let task = owner.task(title);
             assert!(task.active_repeat().is_some() && task.completed_at.is_none());
             // An uncheck leaves the subtasks as they are.
-            let subtask = pair.task(&format!("{title} sub"));
+            let subtask = owner.task(&format!("{title} sub"));
             assert_eq!(subtask.completed_at, Some((NOW + 1) * SECOND));
         }
     }
@@ -239,9 +265,9 @@ async fn a_rule_that_ended_goes_on_after_an_uncheck(pool: PgPool) {
 /// A repeating task that counts from the day it is done can move to an earlier date than it
 /// had, and its start date moves as far, but not before 2000-01-01: a record with an earlier
 /// date could not be read again. An uncheck brings back both dates as they were.
-#[sqlx::test]
-async fn a_check_keeps_the_start_date_in_the_accepted_dates(pool: PgPool) {
-    let mut pair = Pair::new(&pool).await;
+#[test]
+fn a_check_keeps_the_start_date_in_the_accepted_dates() {
+    let mut owner = Steps::new();
     let task = New {
         title: "task".into(),
         start: "2000-01-02".into(),
@@ -251,41 +277,41 @@ async fn a_check_keeps_the_start_date_in_the_accepted_dates(pool: PgPool) {
         unit: "day",
         ..New::default()
     };
-    pair.done(Change::Create(Box::new(task)), NOW).await;
-    let dates = |pair: &Pair<'_>| {
-        let task = pair.task("task");
+    owner.done(Change::Create(Box::new(task)), NOW);
+    let dates = |owner: &Steps| {
+        let task = owner.task("task");
         (due(&task), task.start.unwrap().to_string())
     };
-    pair.done(check_due("task", "2026-11-20"), NOW + 1).await;
-    assert_eq!(dates(&pair), ("2026-11-11".into(), "2000-01-01".into()));
-    pair.done(uncheck("task"), NOW + 2).await;
-    assert_eq!(dates(&pair), ("2026-11-20".into(), "2000-01-02".into()));
+    owner.done(check_due("task", "2026-11-20"), NOW + 1);
+    assert_eq!(dates(&owner), ("2026-11-11".into(), "2000-01-01".into()));
+    owner.done(uncheck("task"), NOW + 2);
+    assert_eq!(dates(&owner), ("2026-11-20".into(), "2000-01-02".into()));
 }
 
 /// A repeating task can only be unchecked on the day it was checked, once.
-#[sqlx::test]
-async fn a_repeating_task_is_unchecked_on_the_same_day_only(pool: PgPool) {
-    let mut pair = Pair::in_zone(&pool, "Pacific/Kiritimati").await;
+#[test]
+fn a_repeating_task_is_unchecked_on_the_same_day_only() {
+    let mut owner = Steps::in_zone("Pacific/Kiritimati");
     // There it is 2026-11-09 02:00, and midnight comes 22 hours later.
     let midnight = NOW + 22 * 3600;
-    pair.done(daily("daily", "2026-11-09", ""), NOW).await;
-    pair.done(check_due("daily", "2026-11-09"), NOW).await;
-    pair.done(uncheck("daily"), midnight).await;
-    assert_eq!(due(&pair.task("daily")), "2026-11-10");
-    pair.done(uncheck("daily"), midnight - 1).await;
-    assert_eq!(due(&pair.task("daily")), "2026-11-09");
-    pair.done(uncheck("daily"), midnight - 1).await;
-    assert_eq!(due(&pair.task("daily")), "2026-11-09");
+    owner.done(daily("daily", "2026-11-09", ""), NOW);
+    owner.done(check_due("daily", "2026-11-09"), NOW);
+    owner.done(uncheck("daily"), midnight);
+    assert_eq!(due(&owner.task("daily")), "2026-11-10");
+    owner.done(uncheck("daily"), midnight - 1);
+    assert_eq!(due(&owner.task("daily")), "2026-11-09");
+    owner.done(uncheck("daily"), midnight - 1);
+    assert_eq!(due(&owner.task("daily")), "2026-11-09");
 }
 
 /// An uncheck removes what the check created only while nobody has changed it. A change that
 /// was taken back is none.
-#[sqlx::test]
-async fn an_uncheck_leaves_changed_tasks(pool: PgPool) {
-    add_tasks(&pool, 1, "source", false, 1).await;
-    let mut pair = Pair::new(&pool).await;
+#[test]
+fn an_uncheck_leaves_changed_tasks() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 1, "source", false, 1);
     let line = "create_task\t1\tmade #a/b";
-    pair.done(actions("source 1", line), NOW).await;
+    owner.done(actions("source 1", line), NOW);
     let made = || "made".to_owned();
     let dates = Change::Dates(
         made(),
@@ -328,80 +354,74 @@ async fn an_uncheck_leaves_changed_tasks(pool: PgPool) {
     for (changes, stays) in all.chain(goes.into_iter().map(|changes| (changes, false))) {
         // Slowly, because of the limit per minute.
         now += 100;
-        pair.done(check("source 1"), now).await;
+        owner.done(check("source 1"), now);
         let shown = format!("{changes:?}");
         for change in changes {
-            pair.done(change, now + 1).await;
+            owner.done(change, now + 1);
         }
-        pair.done(uncheck("source 1"), now + 2).await;
-        let left: Vec<String> = tasks(&pair)
+        owner.done(uncheck("source 1"), now + 2);
+        let left: Vec<String> = tasks(&owner)
             .into_iter()
             .filter(|name| name.starts_with("made"))
             .collect();
         assert_eq!(left.len(), usize::from(stays), "{shown}");
         for task in left {
-            assert_eq!(pair.task(&task).created_by, None);
-            pair.done(delete(&task), now + 3).await;
+            assert_eq!(owner.task(&task).created_by, None);
+            owner.done(delete(&task), now + 3);
         }
         // The tags of the created task went with it.
-        assert_eq!(pair.book().tags.len(), 0, "{shown}");
+        assert_eq!(owner.book().tags.len(), 0, "{shown}");
     }
 }
 
 /// The checks of a repeating parent with its subtasks are undone together, and each of a
 /// task that doesn't repeat on its own. A title that the owner typed since stays.
-#[sqlx::test]
-async fn an_uncheck_puts_titles_back(pool: PgPool) {
-    let mut pair = Pair::new(&pool).await;
-    pair.done(daily("parent", "2026-11-08", ""), NOW).await;
-    pair.done(Change::Subtask("parent".into(), "sub".into()), NOW)
-        .await;
-    pair.done(actions("parent", "change_title\t\tparent 2"), NOW)
-        .await;
+#[test]
+fn an_uncheck_puts_titles_back() {
+    let mut owner = Steps::new();
+    owner.done(daily("parent", "2026-11-08", ""), NOW);
+    owner.done(Change::Subtask("parent".into(), "sub".into()), NOW);
+    owner.done(actions("parent", "change_title\t\tparent 2"), NOW);
     let lines = "change_title\t\tsub 2\ncreate_task\t\tmade\nnotify\t\t";
-    pair.done(actions("sub", lines), NOW).await;
-    pair.done(check_due("parent", "2026-11-08"), NOW + 1).await;
-    assert_eq!(tasks(&pair), ["made", "parent 2", "sub 2"]);
-    assert_eq!(pair.book().notifications.len(), 1);
-    let sub = pair.task("sub 2");
+    owner.done(actions("sub", lines), NOW);
+    owner.done(check_due("parent", "2026-11-08"), NOW + 1);
+    assert_eq!(tasks(&owner), ["made", "parent 2", "sub 2"]);
+    assert_eq!(owner.book().notifications.len(), 1);
+    let sub = owner.task("sub 2");
     assert_eq!(sub.original_title.as_deref(), Some("sub"));
-    pair.done(uncheck("parent 2"), NOW + 2).await;
-    assert_eq!(tasks(&pair), ["parent", "sub"]);
-    assert_eq!(pair.task("sub").original_title, None);
-    assert!(pair.book().notifications.is_empty());
+    owner.done(uncheck("parent 2"), NOW + 2);
+    assert_eq!(tasks(&owner), ["parent", "sub"]);
+    assert_eq!(owner.task("sub").original_title, None);
+    assert!(owner.book().notifications.is_empty());
 
     // The next occurrence starts with the first titles, and then the actions change them again.
-    pair.done(check_due("parent", "2026-11-08"), NOW + 3).await;
-    pair.done(actions("parent 2", ""), NOW + 4).await;
-    pair.done(actions("sub 2", ""), NOW + 4).await;
-    pair.done(check_due("parent 2", "2026-11-09"), NOW + 5)
-        .await;
-    assert_eq!(tasks(&pair), ["made", "parent", "sub"]);
-    pair.done(uncheck("parent"), NOW + 6).await;
-    assert_eq!(tasks(&pair), ["made", "parent 2", "sub 2"]);
-    pair.done(Change::Title("sub 2".into(), "typed".into()), NOW + 7)
-        .await;
-    pair.done(check_due("parent 2", "2026-11-09"), NOW + 8)
-        .await;
-    assert_eq!(tasks(&pair), ["made", "parent", "typed"]);
+    owner.done(check_due("parent", "2026-11-08"), NOW + 3);
+    owner.done(actions("parent 2", ""), NOW + 4);
+    owner.done(actions("sub 2", ""), NOW + 4);
+    owner.done(check_due("parent 2", "2026-11-09"), NOW + 5);
+    assert_eq!(tasks(&owner), ["made", "parent", "sub"]);
+    owner.done(uncheck("parent"), NOW + 6);
+    assert_eq!(tasks(&owner), ["made", "parent 2", "sub 2"]);
+    owner.done(Change::Title("sub 2".into(), "typed".into()), NOW + 7);
+    owner.done(check_due("parent 2", "2026-11-09"), NOW + 8);
+    assert_eq!(tasks(&owner), ["made", "parent", "typed"]);
 }
 
 /// Without a repeat rule there is no next occurrence that brings the first title back: the
 /// titles of now stay, also when a new rule is set later.
-#[sqlx::test]
-async fn removing_the_rule_keeps_the_titles(pool: PgPool) {
-    let mut pair = Pair::new(&pool).await;
-    pair.done(daily("parent", "2026-11-08", ""), NOW).await;
-    pair.done(Change::Subtask("parent".into(), "sub".into()), NOW)
-        .await;
+#[test]
+fn removing_the_rule_keeps_the_titles() {
+    let mut owner = Steps::new();
+    owner.done(daily("parent", "2026-11-08", ""), NOW);
+    owner.done(Change::Subtask("parent".into(), "sub".into()), NOW);
     for task in ["parent", "sub"] {
         let line = format!("change_title\t\t{task} 2");
-        pair.done(actions(task, &line), NOW).await;
+        owner.done(actions(task, &line), NOW);
     }
-    pair.done(check_due("parent", "2026-11-08"), NOW + 1).await;
+    owner.done(check_due("parent", "2026-11-08"), NOW + 1);
     for task in ["parent 2", "sub 2"] {
-        assert!(pair.task(task).original_title.is_some());
-        pair.done(actions(task, ""), NOW + 2).await;
+        assert!(owner.task(task).original_title.is_some());
+        owner.done(actions(task, ""), NOW + 2);
     }
     for recur in ["", "monthly_last"] {
         let dates = New {
@@ -410,157 +430,131 @@ async fn removing_the_rule_keeps_the_titles(pool: PgPool) {
             ..New::default()
         };
         let change = Change::Dates("parent 2".into(), Box::new(dates));
-        pair.done(change, NOW + 3).await;
+        owner.done(change, NOW + 3);
         for task in ["parent 2", "sub 2"] {
-            assert_eq!(pair.task(task).original_title, None);
+            assert_eq!(owner.task(task).original_title, None);
         }
     }
-    pair.done(check_due("parent 2", "2026-11-09"), NOW + 4)
-        .await;
-    assert_eq!(tasks(&pair), ["parent 2", "sub 2"]);
+    owner.done(check_due("parent 2", "2026-11-09"), NOW + 4);
+    assert_eq!(tasks(&owner), ["parent 2", "sub 2"]);
 }
 
 /// When the task whose uncheck undoes a check is deleted, what the check did to other tasks
 /// is forgotten, also after the undo: they keep their titles, and what was created stays.
-#[sqlx::test]
-async fn deleting_the_checked_task_forgets_its_check(pool: PgPool) {
-    let mut pair = Pair::new(&pool).await;
-    pair.done(daily("parent", "2026-11-08", ""), NOW).await;
-    pair.done(Change::Subtask("parent".into(), "sub".into()), NOW)
-        .await;
+#[test]
+fn deleting_the_checked_task_forgets_its_check() {
+    let mut owner = Steps::new();
+    owner.done(daily("parent", "2026-11-08", ""), NOW);
+    owner.done(Change::Subtask("parent".into(), "sub".into()), NOW);
     let lines = "change_title\t\tsub 2\ncreate_task\t\tmade";
-    pair.done(actions("sub", lines), NOW).await;
-    pair.done(check_due("parent", "2026-11-08"), NOW + 1).await;
-    pair.done(Change::SetParent("sub 2".into(), String::new()), NOW + 2)
-        .await;
-    assert!(pair.task("sub 2").title_change.is_some());
-    assert!(pair.task("made").created_by.is_some());
-    pair.done(delete("parent"), NOW + 3).await;
-    assert_eq!(pair.task("sub 2").title_change, None);
-    assert_eq!(pair.task("made").created_by, None);
-    pair.done(Change::Undo(0), NOW + 4).await;
-    pair.done(uncheck("parent"), NOW + 5).await;
-    assert_eq!(tasks(&pair), ["made", "parent", "sub 2"]);
-    assert_eq!(due(&pair.task("parent")), "2026-11-08");
+    owner.done(actions("sub", lines), NOW);
+    owner.done(check_due("parent", "2026-11-08"), NOW + 1);
+    owner.done(Change::SetParent("sub 2".into(), String::new()), NOW + 2);
+    assert!(owner.task("sub 2").title_change.is_some());
+    assert!(owner.task("made").created_by.is_some());
+    owner.done(delete("parent"), NOW + 3);
+    assert_eq!(owner.task("sub 2").title_change, None);
+    assert_eq!(owner.task("made").created_by, None);
+    owner.done(Change::Undo(0), NOW + 4);
+    owner.done(uncheck("parent"), NOW + 5);
+    assert_eq!(tasks(&owner), ["made", "parent", "sub 2"]);
+    assert_eq!(due(&owner.task("parent")), "2026-11-08");
 }
 
 /// A deleted task comes back only within 60 seconds and once, with its subtasks, tags, phases
 /// and pauses; its timer doesn't run any more.
-#[sqlx::test]
-async fn an_undo_works_once_within_a_minute(pool: PgPool) {
-    let mut pair = Pair::new(&pool).await;
-    pair.done(daily("parent", "2026-11-08", ""), NOW).await;
+#[test]
+fn an_undo_works_once_within_a_minute() {
+    let mut owner = Steps::new();
+    owner.done(daily("parent", "2026-11-08", ""), NOW);
     let tag = Change::AddTag("parent".into(), "own/sub".into());
-    pair.done(tag, NOW).await;
-    pair.done(Change::Subtask("parent".into(), "sub #x".into()), NOW)
-        .await;
-    pair.done(Change::StartTimer("parent".into(), "1"), NOW)
-        .await;
-    pair.done(actions("parent", "notify\t\t"), NOW).await;
-    let before = pair.book();
-    pair.done(delete("parent"), NOW).await;
-    let book = pair.book();
+    owner.done(tag, NOW);
+    owner.done(Change::Subtask("parent".into(), "sub #x".into()), NOW);
+    owner.done(Change::StartTimer("parent".into(), "1"), NOW);
+    owner.done(actions("parent", "notify\t\t"), NOW);
+    let before = owner.book();
+    owner.done(delete("parent"), NOW);
+    let book = owner.book();
     assert_eq!((book.tasks.len(), book.tags.len()), (0, 0));
-    assert_eq!(pair.done(Change::Purge, NOW + 59).await, "0");
-    pair.done(Change::Undo(0), NOW + 59).await;
-    let book = pair.book();
+    assert_eq!(owner.done(Change::Purge, NOW + 59), "0");
+    owner.done(Change::Undo(0), NOW + 59);
+    let book = owner.book();
     for (id, task) in before.tasks.iter() {
         assert_eq!(book.tasks.get(id), Some(&task.at_rest()));
     }
     let same = before.tags.iter().zip(book.tags.iter());
     assert!(same.into_iter().all(|(before, after)| before == after));
     assert_eq!(before.tags.len(), book.tags.len());
-    assert_eq!(pair.done(Change::EndTimers, NOW + 60).await, "0");
-    assert_eq!(pair.run(&Change::Undo(0), NOW + 59).await, Err("undo_gone"));
+    assert_eq!(owner.done(Change::EndTimers, NOW + 60), "0");
+    assert_eq!(owner.run(&Change::Undo(0), NOW + 59), Err("undo_gone"));
 
-    pair.done(delete("parent"), NOW).await;
-    assert_eq!(pair.run(&Change::Undo(1), NOW + 60).await, Err("undo_gone"));
-    assert_eq!(pair.done(Change::Purge, NOW + 60).await, "1");
-    assert_eq!(pair.run(&Change::Undo(1), NOW).await, Err("undo_gone"));
+    owner.done(delete("parent"), NOW);
+    assert_eq!(owner.run(&Change::Undo(1), NOW + 60), Err("undo_gone"));
+    assert_eq!(owner.done(Change::Purge, NOW + 60), "1");
+    assert_eq!(owner.run(&Change::Undo(1), NOW), Err("undo_gone"));
 }
 
 /// An undo holds the limits of open tasks, all tasks and tags; the token still works after
 /// such an error.
-#[sqlx::test]
-async fn an_undo_holds_the_limits(pool: PgPool) {
-    add_tasks(&pool, 498, "open", false, 3).await;
-    add_tags(&pool, 96, "t", 3600).await;
-    let mut pair = Pair::new(&pool).await;
-    pair.done(New::titled("parent #own/sub"), NOW).await;
-    pair.done(Change::Subtask("parent".into(), "sub".into()), NOW)
-        .await;
-    pair.done(delete("parent"), NOW + 1).await;
+#[test]
+fn an_undo_holds_the_limits() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 498, "open", false, 3);
+    add_tags(&mut owner, 96, "t", 3600);
+    owner.done(New::titled("parent #own/sub"), NOW);
+    owner.done(Change::Subtask("parent".into(), "sub".into()), NOW);
+    owner.done(delete("parent"), NOW + 1);
     // One place is not enough for two open tasks.
-    pair.done(New::titled("other"), NOW + 2).await;
-    assert_eq!(pair.run(&Change::Undo(0), NOW + 3).await, Err("task_limit"));
-    pair.done(delete("other"), NOW + 4).await;
+    owner.done(New::titled("other"), NOW + 2);
+    assert_eq!(owner.run(&Change::Undo(0), NOW + 3), Err("task_limit"));
+    owner.done(delete("other"), NOW + 4);
     // Nor is it for a tag and its parent.
     for name in ["n1", "n2", "n3"] {
-        pair.done(Change::AddTag("open 1".into(), name.into()), NOW + 5)
-            .await;
+        owner.done(Change::AddTag("open 1".into(), name.into()), NOW + 5);
     }
-    assert_eq!(pair.run(&Change::Undo(0), NOW + 6).await, Err("tag_limit"));
-    pair.done(Change::RemoveTag("open 1".into(), "n3".into()), NOW + 7)
-        .await;
-    pair.done(Change::Undo(0), NOW + 8).await;
-    let book = pair.book();
+    assert_eq!(owner.run(&Change::Undo(0), NOW + 6), Err("tag_limit"));
+    owner.done(Change::RemoveTag("open 1".into(), "n3".into()), NOW + 7);
+    owner.done(Change::Undo(0), NOW + 8);
+    let book = owner.book();
     assert_eq!((book.active_tasks(), book.tags.len()), (500, 100));
 
     // A completed one needs no room among the open ones, only among all.
-    add_tasks(&pool, 1500, "done", true, 2).await;
-    let mut pair = Pair::new(&pool).await;
-    pair.done(delete("done 1"), NOW + 10).await;
-    pair.done(Change::Undo(0), NOW + 11).await;
-    pair.done(delete("done 1"), NOW + 12).await;
-    pair.done(check("open 1"), NOW + 13).await;
-    pair.done(New::titled("last"), NOW + 14).await;
-    assert_eq!(
-        pair.run(&Change::Undo(1), NOW + 15).await,
-        Err("task_total")
-    );
+    add_tasks(&mut owner, 1500, "done", true, 2);
+    owner.done(delete("done 1"), NOW + 10);
+    owner.done(Change::Undo(2), NOW + 11);
+    owner.done(delete("done 1"), NOW + 12);
+    owner.done(check("open 1"), NOW + 13);
+    owner.done(New::titled("last"), NOW + 14);
+    assert_eq!(owner.run(&Change::Undo(3), NOW + 15), Err("task_total"));
 }
 
 /// The tags of a deleted task are found again by handle, even when renamed, else by name in
 /// any spelling, else made again with their pins. The parent of a sub tag is made too when it
 /// has another name now.
-#[sqlx::test]
-async fn an_undo_finds_the_tags_again(pool: PgPool) {
-    add_tasks(&pool, 1, "other", false, 1).await;
-    let mut pair = Pair::new(&pool).await;
-    pair.done(
+#[test]
+fn an_undo_finds_the_tags_again() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 1, "other", false, 1);
+    owner.done(
         New::titled("deleted #shared #gone #again #home/garden"),
         NOW,
-    )
-    .await;
+    );
     for name in ["shared", "home"] {
-        pair.done(Change::AddTag("other 1".into(), name.into()), NOW)
-            .await;
+        owner.done(Change::AddTag("other 1".into(), name.into()), NOW);
     }
-    pair.done(Change::Pin("tag:gone".into(), true), NOW).await;
-    let before = pair.book();
-    pair.done(delete("deleted"), NOW + 1).await;
-    pair.done(Change::AddTag("other 1".into(), "AGAIN".into()), NOW + 2)
-        .await;
+    owner.done(Change::Pin("tag:gone".into(), true), NOW);
+    let before = owner.book();
+    owner.done(delete("deleted"), NOW + 1);
+    owner.done(Change::AddTag("other 1".into(), "AGAIN".into()), NOW + 2);
     for (old, new) in [("shared", "renamed"), ("home", "house")] {
-        // Renaming is not part of the book yet.
-        sqlx::query("UPDATE tags SET name = $2, name_key = $2 WHERE name = $1")
-            .bind(old)
-            .bind(new)
-            .execute(&pool)
-            .await
-            .unwrap();
-        pair.edit(|book| {
-            let id = book.tag_by_key(old).unwrap().to_owned();
-            book.tags.get_mut(&id).unwrap().name = new.into();
-        });
+        owner.done(Change::RenameTag(old.into(), new.into()), NOW + 2);
     }
     // A new tag with the old name of the renamed one is not the one the task had.
-    pair.done(Change::AddTag("other 1".into(), "shared".into()), NOW + 3)
-        .await;
-    pair.done(Change::Undo(0), NOW + 4).await;
+    owner.done(Change::AddTag("other 1".into(), "shared".into()), NOW + 3);
+    owner.done(Change::Undo(0), NOW + 4);
     let expected = ["AGAIN", "gone", "home/garden", "renamed"];
-    assert_eq!(tags(&pair, "deleted"), expected);
-    let after = pair.book();
+    assert_eq!(tags(&owner, "deleted"), expected);
+    let after = owner.book();
     for name in ["gone", "home/garden"] {
         let id = before.tag_by_key(name).unwrap();
         assert_eq!(before.tags.get(id), after.tags.get(id));
@@ -571,100 +565,85 @@ async fn an_undo_finds_the_tags_again(pool: PgPool) {
 
 /// The phases and pauses of a deleted task come back in the events that still exist. A task
 /// that was deleted is not paused or moved meanwhile.
-#[sqlx::test]
-async fn an_undo_finds_the_events_again(pool: PgPool) {
-    let mut pair = Pair::new(&pool).await;
+#[test]
+fn an_undo_finds_the_events_again() {
+    let mut owner = Steps::new();
     let task = daily("daily #a", "2026-11-08", "");
-    pair.done(task, NOW).await;
-    sqlx::raw_sql(
-        "INSERT INTO events (name, name_key, start_date, end_date, created_at)
-         SELECT 'event ' || g, 'event ' || g, date '2026-11-09', date '2026-11-10',
-                timestamptz '2026-11-01' + g * interval '1 second'
-           FROM generate_series(1, 2) g;
-         INSERT INTO event_tags (event_id, tag_id) SELECT e.id, g.id FROM events e, tags g;
-         INSERT INTO event_pauses (event_id, task_id) SELECT e.id, t.id FROM events e, tasks t",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let mut pair = Pair::new(&pool).await;
+    owner.done(task, NOW);
+    for event in ["event 1", "event 2"] {
+        let days = ("2026-11-09", "2026-11-10");
+        let event = EventValues::new(event, days, &["a"], &["daily"]);
+        owner.done(Change::CreateEvent(event, String::new()), NOW);
+    }
     for event in ["event 1", "event 2"] {
         let phase = Change::Phase("daily".into(), event.into(), "during");
-        pair.done(phase, NOW).await;
+        owner.done(phase, NOW);
     }
-    pair.done(delete("daily"), NOW + 1).await;
+    owner.done(delete("daily"), NOW + 1);
     let paused = |book: &Book| {
         let count = |(_, event): (_, &Event)| event.paused.len();
         book.events.iter().map(count).sum::<usize>()
     };
-    assert_eq!(paused(&pair.book()), 0);
-    sqlx::query("DELETE FROM events WHERE name = 'event 1'")
-        .execute(&pool)
-        .await
-        .unwrap();
-    pair.edit(|book| {
-        let id = Names::of(book).id("event 1");
-        book.events.remove(&id).unwrap();
-    });
-    pair.done(Change::Undo(0), NOW + 2).await;
-    assert_eq!(paused(&pair.book()), 1);
-    assert_eq!(pair.task("daily").phases.len(), 1);
+    assert_eq!(paused(&owner.book()), 0);
+    owner.done(Change::DeleteEvent("event 1".into()), NOW + 1);
+    owner.done(Change::Undo(0), NOW + 2);
+    assert_eq!(paused(&owner.book()), 1);
+    assert_eq!(owner.task("daily").phases.len(), 1);
     // The pause counts again: the next day is after the event.
-    pair.done(check_due("daily", "2026-11-08"), NOW + 3).await;
-    assert_eq!(due(&pair.task("daily")), "2026-11-11");
+    owner.done(check_due("daily", "2026-11-08"), NOW + 3);
+    assert_eq!(due(&owner.task("daily")), "2026-11-11");
 }
 
 /// A subtask deleted alone goes back to its parent, unless that is gone, full or a subtask
 /// itself by now: then it is a task of its own.
-#[sqlx::test]
-async fn an_undo_connects_a_subtask_again(pool: PgPool) {
-    add_tasks(&pool, 60, "task", false, 2).await;
-    let mut pair = Pair::new(&pool).await;
+#[test]
+fn an_undo_connects_a_subtask_again() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 60, "task", false, 2);
     let connect = |task: &str, parent: &str| Change::SetParent(task.into(), parent.into());
-    let is_subtask = |pair: &Pair<'_>| pair.task("task 1").parent.is_some();
+    let is_subtask = |owner: &Steps| owner.task("task 1").parent.is_some();
     let mut now = NOW;
-    pair.done(connect("task 1", "task 2"), now).await;
+    owner.done(connect("task 1", "task 2"), now);
 
-    pair.done(delete("task 1"), now).await;
-    pair.done(Change::Undo(0), now).await;
-    assert!(is_subtask(&pair));
-
-    now += 100;
-    pair.done(delete("task 1"), now).await;
-    pair.done(connect("task 2", "task 3"), now).await;
-    pair.done(Change::Undo(1), now).await;
-    assert!(!is_subtask(&pair));
-    pair.done(connect("task 2", ""), now).await;
-    pair.done(connect("task 1", "task 2"), now).await;
+    owner.done(delete("task 1"), now);
+    owner.done(Change::Undo(0), now);
+    assert!(is_subtask(&owner));
 
     now += 100;
-    pair.done(delete("task 1"), now).await;
+    owner.done(delete("task 1"), now);
+    owner.done(connect("task 2", "task 3"), now);
+    owner.done(Change::Undo(1), now);
+    assert!(!is_subtask(&owner));
+    owner.done(connect("task 2", ""), now);
+    owner.done(connect("task 1", "task 2"), now);
+
+    now += 100;
+    owner.done(delete("task 1"), now);
     for i in 4..54 {
-        pair.done(connect(&format!("task {i}"), "task 2"), now)
-            .await;
+        owner.done(connect(&format!("task {i}"), "task 2"), now);
     }
-    pair.done(Change::Undo(2), now).await;
-    assert!(!is_subtask(&pair));
-    pair.done(connect("task 4", ""), now).await;
-    pair.done(connect("task 1", "task 2"), now).await;
+    owner.done(Change::Undo(2), now);
+    assert!(!is_subtask(&owner));
+    owner.done(connect("task 4", ""), now);
+    owner.done(connect("task 1", "task 2"), now);
 
     now += 100;
-    pair.done(delete("task 1"), now).await;
-    pair.done(delete("task 2"), now).await;
-    pair.done(Change::Undo(3), now).await;
-    assert!(!is_subtask(&pair));
+    owner.done(delete("task 1"), now);
+    owner.done(delete("task 2"), now);
+    owner.done(Change::Undo(3), now);
+    assert!(!is_subtask(&owner));
     // The parent comes back with the others, but not with this one.
-    pair.done(Change::Undo(4), now).await;
-    assert!(!is_subtask(&pair));
-    assert!(pair.task("task 5").parent.is_some());
+    owner.done(Change::Undo(4), now);
+    assert!(!is_subtask(&owner));
+    assert!(owner.task("task 5").parent.is_some());
 }
 
 /// A reminder that has passed when the task comes back is not sent any more; one that is
 /// still to come is.
-#[sqlx::test]
-async fn an_undo_leaves_out_passed_reminders(pool: PgPool) {
+#[test]
+fn an_undo_leaves_out_passed_reminders() {
+    let mut owner = Steps::in_zone("Europe/Stockholm");
     // 13:00 there.
-    let mut pair = Pair::in_zone(&pool, "Europe/Stockholm").await;
     for (title, remind, passed) in [("early", "13:00", true), ("late", "13:05", false)] {
         let new = New {
             title: title.into(),
@@ -672,42 +651,40 @@ async fn an_undo_leaves_out_passed_reminders(pool: PgPool) {
             remind,
             ..New::default()
         };
-        pair.done(Change::Create(Box::new(new)), NOW).await;
-        pair.done(delete(title), NOW).await;
-        pair.done(Change::Undo(pair.deletes() - 1), NOW).await;
-        assert_eq!(pair.task(title).reminded_for.is_some(), passed);
+        owner.done(Change::Create(Box::new(new)), NOW);
+        owner.done(delete(title), NOW);
+        owner.done(Change::Undo(owner.deletes() - 1), NOW);
+        assert_eq!(owner.task(title).reminded_for.is_some(), passed);
     }
 }
 
 /// Of timers that end together, the one whose actions are refused changes nothing but its
 /// own state and sends another text; the ones before and after it are not touched.
-#[sqlx::test]
-async fn a_refused_timer_leaves_the_others(pool: PgPool) {
-    add_tasks(&pool, 4, "task", false, 1).await;
-    add_tags(&pool, 99, "t", 3600).await;
-    let mut pair = Pair::new(&pool).await;
+#[test]
+fn a_refused_timer_leaves_the_others() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 4, "task", false, 1);
+    add_tags(&mut owner, 99, "t", 3600);
     for (task, tag) in [(1, "t1"), (2, "x/y"), (3, "t2")] {
         let lines = format!(
             "create_task\t\tmade {task}.1\nchange_title\t\tturned {task}\ncreate_task\t2\tmade {task}.2 #{tag}\nnotify\t\t"
         );
         let task = format!("task {task}");
-        pair.done(Change::Actions(task.clone(), "timer_ended", lines), NOW + 1)
-            .await;
-        pair.done(Change::StartTimer(task, "1"), NOW + 2).await;
+        owner.done(Change::Actions(task.clone(), "timer_ended", lines), NOW + 1);
+        owner.done(Change::StartTimer(task, "1"), NOW + 2);
     }
-    pair.done(Change::StartTimer("task 4".into(), "2"), NOW + 2)
-        .await;
-    assert_eq!(pair.done(Change::EndTimers, NOW + 61).await, "0");
-    assert_eq!(pair.done(Change::EndTimers, NOW + 62).await, "3");
+    owner.done(Change::StartTimer("task 4".into(), "2"), NOW + 2);
+    assert_eq!(owner.done(Change::EndTimers, NOW + 61), "0");
+    assert_eq!(owner.done(Change::EndTimers, NOW + 62), "3");
     let expected = [
         "made 1.1", "made 1.2", "made 3.1", "made 3.2", "task 2", "task 4", "turned 1", "turned 3",
     ];
-    assert_eq!(tasks(&pair), expected);
-    let failed = |task: &str| pair.task(task).timer.unwrap().failed;
+    assert_eq!(tasks(&owner), expected);
+    let failed = |task: &str| owner.task(task).timer.unwrap().failed;
     assert_eq!(failed("turned 1"), None);
     assert_eq!(failed("task 2").as_deref(), Some("tag_limit"));
     assert_eq!(failed("turned 3"), None);
-    let book = pair.book();
+    let book = owner.book();
     let mut texts: Vec<String> = book
         .notifications
         .iter()
@@ -719,34 +696,32 @@ async fn a_refused_timer_leaves_the_others(pool: PgPool) {
         texts,
         [refused, "turned 1: Time is up", "turned 3: Time is up"]
     );
-    pair.check_details(&tasks(&pair), NOW + 62).await;
+    owner.check_dialogs(NOW + 62);
     // The popup shows them for 12 hours.
     let shown = |now: i64| book.timers(now * SECOND).ended.len();
     let gone = NOW + 62 + 12 * 3600;
     assert_eq!((shown(gone - 1), shown(gone)), (3, 0));
-    pair.check_details(&[], gone - 1).await;
-    pair.check_details(&[], gone).await;
 }
 
 /// Adds completed tasks called by the seconds between `at` and when they were checked.
-async fn add_completed(pool: &PgPool, at: i64, offsets: &[i64]) {
-    sqlx::query(
-        "INSERT INTO tasks (title, created_at, completed_at)
-         SELECT o::text, to_timestamp($1) - interval '1 day', to_timestamp($1 + o)
-           FROM unnest($2::bigint[]) o",
-    )
-    .bind(at as f64)
-    .bind(offsets)
-    .execute(pool)
-    .await
-    .unwrap();
+fn add_completed(owner: &mut Steps, at: i64, offsets: &[i64]) {
+    owner.edit(|book| {
+        for offset in offsets {
+            let task = Task {
+                title: offset.to_string(),
+                created_at: (at - 24 * 3600) * SECOND,
+                completed_at: Some((at + offset) * SECOND),
+                ..Task::default()
+            };
+            book.tasks.insert(&new_handle().unwrap(), task);
+        }
+    });
 }
 
 /// A completed task is removed a calendar month after its check, to the second; in a shorter
 /// month on its last day. Until then the list shows it.
-#[sqlx::test]
-async fn old_tasks_are_removed_after_a_calendar_month(pool: PgPool) {
-    distinct_moments(&pool).await;
+#[test]
+fn old_tasks_are_removed_after_a_calendar_month() {
     for (now, month_ago) in [
         ("2027-03-31 12:00:00", "2027-02-28 12:00:00"),
         ("2027-03-29 12:00:00", "2027-02-28 12:00:00"),
@@ -764,58 +739,53 @@ async fn old_tasks_are_removed_after_a_calendar_month(pool: PgPool) {
             text.parse::<jiff::Timestamp>().unwrap().as_second()
         };
         let (at, month_ago) = (seconds(now), seconds(month_ago));
-        sqlx::raw_sql("TRUNCATE tasks CASCADE; UPDATE instance SET cleanup_after = NULL")
-            .execute(&pool)
-            .await
-            .unwrap();
-        add_completed(&pool, month_ago, &[-1, 0, 1]).await;
-        let mut pair = Pair::in_zone(&pool, "Pacific/Kiritimati").await;
+        let mut owner = Steps::in_zone("Pacific/Kiritimati");
+        add_completed(&mut owner, month_ago, &[-1, 0, 1]);
         let zone = Zone::named("Pacific/Kiritimati").unwrap();
-        let list = pair.book().completed_list(moment(at, &zone));
+        let list = owner.book().completed_list(moment(at, &zone));
         assert_eq!(list.tasks.len(), 1, "{now}");
-        pair.check_details(&[], at).await;
-        assert_eq!(pair.done(Change::RemoveOld, at).await, "2", "{now}");
-        assert_eq!(tasks(&pair), ["1"], "{now}");
+        assert_eq!(owner.done(Change::RemoveOld, at), "2", "{now}");
+        assert_eq!(tasks(&owner), ["1"], "{now}");
     }
 }
 
 /// An old task stays while a subtask is open or was checked later, while its rule goes on,
 /// with the setting `never`, and for a day after that was changed back.
-#[sqlx::test]
-async fn some_old_tasks_stay(pool: PgPool) {
+#[test]
+fn some_old_tasks_stay() {
+    let mut owner = Steps::new();
     let month_ago = NOW - 31 * 24 * 3600;
-    add_completed(&pool, month_ago, &[-9, -8, -7, -6, -5, -4, -3, 1]).await;
-    sqlx::raw_sql(
-        "UPDATE instance SET cleanup_after = NULL;
-         UPDATE tasks SET parent_id = (SELECT id FROM tasks WHERE title = '-9')
-          WHERE title = '1';
-         UPDATE tasks SET parent_id = (SELECT id FROM tasks WHERE title = '-8')
-          WHERE title = '-7';
-         UPDATE tasks SET parent_id = (SELECT id FROM tasks WHERE title = '-6'),
-                completed_at = NULL
-          WHERE title = '-5';
-         UPDATE tasks SET due_date = '2026-01-01' WHERE title IN ('-4', '-3');
-         INSERT INTO task_recurrence (task_id, kind, anchor, active)
-         SELECT id, 'monthly_last', '2026-01-01', title = '-4' FROM tasks
-          WHERE title IN ('-4', '-3')",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let mut pair = Pair::new(&pool).await;
+    add_completed(&mut owner, month_ago, &[-9, -8, -7, -6, -5, -4, -3, 1]);
+    owner.edit(|book| {
+        let names = Names::of(book);
+        for (task, parent) in [("1", "-9"), ("-7", "-8"), ("-5", "-6")] {
+            let task = book.tasks.get_mut(&names.id(task)).unwrap();
+            task.parent = Some(names.id(parent));
+        }
+        let open = book.tasks.get_mut(&names.id("-5")).unwrap();
+        open.completed_at = None;
+        let new_year = parse_date("2026-01-01").unwrap();
+        for (task, active) in [("-4", true), ("-3", false)] {
+            let task = book.tasks.get_mut(&names.id(task)).unwrap();
+            task.due = new_year;
+            task.repeat = Some(Repeat {
+                active,
+                ..Repeat::new(Rule::MonthlyLast, None, new_year.unwrap())
+            });
+        }
+    });
     for (keep, code) in [("never", None), ("always", Some("keep_invalid"))] {
-        assert_eq!(pair.run(&Change::Keep(keep), NOW).await.err(), code);
-        assert_eq!(pair.done(Change::RemoveOld, NOW).await, "0");
+        assert_eq!(owner.run(&Change::Keep(keep), NOW).err(), code);
+        assert_eq!(owner.done(Change::RemoveOld, NOW), "0");
     }
-    pair.check_details(&[], NOW).await;
-    pair.done(Change::Keep("month"), NOW).await;
+    owner.done(Change::Keep("month"), NOW);
     // Choosing it again doesn't start the day again.
-    pair.done(Change::Keep("month"), NOW + 60).await;
+    owner.done(Change::Keep("month"), NOW + 60);
     let day = 24 * 3600;
-    assert_eq!(pair.done(Change::RemoveOld, NOW + day - 1).await, "0");
-    assert_eq!(pair.book().tasks.len(), 8);
+    assert_eq!(owner.done(Change::RemoveOld, NOW + day - 1), "0");
+    assert_eq!(owner.book().tasks.len(), 8);
     // November has 30 days, so on 2026-11-09 all but the last are more than a month old.
-    let removed = pair.done(Change::RemoveOld, NOW + day).await;
-    assert_eq!(removed, "5", "{:?}", tasks(&pair));
-    assert_eq!(tasks(&pair), ["-4", "-5", "-6"]);
+    let removed = owner.done(Change::RemoveOld, NOW + day);
+    assert_eq!(removed, "5", "{:?}", tasks(&owner));
+    assert_eq!(tasks(&owner), ["-4", "-5", "-6"]);
 }

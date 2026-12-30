@@ -40,7 +40,7 @@ is described in [deployment.md](deployment.md) "Image".
 `checks.yml` has two jobs that run side by side:
 
 - `lint`: `cargo fmt --check` and clippy for the server and the browser, where a warning is an error.
-- `tests`: `cargo leptos build`, then `scripts/db.sh test`. `cargo-leptos` is cached between runs (same version as in the `Containerfile`).
+- `tests`: `cargo leptos build`, then `cargo test --features ssr`. `cargo-leptos` is cached between runs (same version as in the `Containerfile`).
 
 The release workflow calls it as the job `checks`, and `image` needs that job, so nothing is published when a check fails. Pull requests run it directly. It is a file of its own so that the release workflow never has a pull-request trigger: the checks run code nobody has reviewed yet, so they get no secrets, no environment and only `contents: read`. Nothing they build or cache is used in the image.
 
@@ -59,7 +59,7 @@ After the checks, one job, `image`, on `ubuntu-24.04`, because the image that is
 1. Checkout (no credentials kept: `persist-credentials: false`).
 2. `scripts/image-tags.sh "$GITHUB_REF" "$GITHUB_SHA"` → tags; fails the run for a ref that is not a release.
 3. `podman build -f Containerfile` with OCI labels: `org.opencontainers.image.source` (repository URL), `.revision` (commit SHA), `.version` (first tag), `.created`, `.title=bocka`; `.licenses=GPL-3.0-only` is set in the `Containerfile`, so local builds have it too.
-4. `scripts/smoke-deploy.sh --skip-build --image <local tag>`. Compose is skipped if the runner has no compose tool; image and kube checks must pass. The kube part also uses the app and then searches the logs of both containers for every password, session token, hash and task text it used (AU002-A5, AU006-A6, AU007-A5).
+4. `scripts/smoke-deploy.sh --skip-build --image <local tag>`. Compose is skipped if the runner has no compose tool; image and kube checks must pass. The kube part also uses the app and then searches the log of the container for every password, session token, hash and task text it used (AU002-A5, AU006-A6, AU007-A5).
 5. Log in to both registries (only now: no secret exists during the build).
 6. `podman push` every tag to both registries; the digest of the pushed image is recorded (`--digestfile`).
 7. `actions/attest-build-provenance` for both image names on that digest (`push-to-registry: true`).

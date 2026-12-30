@@ -1,23 +1,22 @@
-//! Random changes on the book and with SQL ([`super::pair`]), and the limits and rules for
-//! new records and connections.
+//! Long random sequences of changes ([`super::pair`]), and the limits and rules for new
+//! records and connections.
 
 use std::collections::BTreeMap;
 
-use sqlx::PgPool;
-
 use super::{
     super::{
-        super::{recurrence::add_days, validation::CalDate},
-        Book,
-        records::Task,
+        super::{custom_views::DateRange, recurrence::add_days, validation::CalDate},
+        Book, new_handle,
+        records::{Tag, Task},
         zone::Zone,
     },
     NOW,
     forms::{EventValues, PlanValues, TemplateValues, ViewValues},
     moment,
-    pair::{Change, Names, New, Pair},
-    world::{Random, TAG_NAMES, When, distinct_moments, fill},
+    pair::{Change, Names, New, Steps, assert_same, assert_valid, forget_ended_pauses},
+    world::{Random, TAG_NAMES, When, fill},
 };
+use crate::clock::SECOND;
 
 /// A sorted copy of the names, so that a choice is the same for the same seed: the handles of
 /// new records are not.
@@ -632,20 +631,15 @@ fn pause(random: &mut Random) -> i64 {
     }
 }
 
-/// Long random sequences of changes in a time zone, one for each seed: the same answers, errors, data, lists,
-/// details, dialogs, templates, timers and completed tasks. `is_full` starts it close to the limits of open tasks
-/// and tags.
-async fn compare_sequences(
-    pool: PgPool,
-    seeds: std::ops::Range<u64>,
-    start: (&'static str, &str),
-    is_full: bool,
-) {
-    distinct_moments(&pool).await;
+/// Long random sequences of changes in a time zone, one for each seed. After every change the
+/// book is saved as it is and valid ([`Steps::run`]), a delete and a check can be undone, the
+/// lists and dialogs can be shown, and in the end a backup gives the same data. `is_full`
+/// starts it close to the limits of open tasks and tags.
+fn run_sequences(seeds: std::ops::Range<u64>, start: (&'static str, &str), is_full: bool) {
     let mut answers = BTreeMap::new();
     for seed in seeds {
         println!("seed {seed}");
-        compare_sequence(&pool, seed, start, is_full, &mut answers).await;
+        run_sequence(seed, start, is_full, &mut answers);
     }
     println!("{answers:#?}");
     // Every kind of change must have succeeded at least once.
@@ -658,9 +652,119 @@ async fn compare_sequences(
     }
 }
 
-/// One of [`compare_sequences`]; counts the answers.
-async fn compare_sequence(
-    pool: &PgPool,
+/// Makes the random data one that the app can have: a rule only ends together with its task,
+/// no event is without tags and no view without a condition.
+fn tidy(book: &mut Book) {
+    let ids = |ids: Vec<&str>| ids.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    for id in ids(book.tasks.iter().map(|(id, _)| id).collect()) {
+        let task = book.tasks.get_mut(&id).unwrap();
+        if let (None, Some(repeat)) = (task.completed_at, &mut task.repeat) {
+            repeat.active = true;
+        }
+    }
+    let views = book.views.iter().filter(|(_, view)| {
+        let dates = view.start != DateRange::default() || view.due != DateRange::default();
+        view.tags.is_empty() && view.window.is_none() && !dates
+    });
+    for id in ids(views.map(|(id, _)| id).collect()) {
+        book.views.remove(&id);
+    }
+    let events = book
+        .events
+        .iter()
+        .filter(|(_, event)| event.tags.is_empty());
+    for id in ids(events.map(|(id, _)| id).collect()) {
+        book.events.remove(&id);
+        for task in ids(book.tasks.iter().map(|(id, _)| id).collect()) {
+            book.tasks.get_mut(&task).unwrap().phases.remove(&id);
+        }
+    }
+}
+
+/// Undoes the delete that was just made, in a copy. All is there again as it was `before`, but
+/// other tasks have forgotten what a check of the deleted ones did to them, and event
+/// templates that they paused them.
+fn check_undo(owner: &Steps, before: &Book, now: i64) {
+    let mut copy = owner.copy();
+    let deleted = owner.book();
+    copy.done(Change::Undo(owner.deletes() - 1), now);
+    let after = copy.book();
+    let mut before = before.clone();
+    let ids: Vec<String> = before.tasks.iter().map(|(id, _)| id.to_owned()).collect();
+    for id in &ids {
+        let was_deleted = deleted.tasks.get(id).is_none();
+        let gone = |by: &str| deleted.tasks.get(by).is_none();
+        let now_there = after.tasks.get(id).unwrap().clone();
+        let task = before.tasks.get_mut(id).unwrap();
+        if was_deleted {
+            // Which reminders have passed is decided again.
+            *task = Task {
+                reminded_for: now_there.reminded_for,
+                ..task.at_rest()
+            };
+        }
+        if task
+            .created_by
+            .as_ref()
+            .is_some_and(|by| gone(&by.undone_with))
+        {
+            task.created_by = None;
+        }
+        if task
+            .title_change
+            .as_ref()
+            .is_some_and(|by| gone(&by.undone_with))
+        {
+            task.title_change = None;
+        }
+    }
+    let ids = |ids: Vec<&str>| ids.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    for id in ids(before.notifications.iter().map(|(id, _)| id).collect()) {
+        if deleted.tasks.get(&id).is_none() {
+            before.notifications.remove(&id);
+        }
+    }
+    for id in ids(before.event_templates.iter().map(|(id, _)| id).collect()) {
+        let plan = before.event_templates.get_mut(&id).unwrap();
+        plan.paused.retain(|task| deleted.tasks.get(task).is_some());
+    }
+    forget_ended_pauses(&mut before, |id| deleted.tasks.get(id).is_none());
+    assert_same(&before, &after, "after a delete and its undo");
+}
+
+/// Unchecks in a copy the task that was just checked: its title, dates and state are again as
+/// they were `before`, and what the check created is gone. Only for a task without subtasks;
+/// those stay as they are.
+fn check_uncheck(owner: &Steps, before: &Book, id: &str, now: i64) {
+    let mut copy = owner.copy();
+    let name = Names::of(&copy.book()).name(id);
+    copy.done(Change::Uncheck(name), now);
+    let after = copy.book();
+    let state = |book: &Book| {
+        let task = book.tasks.get(id).unwrap().clone();
+        let active = task.active_repeat().is_some();
+        let titles = (task.title, task.original_title);
+        (titles, task.due, task.start, task.completed_at, active)
+    };
+    assert_eq!(state(&after), state(before));
+    let tasks = |book: &Book| {
+        book.tasks
+            .iter()
+            .map(|(id, _)| id.to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tasks(&after), tasks(before));
+    let tags = |book: &Book| {
+        book.tags
+            .iter()
+            .map(|(id, _)| id.to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tags(&after), tags(before));
+}
+
+/// One of [`run_sequences`]; counts the answers.
+fn run_sequence(
     seed: u64,
     start: (&'static str, &str),
     is_full: bool,
@@ -668,74 +772,42 @@ async fn compare_sequence(
 ) {
     let mut random = Random::new(seed);
     let (zone, local) = start;
-    let when = When::at(pool, zone, local).await;
-    fill(pool, &mut random, &when, 30).await;
+    let when = When::at(zone, local);
+    let mut book = fill(&mut random, &when, 30);
+    tidy(&mut book);
+    let mut owner = Steps::with(&book, zone);
     if is_full {
-        let open = "SELECT count(*) FROM tasks WHERE completed_at IS NULL";
-        let open: i64 = sqlx::query_scalar(open).fetch_one(pool).await.unwrap();
-        add_tasks(pool, 498 - open, "filler", false, 3000).await;
-        let tags = "SELECT count(*) FROM tags";
-        let tags: i64 = sqlx::query_scalar(tags).fetch_one(pool).await.unwrap();
-        add_tags(pool, 98 - tags, "filler", 9_000_000).await;
+        let (open, tags) = (book.active_tasks() as i64, book.tags.len() as i64);
+        add_tasks(&mut owner, 498 - open, "filler", false, 3000);
+        add_tags(&mut owner, 98 - tags, "filler", 9_000_000);
     }
-    // In the app a rule only ends together with its task, the removal of old tasks waits a day
-    // after the start, and no event is without tags or view without a condition.
-    sqlx::raw_sql(
-        "UPDATE task_recurrence r SET active = true FROM tasks t
-          WHERE t.id = r.task_id AND t.completed_at IS NULL;
-         UPDATE instance SET cleanup_after = NULL, keep_completed = 'month';
-         DELETE FROM deleted_tasks;
-         DELETE FROM events e WHERE NOT EXISTS (SELECT 1 FROM event_tags t WHERE t.event_id = e.id);
-         DELETE FROM views v WHERE window_basis IS NULL AND start_from IS NULL
-            AND start_to IS NULL AND due_from IS NULL AND due_to IS NULL
-            AND NOT EXISTS (SELECT 1 FROM view_tags t WHERE t.view_id = v.id)",
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    let mut pair = Pair::in_zone(pool, zone).await;
+    assert_valid(&owner.book());
     let calendar = Zone::named(zone).unwrap();
     let mut now = when.now;
     let mut was_delete = false;
     let steps = if is_full { 150 } else { 300 };
     for number in 0..steps {
         now += pause(&mut random);
-        let book = pair.book();
+        let book = owner.book();
+        let names = Names::of(&book);
+        let named = |ids: Vec<&str>| {
+            let names: Vec<String> = ids.iter().map(|id| names.name(id)).collect();
+            sorted(names.iter())
+        };
         let mut changes = Changes {
-            names: Names::of(&book),
             tags: sorted(book.tags.iter().map(|(_, tag)| &tag.name)),
             events: sorted(book.events.iter().map(|(_, event)| &event.name)),
             views: sorted(book.views.iter().map(|(_, view)| &view.name)),
-            templates: Vec::new(),
-            plans: Vec::new(),
-            book,
+            templates: named(book.task_templates.iter().map(|(id, _)| id).collect()),
+            plans: named(book.event_templates.iter().map(|(id, _)| id).collect()),
+            names,
+            book: book.clone(),
             today: moment(now, &calendar).today(),
             number,
-            deletes: pair.deletes(),
+            deletes: owner.deletes(),
             was_delete,
             random: &mut random,
         };
-        let names = |ids: Vec<&str>| {
-            let names: Vec<String> = ids.iter().map(|id| changes.names.name(id)).collect();
-            sorted(names.iter())
-        };
-        let templates = names(
-            changes
-                .book
-                .task_templates
-                .iter()
-                .map(|(id, _)| id)
-                .collect(),
-        );
-        let plans = names(
-            changes
-                .book
-                .event_templates
-                .iter()
-                .map(|(id, _)| id)
-                .collect(),
-        );
-        (changes.templates, changes.plans) = (templates, plans);
         // First some actions, timers and templates, so that the changes after them have
         // something to do.
         let change = match number {
@@ -743,203 +815,200 @@ async fn compare_sequence(
             25..40 => changes.of_templates(),
             _ => changes.next(),
         };
-        let answer = pair.run(&change, now).await;
+        let checked = match &change {
+            Change::Check(task, due, _) => {
+                let id = changes.names.id(task);
+                let is_shown = |task: &&Task| {
+                    let shown = task.due.map_or(String::new(), |day| day.to_string());
+                    task.completed_at.is_none() && shown == *due
+                };
+                let task = book.tasks.get(&id).filter(is_shown);
+                (task.is_some() && book.subtasks_of(&id).is_empty()).then_some(id)
+            }
+            _ => None,
+        };
+        let answer = owner.run(&change, now);
         let kind = format!("{change:?}");
         let kind = kind.split('(').next().unwrap();
         was_delete = kind == "Delete" && answer.is_ok();
+        if was_delete {
+            check_undo(&owner, &book, now);
+        }
+        if let (Some(id), Ok(_)) = (checked, &answer) {
+            check_uncheck(&owner, &book, &id, now);
+        }
         let answer = answer.err().unwrap_or("done");
         *answers.entry(format!("{kind} {answer}")).or_default() += 1;
         if number % 20 == 19 {
-            let book = pair.book();
-            let events = sorted(book.events.iter().map(|(_, event)| &event.name));
+            let book = owner.book();
             let mut views = vec!["all".to_owned(), "today".to_owned(), "tomorrow".to_owned()];
-            if !events.is_empty() {
-                views.push(format!("event:{}", random.pick(&events)));
-            }
+            views.extend(book.events.iter().map(|(_, e)| format!("event:{}", e.name)));
+            views.extend(book.views.iter().map(|(_, v)| format!("custom:{}", v.name)));
+            views.extend(book.tags.iter().map(|(_, tag)| format!("tag:{}", tag.name)));
             for view in views {
-                pair.check(&view, now).await;
+                owner.list(&view, now);
             }
-            pair.check_dialogs(now).await;
-            let mut tasks = random.shuffled(&Names::of(&book).tasks);
-            tasks.truncate(60);
-            pair.check_details(&tasks, now).await;
-        }
-        if number % 75 == 74 {
-            pair.check_export(now).await;
+            owner.check_dialogs(now);
         }
     }
-    pair.check_restore(now).await;
-    pair.check_details(&Names::of(&pair.book()).tasks, now)
-        .await;
-    pair.check_dialogs(now).await;
+    owner.check_restore(now);
+    owner.check_dialogs(now);
 }
 
-/// [`compare_sequences`] in UTC.
-#[sqlx::test]
-async fn random_changes_have_the_same_result_in_utc(pool: PgPool) {
-    compare_sequences(pool, 1000..1002, ("UTC", "2026-06-15 12:00:00"), false).await;
+/// [`run_sequences`] in UTC.
+#[test]
+fn random_changes_keep_the_data_right_in_utc() {
+    run_sequences(1000..1004, ("UTC", "2026-06-15 12:00:00"), false);
 }
 
-/// [`compare_sequences`] 14 hours before UTC, just after midnight.
-#[sqlx::test]
-async fn random_changes_have_the_same_result_far_east(pool: PgPool) {
+/// [`run_sequences`] 14 hours before UTC, just after midnight.
+#[test]
+fn random_changes_keep_the_data_right_far_east() {
     let start = ("Pacific/Kiritimati", "2026-06-15 00:05:00");
-    compare_sequences(pool, 2000..2002, start, false).await;
+    run_sequences(2000..2004, start, false);
 }
 
-/// [`compare_sequences`] 11 hours after UTC, just before midnight.
-#[sqlx::test]
-async fn random_changes_have_the_same_result_far_west(pool: PgPool) {
+/// [`run_sequences`] 11 hours after UTC, just before midnight.
+#[test]
+fn random_changes_keep_the_data_right_far_west() {
     let start = ("Pacific/Pago_Pago", "2026-01-30 23:58:00");
-    compare_sequences(pool, 3000..3002, start, false).await;
+    run_sequences(3000..3004, start, false);
 }
 
-/// [`compare_sequences`] over the end of summer time.
-#[sqlx::test]
-async fn random_changes_have_the_same_result_when_clocks_change(pool: PgPool) {
+/// [`run_sequences`] over the end of summer time.
+#[test]
+fn random_changes_keep_the_data_right_when_clocks_change() {
     let start = ("America/St_Johns", "2026-10-30 22:00:00");
-    compare_sequences(pool, 4000..4002, start, false).await;
+    run_sequences(4000..4004, start, false);
 }
 
-/// [`compare_sequences`] close to the limits.
-#[sqlx::test]
-async fn random_changes_have_the_same_result_at_the_limits(pool: PgPool) {
+/// [`run_sequences`] close to the limits.
+#[test]
+fn random_changes_keep_the_data_right_at_the_limits() {
     let start = ("Europe/Stockholm", "2026-11-08 13:00:00");
-    compare_sequences(pool, 5000..5002, start, true).await;
+    run_sequences(5000..5002, start, true);
 }
 
 /// Adds `count` tasks called `{prefix} {i}`, one after the other from
 /// `hours` hours before [`NOW`].
-pub async fn add_tasks(pool: &PgPool, count: i64, prefix: &str, completed: bool, hours: i32) {
-    sqlx::query(
-        "INSERT INTO tasks (title, created_at, completed_at)
-         SELECT $1 || ' ' || g, to_timestamp($3) - $5 * interval '1 hour' + g * interval '1 second',
-                CASE WHEN $4 THEN to_timestamp($3) - interval '30 minutes' END
-           FROM generate_series(1, $2::bigint) AS g",
-    )
-    .bind(prefix)
-    .bind(count)
-    .bind(NOW as f64)
-    .bind(completed)
-    .bind(hours)
-    .execute(pool)
-    .await
-    .unwrap();
+pub fn add_tasks(owner: &mut Steps, count: i64, prefix: &str, completed: bool, hours: i64) {
+    owner.edit(|book| {
+        for i in 1..=count {
+            let task = Task {
+                title: format!("{prefix} {i}"),
+                created_at: (NOW - hours * 3600 + i) * SECOND,
+                completed_at: completed.then_some((NOW - 1800) * SECOND),
+                ..Task::default()
+            };
+            book.tasks.insert(&new_handle().unwrap(), task);
+        }
+    });
 }
 
 /// Adds `count` main tags called `{prefix}{i}`, created `ago` seconds before [`NOW`].
-pub async fn add_tags(pool: &PgPool, count: i64, prefix: &str, ago: i64) {
-    sqlx::query(
-        "INSERT INTO tags (name, name_key, created_at)
-         SELECT $1 || g, $1 || g, to_timestamp($3) FROM generate_series(1, $2::bigint) AS g",
-    )
-    .bind(prefix)
-    .bind(count)
-    .bind((NOW - ago) as f64)
-    .execute(pool)
-    .await
-    .unwrap();
+pub fn add_tags(owner: &mut Steps, count: i64, prefix: &str, ago: i64) {
+    owner.edit(|book| {
+        for i in 1..=count {
+            let tag = Tag {
+                name: format!("{prefix}{i}"),
+                created_at: (NOW - ago) * SECOND - count + i,
+                pinned_at: None,
+            };
+            book.tags.insert(&new_handle().unwrap(), tag);
+        }
+    });
 }
 
 /// At most 500 active tasks, and that error comes after the one for all tasks.
-#[sqlx::test]
-async fn active_tasks_have_the_same_limit(pool: PgPool) {
-    add_tasks(&pool, 498, "open", false, 3).await;
-    add_tasks(&pool, 10, "done", true, 2).await;
-    let mut pair = Pair::new(&pool).await;
-    pair.run(&New::titled("499"), NOW).await.unwrap();
+#[test]
+fn active_tasks_have_the_same_limit() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 498, "open", false, 3);
+    add_tasks(&mut owner, 10, "done", true, 2);
+    owner.run(&New::titled("499"), NOW).unwrap();
     let subtask = Change::Subtask("open 1".into(), "500".into());
-    pair.run(&subtask, NOW).await.unwrap();
-    assert_eq!(pair.run(&New::titled("501"), NOW).await, Err("task_limit"));
+    owner.run(&subtask, NOW).unwrap();
+    assert_eq!(owner.run(&New::titled("501"), NOW), Err("task_limit"));
     let subtask = Change::Subtask("open 1".into(), "501".into());
-    assert_eq!(pair.run(&subtask, NOW).await, Err("task_limit"));
-    add_tasks(&pool, 1490, "more", true, 1).await;
-    let mut pair = Pair::new(&pool).await;
-    assert_eq!(pair.run(&New::titled("2001"), NOW).await, Err("task_total"));
-    pair.check("all", NOW).await;
+    assert_eq!(owner.run(&subtask, NOW), Err("task_limit"));
+    add_tasks(&mut owner, 1490, "more", true, 1);
+    assert_eq!(owner.run(&New::titled("2001"), NOW), Err("task_total"));
 }
 
 /// At most 2,000 tasks in all.
-#[sqlx::test]
-async fn all_tasks_have_the_same_limit(pool: PgPool) {
-    add_tasks(&pool, 1998, "done", true, 2).await;
-    let mut pair = Pair::new(&pool).await;
-    pair.run(&New::titled("1999"), NOW).await.unwrap();
-    pair.run(&New::titled("2000"), NOW).await.unwrap();
-    assert_eq!(pair.run(&New::titled("2001"), NOW).await, Err("task_total"));
+#[test]
+fn all_tasks_have_the_same_limit() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 1998, "done", true, 2);
+    owner.run(&New::titled("1999"), NOW).unwrap();
+    owner.run(&New::titled("2000"), NOW).unwrap();
+    assert_eq!(owner.run(&New::titled("2001"), NOW), Err("task_total"));
     let subtask = Change::Subtask("done 1".into(), "2001".into());
-    assert_eq!(pair.run(&subtask, NOW).await, Err("task_total"));
+    assert_eq!(owner.run(&subtask, NOW), Err("task_total"));
 }
 
 /// At most 20 new tasks per minute, subtasks included; after exactly a minute there is
 /// room again.
-#[sqlx::test]
-async fn new_tasks_per_minute_have_the_same_limit(pool: PgPool) {
-    add_tasks(&pool, 1, "old", false, 1).await;
-    let mut pair = Pair::new(&pool).await;
-    pair.run(&New::titled("new 0"), NOW).await.unwrap();
+#[test]
+fn new_tasks_per_minute_have_the_same_limit() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 1, "old", false, 1);
+    owner.run(&New::titled("new 0"), NOW).unwrap();
     for i in 1..20 {
         let change = match i % 2 {
             0 => New::titled(format!("new {i}")),
             _ => Change::Subtask("old 1".into(), format!("new {i}")),
         };
-        pair.run(&change, NOW + 1).await.unwrap();
+        owner.run(&change, NOW + 1).unwrap();
     }
     for later in [1, 59] {
-        let refused = pair.run(&New::titled("late"), NOW + later).await;
+        let refused = owner.run(&New::titled("late"), NOW + later);
         assert_eq!(refused, Err("task_rate"));
     }
-    pair.run(&New::titled("late 1"), NOW + 60).await.unwrap();
-    let refused = pair.run(&New::titled("late 2"), NOW + 60).await;
+    owner.run(&New::titled("late 1"), NOW + 60).unwrap();
+    let refused = owner.run(&New::titled("late 2"), NOW + 60);
     assert_eq!(refused, Err("task_rate"));
 }
 
 /// At most 100 tags, with the parents that a new sub tag needs; a refused task is not
 /// created.
-#[sqlx::test]
-async fn tags_have_the_same_limit(pool: PgPool) {
-    add_tasks(&pool, 1, "old", false, 1).await;
-    add_tags(&pool, 97, "t", 3600).await;
-    let mut pair = Pair::new(&pool).await;
-    let refused = pair.run(&New::titled("x #p/q/r #s"), NOW).await;
+#[test]
+fn tags_have_the_same_limit() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 1, "old", false, 1);
+    add_tags(&mut owner, 97, "t", 3600);
+    let refused = owner.run(&New::titled("x #p/q/r #s"), NOW);
     assert_eq!(refused, Err("tag_limit"));
-    pair.check("all", NOW).await;
-    pair.run(&New::titled("x #p/q/r #P/Q #T1"), NOW)
-        .await
-        .unwrap();
+    owner.run(&New::titled("x #p/q/r #P/Q #T1"), NOW).unwrap();
     for name in ["s", "p/s", "s/t"] {
         let change = Change::AddTag("old 1".into(), name.into());
-        assert_eq!(pair.run(&change, NOW).await, Err("tag_limit"));
+        assert_eq!(owner.run(&change, NOW), Err("tag_limit"));
     }
-    pair.run(&Change::AddTag("old 1".into(), "P/q".into()), NOW)
-        .await
+    owner
+        .run(&Change::AddTag("old 1".into(), "P/q".into()), NOW)
         .unwrap();
-    pair.check("all", NOW).await;
 }
 
 /// At most 20 new tags per minute, parents included; after exactly a minute there is room.
-#[sqlx::test]
-async fn new_tags_per_minute_have_the_same_limit(pool: PgPool) {
-    add_tasks(&pool, 1, "old", false, 1).await;
-    add_tags(&pool, 17, "t", 59).await;
-    add_tags(&pool, 5, "u", 60).await;
-    let mut pair = Pair::new(&pool).await;
+#[test]
+fn new_tags_per_minute_have_the_same_limit() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 1, "old", false, 1);
+    add_tags(&mut owner, 17, "t", 59);
+    add_tags(&mut owner, 5, "u", 60);
     let add = |name: &str| Change::AddTag("old 1".into(), name.into());
-    assert_eq!(
-        pair.run(&New::titled("x #a/b #c/d"), NOW).await,
-        Err("tag_rate")
-    );
-    pair.run(&New::titled("x #a/b #c"), NOW).await.unwrap();
-    assert_eq!(pair.run(&add("d"), NOW).await, Err("tag_rate"));
-    pair.run(&add("a/B"), NOW).await.unwrap();
-    pair.run(&add("d"), NOW + 1).await.unwrap();
+    assert_eq!(owner.run(&New::titled("x #a/b #c/d"), NOW), Err("tag_rate"));
+    owner.run(&New::titled("x #a/b #c"), NOW).unwrap();
+    assert_eq!(owner.run(&add("d"), NOW), Err("tag_rate"));
+    owner.run(&add("a/B"), NOW).unwrap();
+    owner.run(&add("d"), NOW + 1).unwrap();
 }
 
 /// At most 10 tags on a task, whether by handle, by name or added later.
-#[sqlx::test]
-async fn tags_per_task_have_the_same_limit(pool: PgPool) {
-    add_tags(&pool, 11, "t", 3600).await;
-    let mut pair = Pair::new(&pool).await;
+#[test]
+fn tags_per_task_have_the_same_limit() {
+    let mut owner = Steps::new();
+    add_tags(&mut owner, 11, "t", 3600);
     let with = |title: &str, count: usize| {
         Change::Create(Box::new(New {
             title: title.into(),
@@ -947,66 +1016,64 @@ async fn tags_per_task_have_the_same_limit(pool: PgPool) {
             ..New::default()
         }))
     };
-    assert_eq!(pair.run(&with("a", 11), NOW).await, Err("tag_count"));
+    assert_eq!(owner.run(&with("a", 11), NOW), Err("tag_count"));
     assert_eq!(
-        pair.run(&with("b #t9 #t10 #new", 8), NOW).await,
+        owner.run(&with("b #t9 #t10 #new", 8), NOW),
         Err("tag_count")
     );
-    pair.run(&with("c #t9 #T1 #new", 8), NOW).await.unwrap();
+    owner.run(&with("c #t9 #T1 #new", 8), NOW).unwrap();
     let add = |name: &str| Change::AddTag("c".into(), name.into());
-    assert_eq!(pair.run(&add("t10"), NOW).await, Err("tag_count"));
-    assert_eq!(pair.run(&add("new2"), NOW).await, Err("tag_count"));
-    pair.run(&add("T9"), NOW).await.unwrap();
-    pair.run(&Change::RemoveTag("c".into(), "new".into()), NOW)
-        .await
+    assert_eq!(owner.run(&add("t10"), NOW), Err("tag_count"));
+    assert_eq!(owner.run(&add("new2"), NOW), Err("tag_count"));
+    owner.run(&add("T9"), NOW).unwrap();
+    owner
+        .run(&Change::RemoveTag("c".into(), "new".into()), NOW)
         .unwrap();
-    pair.run(&add("t10"), NOW).await.unwrap();
-    pair.check("all", NOW).await;
+    owner.run(&add("t10"), NOW).unwrap();
 }
 
 /// At most 50 subtasks; connecting one again to its own parent is allowed. A full task is
 /// no possible parent.
-#[sqlx::test]
-async fn subtasks_have_the_same_limit(pool: PgPool) {
-    add_tasks(&pool, 60, "task", false, 1).await;
-    let mut pair = Pair::new(&pool).await;
+#[test]
+fn subtasks_have_the_same_limit() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 60, "task", false, 1);
     let connect = |i: i64| Change::SetParent(format!("task {i}"), "task 1".into());
     for i in 2..=50 {
-        pair.run(&connect(i), NOW).await.unwrap();
+        owner.run(&connect(i), NOW).unwrap();
     }
     let subtask = Change::Subtask("task 1".into(), "fiftieth".into());
-    pair.run(&subtask, NOW).await.unwrap();
-    assert_eq!(pair.run(&connect(51), NOW).await, Err("subtask_limit"));
+    owner.run(&subtask, NOW).unwrap();
+    assert_eq!(owner.run(&connect(51), NOW), Err("subtask_limit"));
     let subtask = Change::Subtask("task 1".into(), "too many".into());
-    assert_eq!(pair.run(&subtask, NOW).await, Err("subtask_limit"));
-    let again = pair.run(&connect(2), NOW).await.unwrap();
+    assert_eq!(owner.run(&subtask, NOW), Err("subtask_limit"));
+    let again = owner.run(&connect(2), NOW).unwrap();
     assert_eq!(again, "Some(\"task 1\")");
     let titles = |book: &Book, task: &str| {
         let found = book.parent_candidates(&Names::of(book).id(task)).unwrap();
         found.into_iter().map(|task| task.title).collect::<Vec<_>>()
     };
-    assert!(!titles(&pair.book(), "task 51").contains(&"task 1".to_owned()));
-    pair.run(&Change::SetParent("task 2".into(), String::new()), NOW)
-        .await
+    assert!(!titles(&owner.book(), "task 51").contains(&"task 1".to_owned()));
+    owner
+        .run(&Change::SetParent("task 2".into(), String::new()), NOW)
         .unwrap();
-    assert!(titles(&pair.book(), "task 51").contains(&"task 1".to_owned()));
-    pair.check("all", NOW).await;
+    assert!(titles(&owner.book(), "task 51").contains(&"task 1".to_owned()));
 }
 
 /// The other rules for connecting: not itself, one level, no repeating task.
-#[sqlx::test]
-async fn connections_are_refused_the_same_way(pool: PgPool) {
-    add_tasks(&pool, 6, "task", false, 1).await;
-    let mut pair = Pair::new(&pool).await;
+#[test]
+fn connections_are_refused_the_same_way() {
+    let mut owner = Steps::new();
+    add_tasks(&mut owner, 6, "task", false, 1);
     let set = |a: &str, b: &str| Change::SetParent(a.into(), b.into());
-    pair.run(&set("task 2", "task 1"), NOW).await.unwrap();
+    owner.run(&set("task 2", "task 1"), NOW).unwrap();
     let repeating = Change::Create(Box::new(New {
         title: "repeating".into(),
         due: "2026-11-09".into(),
         recur: "monthly_first",
         ..New::default()
     }));
-    pair.run(&repeating, NOW).await.unwrap();
+    owner.run(&repeating, NOW).unwrap();
     for (task, parent, code) in [
         ("task 1", "task 1", "subtask_self"),
         ("task 3", "task 2", "subtask_depth"),
@@ -1016,12 +1083,11 @@ async fn connections_are_refused_the_same_way(pool: PgPool) {
         ("nothing", "task 3", "task_gone"),
         ("task 3", "nothing", "task_gone"),
     ] {
-        assert_eq!(pair.run(&set(task, parent), NOW).await, Err(code), "{task}");
+        assert_eq!(owner.run(&set(task, parent), NOW), Err(code), "{task}");
     }
     for (parent, code) in [("task 2", "subtask_depth"), ("nothing", "task_gone")] {
         let subtask = Change::Subtask(parent.into(), "x".into());
-        assert_eq!(pair.run(&subtask, NOW).await, Err(code));
+        assert_eq!(owner.run(&subtask, NOW), Err(code));
     }
-    pair.run(&set("task 3", "repeating"), NOW).await.unwrap();
-    pair.check("all", NOW).await;
+    owner.run(&set("task 3", "repeating"), NOW).unwrap();
 }

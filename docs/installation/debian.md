@@ -61,6 +61,7 @@ PublishPort=127.0.0.1:3000:3000
 Volume=bocka-data:/data
 EnvironmentFile=%h/.config/bocka/bocka.env
 User=10001
+Group=10001
 ReadOnly=true
 DropCapability=ALL
 NoNewPrivileges=true

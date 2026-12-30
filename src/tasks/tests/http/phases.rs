@@ -3,7 +3,7 @@
 //! codes, Origin, session, hostile values), `create_task` with `event` and
 //! `phase`, `get_task_detail`, and the event page (four sections with headings,
 //! "No tasks.", "Add task", the Phase select with the hidden event field, markers
-//! per phase, the 500-row cap). Database rules are in `../phases.rs`.
+//! per phase, the 500-row cap). The rules of the data are in `../phases.rs`.
 
 use crate::auth::tests::data::{
     UNKNOWN, add, add_many, add_task, count, create_event, day, insert_tag, link, phases,
