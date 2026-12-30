@@ -117,6 +117,11 @@ impl Book {
         due.into_iter().map(|(_, id)| id).collect()
     }
 
+    /// True when the time of a timer is up that was not ended yet.
+    pub fn has_overdue_timer(&self, now: i64) -> bool {
+        !self.due_timers(now).is_empty()
+    }
+
     /// Ends the timers whose time is up, the earliest first and at most [`MAX_PER_PASS`] (the
     /// rest waits for the next pass, TK013-A4), and runs their actions, all of one timer or none:
     /// when a limit or rule refuses them, the timer ends anyway, with the error code for the

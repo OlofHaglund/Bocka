@@ -384,7 +384,6 @@ pub(super) fn part<'a>(code: &'a str, start: &str) -> &'a str {
     let rest = &code[at + start.len()..];
     let end = [
         "self.addEventListener(",
-        "functionofflineFile(",
         "functionstoredName(",
         "asyncfunctionanswer(",
     ]
@@ -405,33 +404,23 @@ pub(super) fn in_order(code: &str, texts: &[&str]) {
     }
 }
 
-/// A1: the worker stores exactly the offline page and its stylesheet, once, on
-/// installation, and has no other way to keep something on the device.
+/// A1, A2: the worker of a server stores, answers and deletes nothing itself: all of that is in
+/// `sw-local.js`, which it includes and which [`super::pwa_local`] checks.
 #[test]
-fn the_worker_stores_only_the_two_offline_files() {
+fn the_worker_leaves_the_files_to_the_other_one() {
     let code = worker("/sw.js");
-    for fixed in [
-        "constOFFLINE_PAGE='/offline.html';",
-        "constOFFLINE_STYLE='/offline.css';",
-        "constOFFLINE_FILES=[OFFLINE_PAGE,OFFLINE_STYLE];",
-    ] {
-        assert!(code.contains(fixed), "{fixed}");
-    }
-    let install = part(&code, "self.addEventListener('install',");
-    in_order(
-        install,
-        &["caches.open(OFFLINE_CACHE)", ".addAll(OFFLINE_FILES"],
-    );
-    for once in ["caches.open(", ".addAll("] {
-        assert_eq!(code.matches(once).count(), 1, "{once}");
-    }
+    assert_eq!(code.matches("importScripts(").count(), 1);
+    assert!(code.starts_with("'usestrict';importScripts('/sw-local.js');"));
+    let listeners = code.split("self.addEventListener('").skip(1);
+    let listeners: Vec<&str> = listeners
+        .map(|rest| rest.split('\'').next().unwrap())
+        .collect();
+    assert_eq!(listeners, ["push", "notificationclick"]);
     for other in [
-        ".put(",
-        ".add(",
-        ".clone(",
-        "['put']",
-        "['add']",
-        "OFFLINE_FILES.push",
+        "caches",
+        "cache.",
+        "fetch",
+        "respondWith",
         "indexedDB",
         "localStorage",
         "navigator.storage",
@@ -440,66 +429,8 @@ fn the_worker_stores_only_the_two_offline_files() {
     }
 }
 
-/// A2: network first. The only request is the page's own, and storage is read only in
-/// its failure branch; an answer, whatever its status, is passed on.
-#[test]
-fn the_worker_uses_storage_only_after_a_failed_request() {
-    let code = worker("/sw.js");
-    let fetch = part(&code, "self.addEventListener('fetch',");
-    in_order(
-        fetch,
-        &[
-            "=offlineFile(event.request);",
-            "return;",
-            "event.respondWith(fetch(event.request).catch(",
-            "caches.match(",
-        ],
-    );
-    for once in ["respondWith(", "caches.match(", "fetch(", ".catch("] {
-        assert_eq!(code.matches(once).count(), 1, "{once}");
-    }
-    for other in [".then(", ".status", ".ok", "cache.match("] {
-        assert!(!fetch.contains(other), "{other}");
-    }
-}
-
-/// A2: activation deletes every store but the current one.
-#[test]
-fn the_worker_deletes_older_stores() {
-    let code = worker("/sw.js");
-    let activate = part(&code, "self.addEventListener('activate',");
-    in_order(
-        activate,
-        &[
-            "event.waitUntil(",
-            "ofawaitcaches.keys()",
-            "if(name!==OFFLINE_CACHE)awaitcaches.delete(name)",
-        ],
-    );
-    assert_eq!(code.matches("caches.delete(").count(), 1);
-}
-
-/// A3: other methods, other origins and the backup download are left to the browser
-/// before any stored file is chosen; only page loads get the offline page.
-#[test]
-fn the_worker_leaves_forms_other_origins_and_the_backup_alone() {
-    let code = worker("/sw.js");
-    let rule = part(&code, "functionofflineFile(");
-    in_order(
-        rule,
-        &[
-            "if(request.method!=='GET')returnnull;",
-            "if(url.origin!==self.location.origin)returnnull;",
-            "if(url.pathname===OFFLINE_STYLE)returnOFFLINE_STYLE;",
-            "if(request.mode!=='navigate'||url.pathname==='/settings/backup.json')returnnull;",
-            "returnOFFLINE_PAGE;",
-        ],
-    );
-    assert_eq!(rule.matches("returnOFFLINE_").count(), 2);
-}
-
-/// A3: the path the worker leaves alone is the one the settings page links to and the
-/// server answers with the backup.
+/// A3: the path the workers leave alone is the one where the server answers with the backup.
+/// The settings page makes its file in the browser and has no link to it.
 #[tokio::test]
 async fn the_excluded_path_is_the_backup_download() {
     let storage = Storage::in_memory();
@@ -507,13 +438,11 @@ async fn the_excluded_path_is_the_backup_download() {
     let router = super::app(&storage);
     let page = send(&router, Call::get("/settings").session(&token)).await;
     let html = markup(&page.body);
-    let downloads: Vec<_> = tags(&html)
-        .into_iter()
-        .filter(|t| t.starts_with("a ") && t.contains(" download"))
-        .map(|t| attr(t, "href").unwrap())
-        .collect();
-    assert_eq!(downloads, ["/settings/backup.json"]);
-    let backup = send(&router, Call::get(downloads[0]).session(&token)).await;
+    let is_download = |tag: &&str| tag.starts_with("a ") && tag.contains(" download");
+    assert_eq!(tags(&html).iter().filter(|tag| is_download(tag)).count(), 0);
+    let rule = "if(url.pathname==='/settings/backup.json')returnnull;";
+    assert!(worker("/sw-local.js").contains(rule));
+    let backup = send(&router, Call::get("/settings/backup.json").session(&token)).await;
     assert_eq!(backup.status, StatusCode::OK);
     assert_eq!(media_type(&backup), "application/json");
 }
@@ -524,7 +453,7 @@ async fn the_excluded_path_is_the_backup_download() {
 async fn the_worker_is_served_with_no_cache() {
     let storage = Storage::in_memory();
     let router = super::app(&storage);
-    for path in ["/sw.js", "/offline.html", "/offline.css"] {
+    for path in ["/sw.js", "/sw-local.js", "/offline.html", "/offline.css"] {
         let r = send(&router, Call::get(path)).await;
         assert_eq!(r.status, StatusCode::OK, "{path} (target/site built?)");
         assert_eq!(r.headers[header::CACHE_CONTROL], "no-cache", "{path}");

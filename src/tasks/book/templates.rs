@@ -22,7 +22,7 @@ use super::{
     create::{NewTask, validate_new},
     free_moment, new_handle,
     records::{EventTemplate, Task, TaskTemplate},
-    views::sorted,
+    views::{numbered, sorted},
 };
 use crate::clock::SECOND;
 
@@ -134,7 +134,7 @@ impl Book {
     /// Checks that one more template may be created now, when there are `total` of its kind
     /// and `most` are allowed. The number per minute counts both kinds.
     fn check_new_template(&self, total: usize, most: i64, now: i64) -> Result<(), TaskError> {
-        if total >= most as usize {
+        if self.counted(total) >= most as usize {
             leptos::logging::warn!("template limit reached");
             return Err(TemplateError::Limit.into());
         }
@@ -142,7 +142,7 @@ impl Book {
         let tasks = self.task_templates.iter().map(|(_, t)| t.created_at);
         let events = self.event_templates.iter().map(|(_, t)| t.created_at);
         let recent = tasks.chain(events).filter(|at| *at > since).count();
-        if recent >= MAX_NEW_TEMPLATES_PER_WINDOW as usize {
+        if !self.is_merging && recent >= MAX_NEW_TEMPLATES_PER_WINDOW as usize {
             leptos::logging::warn!("template rate limit hit");
             return Err(TemplateError::Rate.into());
         }
@@ -187,7 +187,10 @@ impl Book {
             None => {
                 self.check_new_template(self.task_templates.len(), MAX_TASK_TEMPLATES, now)?;
                 let taken = self.task_templates.iter().map(|(_, t)| t.created_at);
-                (new_handle()?, free_moment(now, taken))
+                (
+                    new_handle("task_template", &new.text)?,
+                    free_moment(now, taken),
+                )
             }
         };
         let template = TaskTemplate {
@@ -239,7 +242,7 @@ impl Book {
     fn store_event_template(
         &mut self,
         existing: Option<String>,
-        new: NewEventTemplate,
+        mut new: NewEventTemplate,
         now: i64,
     ) -> Result<page::EventTemplate, TaskError> {
         self.find_tags(&new.tags)?;
@@ -252,21 +255,32 @@ impl Book {
             self.check_new_template(self.event_templates.len(), MAX_EVENT_TEMPLATES, now)?;
         }
         let own = old.as_ref().map(|(id, _)| id.as_str());
-        let is_taken = self
-            .event_templates
-            .iter()
-            .any(|(id, other)| Some(id) != own && name_key(&other.name) == new.name_key);
-        if is_taken {
-            leptos::logging::warn!("event template name taken");
-            return Err(TemplateError::NameTaken.into());
+        let is_taken = |key: &str| {
+            let mut others = self.event_templates.iter();
+            others.any(|(id, other)| Some(id) != own && name_key(&other.name) == key)
+        };
+        let mut name = new.name.clone();
+        let mut number = 2;
+        while is_taken(&name_key(&name)) {
+            if !self.is_merging || number == 100 {
+                leptos::logging::warn!("event template name taken");
+                return Err(TemplateError::NameTaken.into());
+            }
+            name = numbered(&new.name, number);
+            number += 1;
         }
         let (id, created_at, old_tags) = match old {
             Some((id, template)) => (id, template.created_at, template.tags),
             None => {
                 let taken = self.event_templates.iter().map(|(_, t)| t.created_at);
-                (new_handle()?, free_moment(now, taken), Vec::new())
+                (
+                    new_handle("event_template", &new.name)?,
+                    free_moment(now, taken),
+                    Vec::new(),
+                )
             }
         };
+        new.name = name;
         let template = EventTemplate {
             name: new.name,
             length: new.length,

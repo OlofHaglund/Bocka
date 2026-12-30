@@ -75,7 +75,6 @@ instance on the internet.
   logged in keep working.
 - A session is not tied to a device or an address: whoever has the cookie is
   logged in. Log out all other devices under Settings if one is lost.
-
 - Don't host anything you don't trust on a sibling subdomain: cookies and the
   `SameSite` rule don't separate it from Bocka.
 
@@ -86,11 +85,21 @@ instance on the internet.
 - The text of a deleted task stays in the data file for up to 60 seconds, so that
   it can be undone, and in copies of the file made during that time.
 
+**Tasks on the devices**
+
+- Every device that is logged in has a readable copy of all tasks in the browser, so that it
+  works without a connection. Anyone with access to the device's user account can read it,
+  also after the session has expired, and so can scripts from other apps on the same address
+  (scheme, host and port): give Bocka an address of its own.
+- Logging out deletes the copy. A device that is logged out from elsewhere ("Log out on all
+  other devices", a new password, `bocka reset-password`) deletes it the next time Bocka is
+  opened there and reaches the server. A device that never connects again keeps it, and so
+  does one whose session had already expired before (after 90 days without use).
+- Deleting is done by the browser; traces can stay on the disk for a while.
+
 **Without a server's data (`LOCAL_ONLY`)**
 
-- The tasks lie readable in the browser, without a password. Anyone with access to the
-  device's user account can read them, and so can scripts from other apps on the same
-  address (scheme, host and port): give Bocka an address of its own.
+- The same goes for the tasks on the device, and there is no password at all.
 - There is no copy anywhere else. Clearing the browser's data deletes the tasks.
 - Whoever runs the server delivers the code that reads the tasks, so only use an instance
   you trust.

@@ -30,6 +30,8 @@ pub fn task_error_message(code: &str) -> &'static str {
         "task_total" => "You have reached the limit of 2000 tasks.",
         "task_gone" => "That task could not be found.",
         "undo_gone" => "That task can no longer be restored.",
+        "sync_restored" => "It was made before a backup was restored.",
+        "sync_unreadable" => "It could not be read.",
         "view_gone" => "That view could not be found.",
         "task_rate" => "Too many tasks created. Wait a minute and try again.",
         "unauthenticated" => "Your session has ended. Log in again.",

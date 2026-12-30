@@ -74,7 +74,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 
 | Abuse case | Preventive | Detective |
 |---|---|---|
-| A1 | Logout deletes the device's data; a device whose session was ended elsewhere deletes it at its next contact with the server. Accepted: until then it can be read (to `SECURITY.md` when built). | Test of the storage after both; the settings list when each device last synced. |
+| A1 | Logout deletes the device's data; a device whose session was ended elsewhere deletes it at its next contact with the server. Accepted: until then it can be read (`SECURITY.md`). | Test of the storage after both; the server logs when a device with an ended session makes contact. |
 | A2 | The app asks the browser to keep the storage; local only tells the user that there is no other copy and reminds about backup; logout warns when changes are waiting. | The app shows the number of changes waiting and the last backup; tests of both. |
 | A3 | The Content-Security-Policy allows scripts and connections only from the app itself; task text is never inserted as HTML. | Header tests in both kinds of instance; hostile text from restore and sync is shown as text. |
 | A4 | Session and Origin check; every record passes the same checks as a restore; limits on size and number. | Refused changes are logged with a code and never with their text; tests per case. |

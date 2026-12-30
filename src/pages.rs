@@ -36,6 +36,8 @@ mod pinning;
 pub mod reminders;
 mod settings;
 mod subtasks;
+mod sync_notice;
+pub mod sync_state;
 mod tag_chips;
 mod tag_dialogs;
 mod tag_suggest;

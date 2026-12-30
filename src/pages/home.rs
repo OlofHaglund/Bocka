@@ -39,6 +39,7 @@ use super::{
     pinning::{PinError, Pinning},
     reminders::ReminderPopup,
     subtasks::{ConfirmSubtasks, SubtaskConfirm},
+    sync_notice::SyncNotice,
     tag_chips::TagChips,
     tag_dialogs::{TagDialog, TagDialogState},
     tag_suggest::{Suggest, TagTitleInput},
@@ -231,6 +232,7 @@ pub fn HomePage() -> impl IntoView {
                         <section class="task-page">
                             <div class="pane-bar"><MenuButton menu_open=menu_open/></div>
                             <BackupNotice/>
+                            <SyncNotice/>
                             <ReminderPopup open_task=open_task/>
                             <TimerPopup timers=timers open_task=open_task/>
                             {move || query.read().get("notice").and_then(|code| task_notice_message(&code)).map(|text| view! {
@@ -248,6 +250,7 @@ pub fn HomePage() -> impl IntoView {
                     }.into_any(),
                     Err(_) => view! {
                         <section class="task-page">
+                            <SyncNotice/>
                             <p class="error-banner" role="alert">{error_message("server")}</p>
                         </section>
                     }.into_any(),

@@ -39,6 +39,10 @@ use crate::tasks::{
 /// be: one day, for clock differences between machines.
 const FUTURE_SLACK_SECS: i64 = 86_400;
 
+/// How many times the limits a backup may have: two devices that sync can pass them together
+/// (`design/sync.md` "Which change wins").
+const MERGED: i64 = 2;
+
 /// A checked tag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckedTag {
@@ -208,7 +212,7 @@ pub fn check(backup: &v1::Backup, now: i64) -> Result<Checked, BackupError> {
         }
         out.tasks.push(task);
     }
-    if active > MAX_ACTIVE_TASKS {
+    if active > MERGED * MAX_ACTIVE_TASKS {
         return Err(BackupError::file(TaskError::LimitReached.code()));
     }
     check_parents(&backup.tasks, &mut out.tasks, &task_ids)?;
@@ -271,7 +275,7 @@ fn check_ancestor_room(tags: &[CheckedTag], keys: &HashSet<String>) -> Result<()
             }
         }
     }
-    if (keys.len() + missing.len()) as i64 > MAX_TAGS {
+    if (keys.len() + missing.len()) as i64 > MERGED * MAX_TAGS {
         return Err(BackupError::file(TaskError::from(TagError::Limit).code()));
     }
     Ok(())
@@ -279,22 +283,22 @@ fn check_ancestor_room(tags: &[CheckedTag], keys: &HashSet<String>) -> Result<()
 
 /// The limits that depend only on the number of records.
 fn check_sizes(backup: &v1::Backup) -> Result<(), BackupError> {
-    if backup.tasks.len() as i64 > MAX_TOTAL_TASKS {
+    if backup.tasks.len() as i64 > MERGED * MAX_TOTAL_TASKS {
         return Err(BackupError::file(TaskError::TotalReached.code()));
     }
-    if backup.tags.len() as i64 > MAX_TAGS {
+    if backup.tags.len() as i64 > MERGED * MAX_TAGS {
         return Err(BackupError::file(TaskError::from(TagError::Limit).code()));
     }
-    if backup.views.len() as i64 > MAX_VIEWS {
+    if backup.views.len() as i64 > MERGED * MAX_VIEWS {
         return Err(BackupError::file(TaskError::from(ViewError::Limit).code()));
     }
-    if backup.events.len() as i64 > MAX_EVENTS {
+    if backup.events.len() as i64 > MERGED * MAX_EVENTS {
         return Err(BackupError::file(
             TaskError::from(ViewError::EventLimit).code(),
         ));
     }
-    if backup.task_templates.len() as i64 > MAX_TASK_TEMPLATES
-        || backup.event_templates.len() as i64 > MAX_EVENT_TEMPLATES
+    if backup.task_templates.len() as i64 > MERGED * MAX_TASK_TEMPLATES
+        || backup.event_templates.len() as i64 > MERGED * MAX_EVENT_TEMPLATES
     {
         return Err(BackupError::file(TemplateError::Limit.code()));
     }
@@ -409,7 +413,7 @@ fn check_task(
         .map(|rule| check_recurrence(rule, due, completed_at.is_some(), index))
         .transpose()?;
     let tags = check_refs(&task.tags, tag_ids, "tasks", index)?;
-    if tags.len() > TAGS_PER_TASK {
+    if tags.len() > MERGED as usize * TAGS_PER_TASK {
         return Err(BackupError::rule(TagError::Count, "tasks", index));
     }
     let title_before = task
@@ -507,7 +511,7 @@ fn check_parents(
             parent_is_subtask: parent_of.contains_key(parent),
             child_has_subtasks: has_children.contains(&task.id),
             child_recurring: task.recurrence.is_some(),
-            parent_subtasks: *count,
+            parent_subtasks: *count / MERGED as usize,
         })
         .map_err(|e| BackupError::rule(e, "tasks", i))?;
         *count += 1;

@@ -18,6 +18,7 @@ pub mod pages;
 pub(crate) mod random;
 pub mod reminders;
 pub mod storage;
+pub mod sync;
 pub mod tasks;
 pub mod theme;
 
@@ -40,10 +41,13 @@ pub mod security_headers;
 pub fn hydrate() {
     use crate::app::App;
     console_error_panic_hook::set_once();
-    if device::is_local() {
+    if device::is_here() {
         device::start();
     } else {
+        // The page after the login is another document: it works on the copy.
+        let _ = leptos::server_fn::redirect::set_redirect_hook(pages::browser::go);
         leptos::mount::hydrate_body(App);
         pages::browser::register_worker();
+        leptos::task::spawn_local(device::sync::clean_up_at_login());
     }
 }

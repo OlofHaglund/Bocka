@@ -4,7 +4,7 @@
 //! through a route or server function.
 
 use super::{error::AuthError, instance, session};
-use crate::{reminders, storage::file::Storage};
+use crate::{clock, reminders, storage::file::Storage};
 
 /// What a reset did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +19,7 @@ pub async fn reset_password(storage: &Storage) -> Result<ResetOutcome, AuthError
     storage
         .write(|tx| {
             instance::clear_hash(tx)?;
-            let sessions_ended = session::delete_all(tx)?;
+            let sessions_ended = session::delete_all(tx, None, clock::now())?;
             reminders::store::delete_all(tx)?;
             Ok(ResetOutcome { sessions_ended })
         })

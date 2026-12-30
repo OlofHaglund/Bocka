@@ -37,7 +37,29 @@ export function close_modal(el) {
   el.close();
   const opener = el.__opener;
   el.__opener = null;
-  if (opener && opener.focus && document.contains(opener)) opener.focus();
+  if (!opener || !opener.focus) return;
+  if (document.contains(opener)) opener.focus();
+  if (opener.id) keep_focus(opener.id);
+}
+// The lists are drawn again after a dialog, with new elements: the one with the same id gets
+// the focus, unless the owner does something else first.
+function keep_focus(id) {
+  const until = performance.now() + 2000;
+  let is_over = false;
+  const stop = () => { is_over = true; };
+  const events = ['pointerdown', 'keydown'];
+  events.forEach((name) => window.addEventListener(name, stop, { capture: true, once: true }));
+  const look = () => {
+    const now = document.activeElement;
+    if (now && now !== document.body && now.id !== id) is_over = true;
+    if (is_over || performance.now() > until) {
+      events.forEach((name) => window.removeEventListener(name, stop, { capture: true }));
+      return;
+    }
+    if (!now || now === document.body) document.getElementById(id)?.focus();
+    setTimeout(look, 30);
+  };
+  look();
 }
 export function blur_active() {
   const el = document.activeElement;
@@ -111,14 +133,19 @@ export function register_worker() {
   if (!('serviceWorker' in navigator)) return;
   navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
 }
-export function store_app() {
+export function store_app(worker) {
   if (!('serviceWorker' in navigator)) return;
-  navigator.serviceWorker.register('/sw-local.js', { scope: '/' }).catch(() => {});
-  navigator.serviceWorker.ready.then((registration) => {
+  const send = () => navigator.serviceWorker.ready.then((registration) => {
     const files = performance.getEntriesByType('resource').map((entry) => entry.name);
     registration.active.postMessage(files);
   });
+  // A new worker, after an update, has to be told too.
+  navigator.serviceWorker.addEventListener('controllerchange', send);
+  navigator.serviceWorker.register(worker, { scope: '/' }).catch(() => {});
+  send();
 }
+export function go(path) { window.location.href = path; }
+export function replace_path(path) { history.replaceState(null, '', path); }
 export function cookies() { return document.cookie; }
 export function remembered_seconds(name) {
   try { return Number(localStorage.getItem(name)) || 0; } catch (e) { return 0; }
@@ -285,7 +312,11 @@ export function focus_id(id) {
         pub fn register_worker();
         /// Registers `/sw-local.js` and gives it the files this page runs with, so the
         /// app opens without a connection (APP010).
-        pub fn store_app();
+        pub fn store_app(worker: &str);
+        /// Changes the address of the page without loading it.
+        pub fn replace_path(path: &str);
+        /// Loads the page `path`.
+        pub fn go(path: &str);
         /// The cookies of the page that scripts can read.
         pub fn cookies() -> String;
         /// The Unix seconds that `remember_time` stored under `name`; 0 if none.
@@ -477,6 +508,8 @@ mod noop {
     pub fn close_modal(_: &Element) {}
     /// No-op outside the browser.
     pub fn blur_active() {}
+    /// No-op outside the browser.
+    pub fn go(_: &str) {}
     /// No-op outside the browser.
     pub fn set_caret(_: &Element, _: u32) {}
     /// Always 0 outside the browser.

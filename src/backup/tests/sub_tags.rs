@@ -209,8 +209,9 @@ async fn broken_sub_tag_names_are_refused_at_their_position() {
     assert_eq!(err.1, "tags[1]");
 }
 
-/// TA003-A1: the ancestors a restore creates count against the 100 tags: 99
-/// main tags plus `x/y` without `x` is `tag_limit`; 98 plus `x/y` fits (100).
+/// TA003-A1: the ancestors a restore creates count against the tags a file can have, twice the
+/// 100 of the app (APP010): 199 main tags plus `x/y` without `x` is `tag_limit`; 198 plus `x/y`
+/// fits (200).
 #[tokio::test]
 async fn created_ancestors_count_against_the_tag_limit() {
     let storage = Storage::in_memory();
@@ -225,7 +226,7 @@ async fn created_ancestors_count_against_the_tag_limit() {
         tags.push(tag_n(5000, "x/y"));
         file(tags, vec![], vec![], vec![])
     };
-    let over = make(99);
+    let over = make(199);
     assert_eq!(
         check_error(&over).map(|e| e.0),
         Some("tag_limit".to_owned())
@@ -234,12 +235,14 @@ async fn created_ancestors_count_against_the_tag_limit() {
     assert_eq!(error_code(&reply), "tag_limit");
     assert_eq!(exported(&router, &token).await, before);
     // Several sub tags of one missing parent count it once.
-    let mut tags: Vec<Value> = (0..97).map(|i| tag_n(1000 + i, &format!("t{i}"))).collect();
+    let mut tags: Vec<Value> = (0..197)
+        .map(|i| tag_n(1000 + i, &format!("t{i}")))
+        .collect();
     tags.push(tag_n(5000, "x/y"));
     tags.push(tag_n(5001, "x/z"));
     let shared = file(tags, vec![], vec![], vec![]);
     assert_eq!(check_error(&shared), None);
-    let fits = make(98);
+    let fits = make(198);
     assert_eq!(check_error(&fits), None);
     let reply = restore(&router, Restore::new(&token, bytes(&fits))).await;
     assert!(
@@ -248,7 +251,7 @@ async fn created_ancestors_count_against_the_tag_limit() {
         reply.location()
     );
 
-    assert_eq!(data::tags(&storage).await.len(), 100);
+    assert_eq!(data::tags(&storage).await.len(), 200);
 }
 
 /// TA003: after a restore, the view of a restored main tag includes the tasks of

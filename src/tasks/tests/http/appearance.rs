@@ -141,10 +141,10 @@ fn settings_part(html: &str) -> &str {
     html.split("<h1>Settings</h1>").nth(1).unwrap()
 }
 
-/// APP005 to APP007, APP009, EV005, TK016: `/settings` has nine sections in order, the notifications switch
+/// APP005 to APP007, APP009, EV005, TK016: `/settings` has ten sections in order, the notifications switch
 /// and the three theme radios with the current choice selected.
 #[tokio::test]
-async fn settings_has_nine_sections_the_switch_and_the_theme_radios() {
+async fn settings_has_ten_sections_the_switch_and_the_theme_radios() {
     let storage = Storage::in_memory();
     let token = login(&storage).await;
     let router = super::app(&storage);
@@ -166,12 +166,13 @@ async fn settings_has_nine_sections_the_switch_and_the_theme_radios() {
         let headings: Vec<&str> = part
             .split("<h2 id=")
             .skip(1)
-            .take(9)
+            .take(10)
             .map(|h| h.split_once('>').unwrap().1.split("</h2>").next().unwrap())
             .collect();
         assert_eq!(
             headings,
             [
+                "Where your tasks are",
                 "Backup",
                 "Restore",
                 "Change password",
@@ -183,7 +184,7 @@ async fn settings_has_nine_sections_the_switch_and_the_theme_radios() {
                 "About"
             ]
         );
-        assert_eq!(part.matches("<section").count(), 9);
+        assert_eq!(part.matches("<section").count(), 10);
         // The notifications switch.
         let switch = tags(part)
             .into_iter()

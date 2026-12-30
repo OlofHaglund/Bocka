@@ -306,7 +306,7 @@ fn more_than_fifty_reminders_wait_for_the_next_pass() {
                 created_at: (NOW - i64::from(i) * HOUR) * SECOND,
                 ..Task::default()
             };
-            book.tasks.insert(&new_handle().unwrap(), task);
+            book.tasks.insert(&new_handle("test", "").unwrap(), task);
         }
     });
     for expected in [50, 10, 0] {
@@ -409,7 +409,7 @@ fn notifications_are_taken_in_order() {
                 created_at: i,
                 ..Task::default()
             };
-            let id = new_handle().unwrap();
+            let id = new_handle("test", "").unwrap();
             book.tasks.insert(&id, task);
             book.notifications.insert(&id, note);
         }

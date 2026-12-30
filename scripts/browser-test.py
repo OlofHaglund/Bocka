@@ -22,7 +22,10 @@ every run, changes the data file so that no scenario has to wait for minutes. Cl
 JavaScript events; JavaScript is used to look at the page, and the one exception
 (dropping with the mouse, see `drag_with_mouse`) is explained there. `description`
 also makes the page's requests fail for a moment, and keeps a link from opening.
-`offline` stops the server of this run and starts it again.
+`offline`, `leaving` and `other_data` stop the server of this run and start it again.
+With a server the browser works on a copy (APP010), so every page that is loaded waits for a
+sync (`Browser.synced`), and `Run.call` sends what waits before another device does something.
+`devices` and those after it use a second Firefox as a second device.
 
 With --local the records are changed in the browser's IndexedDB instead of the data file,
 `failed_save` makes the browser refuse a record, `tabs` clicks in two tabs at once with
@@ -778,25 +781,38 @@ class Browser:
         self.hydrated()
 
     def reload(self):
-        """Reloads: what is shown now comes from the server."""
+        """Reloads: what is shown now was stored, and is what the server has."""
         self.command("WebDriver:Refresh")
         self.hydrated()
 
     def hydrated(self):
-        """Waits until the page's code runs; loads it again after a compile fault."""
-        here = "document.querySelector('.home-layout[data-js]')"
-        if "LOCAL_ONLY" in self.app.environment:
-            # The page starts empty: the pane comes with the first list, and the style also
-            # late (`the_document_has_the_stylesheet` in src/auth/tests/local.rs).
-            here += " && document.getElementById('left-pane') && [...document.styleSheets].some((sheet) => sheet.href)"
+        """Waits until the page's code runs, and, while there is a server, until the page has
+        synced; loads it again after a compile fault."""
+        # The page starts empty: the pane comes with the first list, and the style also late
+        # (`the_document_has_the_stylesheet` in src/auth/tests/local.rs).
+        here = ("document.querySelector('.home-layout[data-js]') && document.getElementById('left-pane')"
+                " && [...document.styleSheets].some((sheet) => sheet.href)")
         deadline = time.monotonic() + TIMEOUT
         while time.monotonic() < deadline:
             with contextlib.suppress(CheckFailed):
-                return self.wait("the page is hydrated", here, timeout=0.5)
+                self.wait("the page is hydrated", here, timeout=0.5)
+                return self.synced()
             if self.compile_fault():
                 self.command("WebDriver:Refresh")
                 deadline = time.monotonic() + TIMEOUT
         raise CheckFailed(f"not within {TIMEOUT:g} s: the page is hydrated")
+
+    def synced(self):
+        """Syncs now, and waits until nothing is left to send and the page shows what came.
+        Without a server that runs there is nothing to wait for."""
+        if "LOCAL_ONLY" in self.app.environment or not self.app.process:
+            return
+        # A sync that is on its way when the window gets the focus is followed by another:
+        # that one has everything. Its answer is taken over when `synced_at` is later than it
+        # (the scenarios can change the clock of the page, but not `performance`).
+        start = self.js("(performance.clearResourceTimings(), window.dispatchEvent(new Event('focus')), performance.now())")
+        self.wait("the page has synced", SYNCED, start)
+        self.settle()
 
     def set_zone(self, name):
         """Lets the pages of this tab be in another time zone (--local); "" ends that."""
@@ -866,14 +882,34 @@ class Browser:
         return errors
 
 
+# Whether a sync that started after `a` (performance.now()) is done and nothing waits.
+SYNCED = """((entry) => entry && new Promise((done, fail) => {
+    const answered = Date.now() - performance.now() + entry.responseEnd;
+    const request = indexedDB.open('bocka');
+    request.onerror = () => fail(request.error);
+    request.onsuccess = () => {
+        const records = request.result.transaction('records').objectStore('records');
+        const states = records.getAll(IDBKeyRange.bound(['sync_state'], ['sync_state', []]));
+        const waiting = records.count(IDBKeyRange.bound(['sync_queue'], ['sync_queue', []]));
+        waiting.onsuccess = () => {
+            request.result.close();
+            const at = states.result.map((text) => JSON.parse(text).synced_at / 1000)[0];
+            done(waiting.result === 0 && at >= answered - 5);
+        };
+    };
+}))(performance.getEntriesByType('resource').find((entry) =>
+    entry.name === location.origin + '/sync' && entry.startTime >= a && entry.responseEnd))"""
+
+
 # ---- running steps and scenarios ----------------------------------------------
 
 
 class Run:
     """The state of one run: the app, the browser, the results."""
 
-    def __init__(self, app, browser, data):
+    def __init__(self, app, browser, data, undo):
         self.app = app
+        self.undo = undo
         self.data = data
         self.b = browser
         self.password = secrets.token_hex(16)
@@ -881,6 +917,7 @@ class Run:
         self.failures = 0
         self.known = 0
         self.passed = 0
+        self.second_run = None
 
     def result(self, word, text):
         print(f"{word:<9} {self.scenario:<13} {text}", flush=True)
@@ -904,6 +941,8 @@ class Run:
             self.fail(text, reason)
             with contextlib.suppress(MarionetteError):
                 print(f"          screenshot: {self.b.screenshot(f'{self.scenario} {text}')}")
+                if self.second_run:
+                    print(f"          second device: {self.second_run.b.screenshot(f'{self.scenario} second {text}')}")
             raise StopScenario from None
         self.passed += 1
         self.result("PASS", text + ("  (known bug not seen this time: once it is fixed, remove its mark)" if known_bug else ""))
@@ -931,6 +970,8 @@ class Run:
     def look_for_errors(self):
         """Fails if pages had uncaught or console errors since the last look."""
         errors = self.b.page_errors()
+        if self.second_run:
+            errors += self.second_run.b.page_errors()
         if errors:
             self.fail("no errors in the browser console", " | ".join(errors[:3]))
 
@@ -974,6 +1015,41 @@ class Run:
         self.b.press(ESCAPE)
         self.b.wait("the dialog is closed", "!dialog()")
 
+    def call(self, function, session, **fields):
+        """[`App.call`] of another device, once the server has the changes of this browser.
+        What it changes is here after the next sync ([`Browser.synced`], or a new page)."""
+        if self.b.js("!!document.querySelector('.home-layout[data-js]')"):
+            self.b.synced()
+        return self.app.call(function, session, **fields)
+
+    def second(self):
+        """A second device: a [`Run`] with a browser of its own that is logged in. It starts
+        when a scenario asks for it, and stays."""
+        if not self.second_run:
+            work = self.app.work / "second"
+            work.mkdir()
+            browser = Browser(work, self.app)
+            self.undo.append(lambda: stop_group(browser.process))
+            browser.connect()
+            self.second_run = Run(self.app, browser, self.data, self.undo)
+            self.second_run.password = self.password
+        two = self.second_run
+        two.b.command("WebDriver:Navigate", {"url": self.app.base + "/"})
+        two.b.wait("a page", "/^[/](login.*)?$/.test(location.pathname)")
+        if two.b.js("location.pathname !== '/'"):
+            two.fill_password("password")
+            two.b.press(ENTER)
+            two.b.wait_path("/")
+        two.b.hydrated()
+        return two
+
+    def reload_page(self):
+        """Reloads like the button of the browser. `Browser.reload` can't be used without a
+        server: that one doesn't ask the service worker."""
+        self.b.js("void (window.__before = true, location.reload())")
+        self.b.wait("a new page", "!window.__before")
+        self.b.hydrated()
+
     def tag_handle(self, tag):
         """The handle of a tag in the pane, for requests over HTTP."""
         return self.b.wait(f"the tag {tag} in the pane", "paneTag(a)?.href.split('tag:')[1]", tag)
@@ -983,12 +1059,12 @@ class Run:
         self.data.age_records()
         fields = dict.fromkeys(["start_from", "start_to", "due_from", "due_to", "window_basis", "window_days"], "")
         fields |= {"name": name, "tags": tag_handles, "match_mode": "any"} | conditions
-        return self.app.call("create_view", session, **fields)["id"]
+        return self.call("create_view", session, **fields)["id"]
 
     def add_event(self, session, name, tag_handles, start="2031-05-01", end="2031-05-04"):
         """Creates an event over HTTP; returns its handle."""
         self.data.age_records()
-        return self.app.call("create_event", session, name=name, tags=tag_handles, pauses="",
+        return self.call("create_event", session, name=name, tags=tag_handles, pauses="",
                              start_date=start, end_date=end)["id"]
 
     def replace_text(self, what, field_id, new):
@@ -1027,9 +1103,8 @@ class LocalRun(Run):
     """A run without a server's data (--local). `builds` is what another server needs."""
 
     def __init__(self, app, browser, data, builds, undo):
-        super().__init__(app, browser, data)
+        super().__init__(app, browser, data, undo)
         self.builds = builds
-        self.undo = undo
         data.browser = browser
 
     def away(self):
@@ -1040,13 +1115,6 @@ class LocalRun(Run):
     def records(self):
         """Every stored record."""
         return self.b.js(RECORDS)
-
-    def reload_page(self):
-        """Reloads like the button of the browser. `Browser.reload` can't be used without a
-        server: that one doesn't ask the service worker."""
-        self.b.js("void (window.__before = true, location.reload())")
-        self.b.wait("a new page", "!window.__before")
-        self.b.hydrated()
 
     def downloads(self):
         """The saved files."""
@@ -1110,6 +1178,37 @@ class LocalRun(Run):
 
 
 # ---- scenarios ----------------------------------------------------------------
+
+# What the page says about the sync.
+NOTICE = "text(document.querySelector('.notice-banner.sync-notice'))"
+UNREACHABLE = "The server can't be reached. {} to be sent."
+# Every record in the browser: "table key" to its text.
+RECORDS = """new Promise((done, fail) => {
+    const request = indexedDB.open('bocka');
+    request.onerror = () => fail(request.error);
+    request.onsuccess = () => {
+        const found = {};
+        const work = request.result.transaction('records');
+        work.objectStore('records').openCursor().onsuccess = (event) => {
+            const cursor = event.target.result;
+            if (!cursor) return;
+            found[cursor.key.join(' ')] = cursor.value;
+            cursor.continue();
+        };
+        work.oncomplete = () => { request.result.close(); done(found); };
+    };
+})"""
+# The files that the service worker has stored: path to text.
+STORED = """(async () => {
+    const found = {};
+    for (const name of await caches.keys()) {
+        const cache = await caches.open(name);
+        for (const request of await cache.keys()) {
+            found[new URL(request.url).pathname] = await (await cache.match(request)).text();
+        }
+    }
+    return found;
+})()"""
 
 
 def sees_errors(b):
@@ -1394,26 +1493,29 @@ def calendar(t):
         b.wait_equal("[the popover, the calendar]", [True, False], f"[{popover}, !!{month}]")
     both = f"[{popover}, !!{month}]"
 
+    session, numbers = t.app.login(t.password), iter(range(1, 10))
+
     def open_dates_before_the_list():
-        """Closes a task dialog, which fetches the list again, and opens the dates and
-        the calendar while the answer is held back. Then the list is drawn anew."""
+        """Opens the dates and the calendar while the answer of a sync is held back that
+        brings a task of another device. Then the list is drawn anew."""
         b.reload()
+        t.call("create_task", session, title=f"Arrives {(number := next(numbers))}", due_date="", start_date="", view="all")
         b.js("""void (() => {
             const real = window.fetch, held = new Promise((done) => { window.__release = done; });
             window.fetch = (...args) => {
                 const answer = real(...args);
-                if (!(args[0].url ?? String(args[0])).includes('/list_tasks')) return answer;
+                if (args[0] !== '/sync') return answer;
                 window.__asked = true;
                 return answer.then((found) => held.then(() => found));
             };
+            window.dispatchEvent(new Event('focus'));
         })()""")
-        t.open_task("In the list")
-        t.close_dialog()
-        b.wait("the list is fetched", "window.__asked")
+        b.wait("the page syncs", "window.__asked")
         open_popover()
         open_calendar("due_date_button")
-        b.js("void (active('In the list').__old = true, window.__release())")
-        b.wait("the list is drawn anew", "active('In the list') && !active('In the list').__old")
+        b.expect("the task is not there yet", "!active(a)", f"Arrives {number}")
+        b.js("void window.__release()")
+        b.wait("the list is drawn anew", "active(a)", f"Arrives {number}")
         b.settle()
         b.wait_equal("[the dates, the calendar]", [True, True], both, timeout=1)
 
@@ -1425,7 +1527,7 @@ def calendar(t):
         escape(in_form, True, False, "due_date_button")
         escape(in_form, False, False, "date-popover-button")
 
-    with t.step("dates and calendar opened before the list answer arrives stay open, and Escape closes them"):
+    with t.step("dates and calendar opened before the answer of a sync arrives stay open, and Escape closes them"):
         b.go()
         t.add_task("In the list")
         open_dates_before_the_list()
@@ -1572,9 +1674,9 @@ def actions(t):
 
         def stored(name="Hang up"):
             """The task as another device reads it."""
-            tasks = t.app.call("list_tasks", session, view="all")["active"]
+            tasks = t.call("list_tasks", session, view="all")["active"]
             handle = next(task["id"] for task in tasks if task["title"] == name)
-            return t.app.call("get_task_detail", session, task=handle)
+            return t.call("get_task_detail", session, task=handle)
 
         def stored_is(*expected):
             """The stored actions, once the page has saved them."""
@@ -1707,7 +1809,7 @@ def timers(t):
         hostile = "<b>Rinse</b>"
         t.in_new_tag("washing", "Wash", hostile)
         session = t.app.login(t.password)
-        tasks = t.app.call("list_tasks", session, view="all")["active"]
+        tasks = t.call("list_tasks", session, view="all")["active"]
         handle = {task["title"]: task["id"] for task in tasks}
         in_row = "text(active(a)?.querySelector('.task-timer-left'))"
         in_dialog = "text(dialog()?.querySelector('.timer-left'))"
@@ -1732,7 +1834,7 @@ def timers(t):
             """Starts the timers, lets them end in `after` seconds and loads the page
             again, so it knows when. It isn't touched by this afterwards."""
             for name in titles:
-                t.app.call("start_timer", session, task=handle[name], minutes=5)
+                t.call("start_timer", session, task=handle[name], minutes=5)
             t.data.end_timers(after)
             b.reload()
             for name in titles:
@@ -1789,14 +1891,14 @@ def timers(t):
                 b.expect("no error any more", "!all('.detail-timer .field-error', dialog()).some(seen)")
             t.close_dialog()
         with t.step("a device clock that is three hours wrong doesn't matter"):
-            t.app.call("start_timer", session, task=handle["Wash"], minutes=125)
+            t.call("start_timer", session, task=handle["Wash"], minutes=125)
             for hours in (3, -3):
                 b.reload()
                 b.js("void (window.__now = Date.now, Date.now = () => window.__now.call(Date) + a * 3600000)", hours)
                 t.add_task(f"Clock {hours}")  # the timers are read again with the list
                 b.wait("the right time left", f"((left) => left > 7400 && left <= 7500)({seconds}({in_row}))", "Wash")
         with t.step("after the device's clock jumps in an open page the time left is right again within seconds"):
-            t.app.call("start_timer", session, task=handle["Wash"], minutes=125)
+            t.call("start_timer", session, task=handle["Wash"], minutes=125)
             b.reload()
             b.wait("the time left", in_row, "Wash")
             b.js("void (window.__now = Date.now, window.__jump = 0, Date.now = () => window.__now.call(Date) + window.__jump)")
@@ -1806,7 +1908,7 @@ def timers(t):
                 b.wait(f"the right time left {hours} hours off",
                        f"((left) => left > 7300 && left <= 7500)({seconds}({in_row}))", "Wash", timeout=2)
         with t.step("the time is up: without touching the page the popup appears and the new task is in the list"):
-            t.app.call("save_task_actions", session, task=handle["Wash"], trigger="timer_ended",
+            t.call("save_task_actions", session, task=handle["Wash"], trigger="timer_ended",
                        actions="create_task\t0\tHang up\ncreate_task\t\tFold")
             ends_soon("Wash", hostile, after=6)
             b.expect("no popup yet", f"!{popup}.length")
@@ -1848,7 +1950,7 @@ def timers(t):
             b.wait("it is saved", f"({title})?.value === 'Hang up on the line'")
             t.close_dialog()
         with t.step("checking a task stops its timer and takes it out of the popup"):
-            t.app.call("start_timer", session, task=handle[hostile], minutes=5)
+            t.call("start_timer", session, task=handle[hostile], minutes=5)
             b.reload()
             b.wait("the time left", in_row, hostile)
             b.wait_equal("the popup", ["Time is up: Wash"], popup_titles)
@@ -1869,7 +1971,7 @@ def more_actions(t):
     try:
         t.in_new_tag("machine", "Wash", "Other")
         session = t.app.login(t.password)
-        tasks = t.app.call("list_tasks", session, view="all")["active"]
+        tasks = t.call("list_tasks", session, view="all")["active"]
         handle = next(task["id"] for task in tasks if task["title"] == "Wash")
         create, change, notify = "Create a new task", "Change the title", "Notify my devices"
         section = "document.getElementById('detail-timer-actions-heading')?.parentElement"
@@ -1889,7 +1991,7 @@ def more_actions(t):
         def stored_is(*expected):
             """The stored actions (type, title, days), once the page has saved them."""
             t.saved()
-            found = t.app.call("get_task_detail", session, task=handle)["timer_actions"]
+            found = t.call("get_task_detail", session, task=handle)["timer_actions"]
             found = [(a["kind"], a["text"], a["days"]) for a in found]
             if found != list(expected):
                 raise CheckFailed(f"stored actions: expected {expected!r}, found {found!r}")
@@ -1903,7 +2005,7 @@ def more_actions(t):
 
         def ends_soon(after):
             """The timer ends in `after` seconds; the open page knows that."""
-            t.app.call("start_timer", session, task=handle, minutes=5)
+            t.call("start_timer", session, task=handle, minutes=5)
             t.data.end_timers(after)
             b.reload()
 
@@ -1947,7 +2049,7 @@ def more_actions(t):
                          "text(dialog().querySelector('.status-line'))")
             b.wait("the note at the actions", f"{note}.includes('These actions were not saved.')")
             b.expect("the typed title is still there", f"({title % 1}).value === 'Hang up #home'")
-            if t.app.call("get_task_detail", session, task=handle)["timer_actions"][1]["text"] != "Hang up":
+            if t.call("get_task_detail", session, task=handle)["timer_actions"][1]["text"] != "Hang up":
                 raise CheckFailed("the stored action changed")
             b.click("the new title", title % 1)
             b.press(CONTROL, "a")
@@ -1965,7 +2067,7 @@ def more_actions(t):
             b.expect("the actions are still there", f"{lines}.length === 3")
             t.close_dialog()
         with t.step("a title that is being typed when the timer ends isn't lost"):
-            t.app.call("save_task_actions", session, task=handle, trigger="timer_ended",
+            t.call("save_task_actions", session, task=handle, trigger="timer_ended",
                        actions="change_title\t\tFold")
             ends_soon(after=9)
             t.open_task("Hang up")
@@ -1983,7 +2085,7 @@ def more_actions(t):
             b.reload()
             b.wait("the same after a reload", "active('Hang up socks')")
         with t.step("checking in the dialog shows the title the check gave; unchecking brings the old one back"):
-            t.app.call("save_task_actions", session, task=handle, trigger="completed",
+            t.call("save_task_actions", session, task=handle, trigger="completed",
                        actions="change_title\t\tAll done")
             t.open_task("Hang up socks")
             box = "dialog().querySelector('.detail-done input')"
@@ -2036,21 +2138,23 @@ def description(t):
     with t.step("a click on the rendered text opens the text area"):
         b.click("the bold word", "dialog()?.querySelector('.description-rendered strong')")
         editing(source)
-    with t.step("after a failed save the text area stays open with the typed text"):
+    with t.step("without a connection the text is saved on this device, and the page says that it waits"):
         t.replace_text("the description", "detail-description", "Now **stronger**")
         # Requests go to an address the browser refuses: a real failure of `fetch`.
         b.js("void (window.__fetch = window.fetch, window.fetch = () => window.__fetch('http://127.0.0.1:1/'))")
         b.press(TAB)
-        b.wait_equal("[the error, marked as wrong, the text]",
-                     ["Not saved: Something went wrong. Try again.", "true", "Now **stronger**"],
-                     f"[text(dialog().querySelector('.status-line')), {area}?.ariaInvalid, {area}?.value]")
-        b.expect("the text area is shown, nothing rendered", f"seen({area}) && {bold} === null")
-    with t.step("once requests work again, leaving the text area saves it, also after a reload"):
-        b.js("void (window.fetch = window.__fetch)")
-        b.click("the description", area)
-        b.press(TAB)
         b.wait_equal("the rendered description", "stronger", bold)
         t.saved()
+        b.wait_equal("the notice", UNREACHABLE.format("1 change waits"), NOTICE)
+    with t.step("once requests work again it is sent, and the notice goes"):
+        b.js("void (window.fetch = window.__fetch)")
+        b.synced()
+        b.wait("no notice", f"!{NOTICE}")
+        t.close_dialog()
+        session = t.app.login(t.password)
+        task = next(x["id"] for x in t.call("list_tasks", session, view="all")["active"] if x["title"] == "Described")
+        if t.call("get_task_detail", session, task=task)["description"] != "Now **stronger**":
+            raise CheckFailed("the server has another description")
         b.reload()
         t.open_task("Described")
         b.wait_equal("the same after a reload", "stronger", bold)
@@ -2507,8 +2611,9 @@ def any_length(t):
         b.wait("the templates", "all('option', document.getElementById('event-template')).length >= 3")
 
     other = t.app.login(t.password)
-    t.app.call("save_event_template", other, id="", name="Fixed trip", length_days="3",
+    t.call("save_event_template", other, id="", name="Fixed trip", length_days="3",
                tags=t.tag_handle("business"), pauses="", tasks="")
+    b.synced()  # see the known bugs of `devices`: a page may have read its list before
     with t.step("a template is saved with an empty length, which its hint allows, and reads Any length"):
         open_templates()
         b.click("the button for a new event template",
@@ -2539,10 +2644,11 @@ def any_length(t):
             b.click("Save", "button('Save', dialog())")
             b.wait("the dialog is closed", "!dialog()")
             b.wait(f"{shown} in the list", f"{item}?.includes('{shown}')", "Open trip")
-    handle = next(e["id"] for e in t.app.call("list_templates", other)["events"] if e["name"] == "Open trip")
-    t.app.call("save_event_template", other, id=handle, name="Open trip", length_days="", pauses="",
+    handle = next(e["id"] for e in t.call("list_templates", other)["events"] if e["name"] == "Open trip")
+    t.call("save_event_template", other, id=handle, name="Open trip", length_days="", pauses="",
                tags=t.tag_handle("business"),
                tasks="1\tPack\nduring\t1\tMeet\nduring\t200\tReport\nafter\t0\tUnpack")
+    b.synced()  # see the known bugs of `devices`: a page may have read its list before
     with t.step("an end date chosen by hand stays when the template without a length is chosen first"):
         new_event()
         t.pick_date("event_start", today)
@@ -2614,9 +2720,9 @@ def template_subtasks(t):
     t.add_task("Pack bag #gear")
     other = t.app.login(t.password)
     tag = t.tag_handle("camping")
-    pack = next(x["id"] for x in t.app.call("list_tasks", other, view="all")["active"] if x["title"] == "Pack bag")
+    pack = next(x["id"] for x in t.call("list_tasks", other, view="all")["active"] if x["title"] == "Pack bag")
     for title in ("Socks", "Stove"):
-        t.app.call("create_subtask", other, parent=pack, title=title)
+        t.call("create_subtask", other, parent=pack, title=title)
     item = "all('.template-item').find((el) => text(el).startsWith(a))"
 
     def fields(root):
@@ -2650,7 +2756,7 @@ def template_subtasks(t):
         b.click("Save", f"button('Save', {TASK_TEMPLATE})")
         b.wait("the dialog is closed", "!dialog()")
         b.wait_equal("the list says how many", True, f"text({item}).includes('2 subtasks')", "Clean house")
-        saved = next(x for x in t.app.call("list_templates", other)["tasks"] if x["text"] == "Clean house")
+        saved = next(x for x in t.call("list_templates", other)["tasks"] if x["text"] == "Clean house")
         if saved["subtasks"] != ["Kitchen", "Attic"]:
             raise CheckFailed(f"stored subtasks: {saved['subtasks']!r}")
     with t.step("after a reload Edit shows the subtasks, and a change is saved"):
@@ -2670,8 +2776,9 @@ def template_subtasks(t):
         b.click("Cancel", f"button('Cancel', {TASK_TEMPLATE})")
         b.wait("the dialog is closed", "!dialog()")
     with t.step("a template's tag is shown without # in the list and in the menu of the create form, its field keeps it"):
-        t.app.call("save_task_template", other, id="", text="Air <b>it</b> #gear", description="",
+        t.call("save_task_template", other, id="", text="Air <b>it</b> #gear", description="",
                    due_offset="", start_offset="")
+        b.synced()  # see the known bugs of `devices`: a page may have read its list before
         b.reload()
         b.wait("the code of the page runs", "codeRuns()")
         shown = "[text(a), all('.task-tag', a).map(text)]"
@@ -2758,7 +2865,7 @@ def template_subtasks(t):
         b.click("Save", f"button('Save', {EVENT_TEMPLATE})")
         b.wait("the dialog is closed", "!dialog()")
         b.wait_equal("the summary", True, f"text({item}).includes('3 days · 2 tasks')", "Camping trip")
-        saved = next(x for x in t.app.call("list_templates", other)["events"] if x["name"] == "Camping trip")
+        saved = next(x for x in t.call("list_templates", other)["events"] if x["name"] == "Camping trip")
         lines = [[x["text"], x["subtask"]] for x in saved["tasks"]]
         want = [["Book site", False], ["Pay fee", True], ["Call ranger", True],
                 ["Pack bag #gear", False], ["Socks", True], ["Stove", True]]
@@ -2774,8 +2881,9 @@ def template_subtasks(t):
         b.click("Cancel", f"button('Cancel', {EVENT_TEMPLATE})")
         b.wait("the dialog is closed", "!dialog()")
     full = "\n".join(["before\t\tFull"] + ["sub\t\tline"] * 47)
-    t.app.call("save_event_template", other, id="", name="Almost full", length_days="3", tags=tag, pauses="",
+    t.call("save_event_template", other, id="", name="Almost full", length_days="3", tags=tag, pauses="",
                tasks=full)
+    b.synced()  # see the known bugs of `devices`: a page may have read its list before
     with t.step("Choose tasks counts the subtasks against the room left"):
         b.reload()
         b.wait("the code of the page runs", "codeRuns()")
@@ -2993,8 +3101,8 @@ def pauses(t):
     b.go()
     other = t.app.login(t.password)
     # Repeating tasks of other scenarios would be in the list too.
-    for task in t.app.call("list_recurring_tasks", other):
-        t.app.call("delete_task", other, task=task["id"])
+    for task in t.call("list_recurring_tasks", other):
+        t.call("delete_task", other, task=task["id"])
     t.in_new_tag("pausing", "Not repeating")
     # The button, and the title and tick of every task in the list.
     listed = """[text(dialog()?.querySelector('.pause-all')),
@@ -3049,7 +3157,7 @@ def pauses(t):
                      f"[...{listed}, text(dialog()?.querySelector('.event-pauses p'))]")
         t.close_dialog()
     for title in tasks:
-        t.app.call("create_task", other, title=title, due_date="2031-03-03", start_date="", view="all", recur="weekly", recur_weekday="1")
+        t.call("create_task", other, title=title, due_date="2031-03-03", start_date="", view="all", recur="weekly", recur_weekday="1")
     b.reload()
     with t.step("Select all ticks every repeating task, Select none unticks them, and the form is not sent"):
         b.click("Create new Event", press_new)
@@ -3187,16 +3295,33 @@ def delete_tag(t):
         b.wait("the dialog is closed", "!dialog()")
         b.reload()
         b.wait_equal("everything is in the pane", [True] * 7, pane, hostile)
-    with t.step("a view made on another device meanwhile: nothing is deleted, the list is new"):
+    more = expected | {gone: sorted([*expected[gone], "View Made meanwhile"])}
+    with t.step("a view that another device makes while the question is open: the server refuses it, everything is back"):
         open_delete()
         b.wait_equal("the lists", expected, lists)
         t.add_view(other, "Made meanwhile", leaving)
         b.click("Delete", "button('Delete', dialog())")
+        b.wait_path("/[?]view=today")
+        b.wait_equal("the message", "The server did not accept a change made on this device: "
+                     "What uses the tag has changed. Check the list and confirm again.×",
+                     "text(document.querySelector('.error-banner.sync-notice'))")
+        b.wait("the new view is in the pane", "paneLink('Made meanwhile')")
+        b.wait_equal("everything is in the pane", [True] * 7, pane, hostile)
+        b.click("×", "button('×', document.querySelector('.error-banner.sync-notice'))")
+        b.wait("the message is gone", "!document.querySelector('.sync-notice')")
+        b.go(f"/?view=custom:{shown}")
+        b.expect("it stays away", "!document.querySelector('.sync-notice')")
+    with t.step("a view that arrives while the question is open: nothing is deleted, the list is new"):
+        open_delete()
+        b.wait_equal("the lists", more, lists)
+        t.add_view(other, "Arrived meanwhile", leaving)
+        b.synced()
+        b.click("Delete", "button('Delete', dialog())")
         b.wait_equal("the message", "What uses the tag has changed. Check the list and confirm again.",
                      "text(dialog()?.querySelector('.error-banner'))")
-        more = expected | {gone: sorted([*expected[gone], "View Made meanwhile"])}
+        more[gone] = sorted([*more[gone], "View Arrived meanwhile"])
         b.wait_equal("the new lists", more, lists)
-        b.wait("the new view is in the pane", "paneLink('Made meanwhile')")
+        b.wait("the new view is in the pane", "paneLink('Arrived meanwhile')")
         b.wait_equal("everything is in the pane", [True] * 7, pane, hostile)
     with t.step("Delete removes the listed ones and leaves the deleted view for Today"):
         b.click("Delete", "button('Delete', dialog())")
@@ -3204,7 +3329,7 @@ def delete_tag(t):
         b.wait("the dialog is closed", "!dialog()")
         for _ in range(2):
             b.wait_equal("the pane", [False] * 4 + [True] * 3, pane, hostile)
-            b.expect("the new view is gone", "!paneLink('Made meanwhile')")
+            b.expect("the new views are gone", "!paneLink('Made meanwhile') && !paneLink('Arrived meanwhile')")
             b.reload()
     with t.step("the tasks stay, without the tag"):
         b.go()
@@ -3468,11 +3593,11 @@ def phase_moves(t):
     start, end = today + datetime.timedelta(days=5), today + datetime.timedelta(days=8)
     handles = {name: b.wait(f"the handle of {name}", "titleOf(active(a)).id.replace('task-title-', '')", name)
                for name in ("Mover", "Child", "Target", "Repeater")}
-    t.app.call("set_task_parent", session, task=handles["Child"], parent=handles["Target"])
+    t.call("set_task_parent", session, task=handles["Child"], parent=handles["Target"])
     # Mover fits Before (the day before the start); Repeater too, and repeats weekly.
     day_before = (start - datetime.timedelta(days=1)).isoformat()
-    t.app.call("update_task_dates", session, task=handles["Mover"], due_date=day_before, start_date="")
-    t.app.call("update_task_dates", session, task=handles["Repeater"], due_date=day_before, start_date="",
+    t.call("update_task_dates", session, task=handles["Mover"], due_date=day_before, start_date="")
+    t.call("update_task_dates", session, task=handles["Repeater"], due_date=day_before, start_date="",
                recur="interval", recur_n=7, recur_unit="day")
     trip = t.add_event(session, "Moving trip", tag, start.isoformat(), end.isoformat())
     other = t.add_event(session, "Other trip", tag, start.isoformat(), end.isoformat())
@@ -3649,11 +3774,13 @@ def template_lines(t):
     today = datetime.date.fromisoformat(b.js("new Date().toLocaleDateString('sv')"))
     day = lambda n: today + datetime.timedelta(days=n)
     short = lambda date: date.isoformat() if date.year != today.year else date.isoformat()[5:]
-    t.app.call("save_event_template", session, id="", name="Lined trip", length_days="", tags=tag, pauses="",
+    t.call("save_event_template", session, id="", name="Lined trip", length_days="", tags=tag, pauses="",
                tasks="during\t1\tSwim\nbefore\t2\tPack\nsub\t\tSocks\nstart_day\t0\tArrive\nduring\t30\tLong"
                      "\nafter\t0\tUnpack\nbefore\t\tSomeday")
-    t.app.call("save_event_template", session, id="", name="Small trip", length_days="2", tags=tag, pauses="",
+    b.synced()  # see the known bugs of `devices`: a page may have read its list before
+    t.call("save_event_template", session, id="", name="Small trip", length_days="2", tags=tag, pauses="",
                tasks="before\t1\tBook")
+    b.synced()  # see the known bugs of `devices`: a page may have read its list before
     item = "all('.template-item').find((el) => text(el.querySelector('.template-text')) === a)"
     details = f"{item}?.querySelector('details')"
     phases = f"all('.template-phase-name', {item}).map(text)"
@@ -3706,42 +3833,72 @@ def template_lines(t):
 
 
 def offline(t):
-    """The service worker and the offline page (APP008)."""
+    """Working without the server: the app opens, changes wait and arrive later (APP008, APP010)."""
     b = t.b
-    t.in_new_tag("travelling", "Only on the server")
+    two = t.second()
+    t.in_new_tag("travelling", "Written before", "Unlike")
     view = b.js("location.pathname + location.search")
-    page = "[text(document.querySelector('h1')), location.pathname + location.search]"
-    with t.step("the service worker runs and has stored the two offline files, nothing else"):
+    two.b.go(view)
+    two.b.wait("the tasks on the second device", "active('Written before') && active('Unlike')")
+    with t.step("the service worker runs and has stored the files of the app, without a task"):
         b.wait("the worker is active and serves this page", """navigator.serviceWorker.getRegistration('/').then(
             (found) => found?.active?.state === 'activated' && found.scope === location.origin + '/'
                 && found.active.scriptURL === location.origin + '/sw.js' && !!navigator.serviceWorker.controller)""")
         b.reload()  # a view with a task in it, loaded through the worker
-        b.wait("the task", "active('Only on the server')")
-        stored = b.js("""(async () => {
-            const found = {};
-            for (const name of await caches.keys()) {
-                const cache = await caches.open(name);
-                for (const request of await cache.keys()) {
-                    found[new URL(request.url).pathname] = await (await cache.match(request)).text();
-                }
-            }
-            return found;
-        })()""")
-        files = {f"/{name}": (t.app.site / name).read_text() for name in ("offline.html", "offline.css")}
-        if stored != files:
-            raise CheckFailed(f"stored are {sorted(stored)}, or their text is not that of the files")
+        b.wait("the code is stored", f"{STORED}.then((all) => Object.keys(all).some((path) => path.endsWith('.wasm')))")
+        stored = b.js(STORED)
+        others = sorted(path for path in stored if not path.startswith("/pkg/"))
+        expected = ["/", "/icons/apple-touch-icon.png", "/icons/icon.svg", "/manifest.webmanifest", "/offline.css", "/offline.html"]
+        if others != expected:
+            raise CheckFailed(f"stored are {others}")
+        if any("Written before" in text or "travelling" in text for text in stored.values()):
+            raise CheckFailed("a stored file has a text of the owner")
+        if "data-sync" not in stored["/"]:
+            raise CheckFailed("the stored page is not the empty one")
     with t.app.stopped():
-        with t.step("with the server stopped a view shows the offline page, without any task"):
-            b.command("WebDriver:Navigate", {"url": b.base + view})
-            b.wait_equal("[the heading, the address]", ["You are offline", view], page)
+        with t.step("with the server stopped every page opens, and says nothing while nothing waits"):
+            for path, wanted in (("/templates", "text(document.body).includes('Templates')"),
+                                 ("/settings", "document.getElementById('restore-file')"),
+                                 (view, "active('Written before')")):
+                b.go(path)
+                b.wait(f"the content of {path}", wanted)
+                b.settle()
+                b.expect("no notice", "!document.querySelector('.sync-notice')")
+        with t.step("changes are made here, shown as waiting, and are there after a reload"):
+            t.add_task("Written on the way")
+            b.wait_equal("the notice", UNREACHABLE.format("1 change waits"), NOTICE)
+            b.click("the checkbox", "boxOf(active('Written before'))")
+            b.wait("it is done", "done('Written before')")
+            b.wait_equal("the notice", UNREACHABLE.format("2 changes wait"), NOTICE)
+            t.reload_page()
+            b.wait_equal("the tasks", [["Unlike", "Written on the way"], ["Written before"]],
+                         "[names(activeRows()).sort(), names(doneRows())]")
+            b.wait_equal("the notice", UNREACHABLE.format("2 changes wait"), NOTICE)
+        with t.step("the settings say so too; a backup has the waiting changes"):
+            b.go("/settings")
+            b.wait("the waiting changes", "text(document.getElementById('place-heading').parentElement).includes('2 changes wait to be sent.')")
+            b.click("Download backup", "button('Download backup')")
+            deadline = time.monotonic() + TIMEOUT
+            while not any("Written on the way" in file.read_text() for file in b.downloads.glob("*.json")):
+                if time.monotonic() > deadline:
+                    raise CheckFailed("no backup with the task")
+                time.sleep(POLL)
+        with t.step("the second device changes other things at the same time"):
+            two.open_task("Unlike")
+            two.replace_text("the title", "detail-title", "Unlike anything" + TAB)
+            two.saved()
+            two.close_dialog()
+            two.b.wait_equal("the notice", UNREACHABLE.format("1 change waits"), NOTICE)
+        with t.step("the guide needs the server, and says so; its Try again stays there"):
+            b.command("WebDriver:Navigate", {"url": b.base + "/doc/"})
+            page = "[text(document.querySelector('h1')), location.pathname]"
+            b.wait_equal("the page", ["You are offline", "/doc/"], page)
             b.expect("its stylesheet is used", "document.styleSheets[0]?.cssRules.length > 0")
-            b.expect("no task is in it", "!document.documentElement.textContent.includes('Only on the server')")
-        with t.step("Try again with the server still stopped shows the offline page again"):
             b.js("void (window.__before = true)")
             b.click("Try again", "button('Try again')")
             b.wait("a new page", "!window.__before && document.readyState === 'complete'")
-            b.wait_equal("[the heading, the address]", ["You are offline", view], page)
-        with t.step("the address of the backup gives an error of the browser, not the offline page"):
+            b.wait_equal("the page", ["You are offline", "/doc/"], page)
+        with t.step("the address of the backup gives an error of the browser, not a stored page"):
             try:
                 b.command("WebDriver:Navigate", {"url": b.base + "/settings/backup.json"})
             except MarionetteError as error:
@@ -3749,15 +3906,268 @@ def offline(t):
                     raise
             else:
                 raise CheckFailed(f"a page was shown: {b.js('text(document.body)')[:100]!r}")
-            b.command("WebDriver:Navigate", {"url": b.base + view})
-            b.wait_equal("[the heading, the address]", ["You are offline", view], page)
-        with t.step("once the server runs again, Try again leads back to the same view"):
-            t.app.start()
-            t.app.wait_ready()
-            b.click("Try again", "button('Try again')")
-            b.hydrated()
-            b.wait_equal("its tasks", ["Only on the server"], "names(activeRows())")
-            b.expect("the address is the same", "location.pathname + location.search === a", view)
+        b.go(view)
+    with t.step("with the server back, both devices and the server have all changes, and nothing waits"):
+        for browser in (b, two.b, b):
+            browser.synced()
+        for browser in (b, two.b):
+            browser.wait_equal("the tasks", [["Unlike anything", "Written on the way"], ["Written before"]],
+                               "[names(activeRows()).sort(), names(doneRows())]")
+            browser.expect("no notice", "!document.querySelector('.sync-notice')")
+        tasks = t.call("list_tasks", t.app.login(t.password), view="all")["active"]
+        if not {"Unlike anything", "Written on the way"} <= {task["title"] for task in tasks}:
+            raise CheckFailed("the server has other tasks")
+    with t.step("a new version of a file is used and stored"):
+        style = t.app.site / "pkg" / "bocka.css"
+        style.write_text(style.read_text() + "\n.new-version-of-the-app{color:red}\n")
+        t.reload_page()
+        b.wait("the new style is used", "[...document.styleSheets].some((sheet) => [...sheet.cssRules].some((rule) => rule.selectorText === '.new-version-of-the-app'))")
+        b.wait("it is stored", "caches.match('/pkg/bocka.css').then((file) => file.text()).then((text) => text.includes('new-version-of-the-app'))")
+
+
+def devices(t):
+    """Two devices at the same time (APP010)."""
+    b = t.b
+    two = t.second()
+    t.in_new_tag("sharing", "First", "Second", "Third")
+    view = b.js("location.pathname + location.search")
+    order = b.js("names(activeRows())")
+    with t.step("the tasks made here are on the other device, in the same order"):
+        two.b.go(view)
+        two.b.wait_equal("the tasks", order, "names(activeRows())")
+    with t.step("a change made there arrives while nobody touches this page, within half a minute"):
+        two.add_task("From the other device")
+        b.wait("the task", "active('From the other device')", timeout=45)
+    with t.step("what is being typed, and the cursor, stay when changes arrive"):
+        b.type("the create field", "document.getElementById('title')", "Half a ti")
+        two.add_task("Another one")
+        two.b.synced()
+        b.synced()
+        b.wait("the task", "active('Another one')")
+        b.expect("the text and the cursor", "document.activeElement.id === 'title' && document.activeElement.value === 'Half a ti'")
+        b.press(CONTROL, "a")
+        b.press(BACKSPACE)
+    with t.step("sending a change draws nothing anew: the focus stays in the list"):
+        with t.app.stopped():
+            t.open_task("Second")
+            t.replace_text("the title", "detail-title", "Second, changed" + TAB)
+            t.saved()
+            t.close_dialog()
+            b.wait_equal("the notice", UNREACHABLE.format("1 change waits"), NOTICE)
+            b.settle()
+            b.js("void (window.__row = titleOf(active('Second, changed'))).focus()")
+        b.synced()
+        b.wait("no notice", f"!{NOTICE}")
+        b.expect("the focus is still there", "document.activeElement === window.__row && document.contains(window.__row)")
+    with t.step("closing the dialog of a task gives the focus back to its title"):
+        t.open_task("Second, changed")
+        t.close_dialog()
+        time.sleep(0.5)
+        b.expect("the title has the focus", "document.activeElement === titleOf(active('Second, changed'))")
+    with t.step("an open dialog keeps what is typed; both changes of the task remain"):
+        two.open_task("Third")
+        two.b.type("the description", "document.getElementById('detail-description')", "From two")
+        t.open_task("Third")
+        b.press(END)
+        b.type("the title", "document.getElementById('detail-title')", ", changed" + TAB)
+        t.saved()
+        t.close_dialog()
+        b.synced()
+        two.b.synced()
+        two.b.wait("the title in the list", "active('Third, changed')")
+        two.b.expect("the text and the cursor", "document.activeElement.id === 'detail-description' && document.activeElement.value === 'From two'")
+        two.b.press(TAB)
+        two.saved()
+        two.close_dialog()
+        two.b.synced()
+        b.synced()
+        t.open_task("Third, changed")
+        b.wait("the description", "text(dialog().querySelector('.description-rendered')) === 'From two'")
+        t.close_dialog()
+    with t.step("the open Templates page shows a template that another device makes"):
+        two.b.go("/templates")
+        t.call("save_task_template", t.app.login(t.password), id="", text="Made elsewhere", description="",
+               due_offset="", start_offset="")
+        two.b.synced()
+        two.b.wait("the template", "text(document.querySelector('main')).includes('Made elsewhere')", timeout=2)
+    with t.step("the template is there after a reload"):
+        two.b.reload()
+        two.b.wait("the template", "text(document.querySelector('main')).includes('Made elsewhere')")
+    with t.step("the open settings show a task that another device completes"):
+        two.b.go("/settings")
+        two.b.wait("the list", "document.querySelector('#completed-heading')?.parentElement.querySelector('details')")
+        b.click("the checkbox", "boxOf(active('From the other device'))")
+        b.wait("it is done", "done('From the other device')")
+        b.synced()
+        two.b.synced()
+        two.b.wait("the task", "text(document.getElementById('completed-heading').parentElement).includes('From the other device')", timeout=2)
+    with t.step("the completed task is there after a reload"):
+        two.b.reload()
+        two.b.wait("the task", "text(document.getElementById('completed-heading').parentElement).includes('From the other device')")
+    with t.step("a task deleted here is gone there"):
+        two.b.go(view)
+        b.right_click("the task", "titleOf(active('First'))")
+        b.choose("Delete")
+        b.wait("it is gone", "!active('First')")
+        b.synced()
+        two.b.synced()
+        two.b.wait("it is gone there", "!active('First') && active('Another one')")
+
+
+def leaving(t):
+    """Logging out deletes the copy on the device, and never silently a waiting change (APP010-A1, A2)."""
+    b = t.b
+    two = t.second()
+    page = two.b
+    log_out = "button('Log out') || button('Log out and lose the changes')"
+    note = "text(all('.field-error').find(seen))"
+    asks = ("1 change waits to be sent. The server doesn't take them now, and logging out deletes them.")
+
+    def nothing_left():
+        """No record and no text of a task is on the device, also without the server."""
+        page.wait_path("/login.*")
+        page.wait_equal("the records on the device", {}, RECORDS)
+        with t.app.stopped():
+            page.command("WebDriver:Navigate", {"url": page.base + "/?view=all"})
+            page.wait("the page", "text(document.body).includes('your tasks are not on this device yet')")
+            page.expect("no task", "!activeRows().length && !text(document.body).includes('Waits')")
+
+    page.go()
+    with t.app.stopped():
+        with t.step("without the server Log out asks before it deletes a waiting change, and then can't end the session"):
+            two.add_task("Waits for the server")
+            page.go("/settings")
+            page.click("Log out", log_out)
+            page.wait_equal("the question", asks, note)
+            page.click("the button", "button('Log out and lose the changes')")
+            page.wait_equal("the answer", "The server can't be reached, so you are still logged in.", note)
+            page.go()
+            page.wait("the task is still there", "active('Waits for the server')")
+    with t.step("with the server back Log out sends the change first and leaves nothing on the device"):
+        page.go("/settings")
+        page.click("Log out", log_out)
+        nothing_left()
+        b.go()
+        b.wait("the task on the other device", "active('Waits for the server')")
+    with t.step("a change that the server doesn't take is only deleted after a second press"):
+        two = t.second()
+        page.go("/settings")
+        # Only syncing fails; logging out and asking for the session work.
+        page.js("""void (window.__fetch = window.fetch, window.fetch = (...args) =>
+            args[0] === '/sync' && args[1].body !== '{}' ? Promise.reject(new TypeError('refused')) : window.__fetch(...args))""")
+        page.click("a theme", "document.querySelector('input[name=theme][value=system]')")
+        page.click("the setting", "document.getElementById('keep-completed')")
+        page.click("the option", "document.querySelector('#keep-completed option[value=never]')")
+        page.press(ESCAPE)
+        page.click("Log out", log_out)
+        page.wait_equal("the question", asks, note)
+        page.click("the button", "button('Log out and lose the changes')")
+        nothing_left()
+        b.go("/settings")
+        b.wait_equal("the setting is unchanged", "month", "value('keep-completed')")
+    with t.step("the next login brings the tasks back"):
+        t.second()
+        page.go()
+        page.wait("the task", "active('Waits for the server')")
+
+
+def thrown_out(t):
+    """Ending the session of another device, and an expired one (APP010-A1)."""
+    b = t.b
+    page = t.second().b
+    b.go()
+    t.add_task("Kept or deleted")
+    page.go()
+    page.wait("the task", "active('Kept or deleted')")
+    with t.step("an expired session keeps the tasks and the waiting changes, and asks for a login"):
+        page.command("WebDriver:DeleteAllCookies")
+        two = t.second_run
+        two.add_task("Made without a session")
+        page.wait_equal("the notice", "Log in again to sync this device. 1 change waits to be sent.Log in", NOTICE)
+        page.click("Log in", "button('Log in')")
+        page.wait_path("/login")
+        # The page looks whether the session was ended elsewhere.
+        page.wait("it has asked", "performance.getEntriesByType('resource').some((entry) => entry.name.endsWith('/sync') && entry.responseEnd)")
+        page.settle()
+        if not any("Made without a session" in text for text in page.js(RECORDS).values()):
+            raise CheckFailed("the tasks were deleted from the device")
+    with t.step("after the login the change is sent"):
+        t.second()
+        page.go()
+        page.wait("both tasks", "active('Kept or deleted') && active('Made without a session')")
+        b.synced()
+        b.wait("the task on the first device", "active('Made without a session')")
+    with t.step("Log out on all other devices deletes the tasks on the open page of the other device, not here"):
+        b.go("/settings")
+        b.click("the button", "button('Log out on all other devices')")
+        b.wait_equal("the notice", "Logged out on all other devices.", "text(document.querySelector('.notice-banner'))")
+        page.js("void window.dispatchEvent(new Event('focus'))")
+        page.wait_path("/login")
+        page.wait_equal("the records on the device", {}, RECORDS)
+        b.go()
+        b.wait("the tasks here", "active('Kept or deleted')")
+    with t.step("it does so too when the app is only opened again later, or the login page"):
+        for path in ("/", "/login"):
+            t.second()
+            page.go()
+            page.wait("the task", "active('Kept or deleted')")
+            page.command("WebDriver:Navigate", {"url": page.base + "/healthz"})
+            b.go("/settings")
+            b.click("the button", "button('Log out on all other devices')")
+            b.wait_path("/settings[?]notice.*")
+            page.command("WebDriver:Navigate", {"url": page.base + path})
+            page.wait_path("/login.*")
+            page.wait_equal(f"the records on the device after {path}", {}, RECORDS)
+
+
+def other_data(t):
+    """A server with another data file: nothing is replaced before the owner has chosen (APP010-A2)."""
+    b = t.b
+    kept = t.data.file.with_name("kept.redb")
+
+    def swap(new):
+        """The server runs with another data file; this browser logs in."""
+        with t.app.stopped():
+            new()
+        b.command("WebDriver:Navigate", {"url": b.base + "/"})
+        b.wait_path("/(setup|login.*)")
+        is_new = b.js("location.pathname === '/setup'")
+        t.fill_password("password", *["repeat"][:is_new])
+        b.press(ENTER)
+        b.wait_path("/")
+
+    b.go()
+    t.add_task("In the first file")
+    b.synced()
+    with t.step("with another data file the page says so, and the tasks stay on the device"):
+        swap(lambda: t.data.file.rename(kept))
+        b.wait("the notice", f"{NOTICE}.startsWith('The server has other data than this device, so nothing is synced.')")
+        b.command("WebDriver:Navigate", {"url": b.base + "/?view=all"})
+        b.wait("the task", "active('In the first file')")
+        session = t.app.login(t.password)
+        if t.app.call("list_tasks", session, view="all")["active"]:
+            raise CheckFailed("tasks were sent to the other server")
+    with t.step("the server's data is taken after a second press"):
+        b.click("the first press", "button(\"Use the server's data\")")
+        b.wait("the question", "button('Yes, delete the tasks on this device')")
+        b.expect("the task is still there", "!!active('In the first file')")
+        b.click("the second press", "button('Yes, delete the tasks on this device')")
+        b.wait("no notice", "!document.querySelector('.sync-notice')")
+        b.synced()
+        if any(key.startswith("tasks ") for key in b.js(RECORDS)):
+            raise CheckFailed("tasks are left on the device")
+    with t.step("the list is empty at once, without loading the page again"):
+        b.wait("the empty list", "!activeRows().length", timeout=2)
+    with t.step("it is empty after a reload"):
+        b.reload()
+        b.wait("the empty list", "!activeRows().length")
+    with t.step("with the first file back it is the same question, and the first tasks come back"):
+        swap(lambda: kept.replace(t.data.file))
+        b.click("the first press", "button(\"Use the server's data\")")
+        b.click("the second press", "button('Yes, delete the tasks on this device')")
+        b.wait("no notice", "document.getElementById('left-pane') && !document.querySelector('.sync-notice')")
+        b.go()
+        b.wait("the task", "active('In the first file')")
 
 
 def mobile(t):
@@ -3918,8 +4328,13 @@ def page_height(t):
                 b.go(path)
                 # A window higher than what is on the page (the settings are longer
                 # than 900 px): then nothing may be left to scroll.
-                content = b.js("Math.ceil(document.querySelector('.home-layout > *:last-child')"
-                               "?.getBoundingClientRect().bottom ?? 0)")
+                # Parts of the settings come a moment later, so it is looked at until it stays.
+                content, last = 0, -1
+                while content != last:
+                    b.settle()
+                    time.sleep(0.2)
+                    last, content = content, b.js("Math.ceil(document.querySelector('.home-layout > *:last-child')"
+                                                  "?.getBoundingClientRect().bottom ?? 0)")
                 if content > 700:
                     b.resize(1200, content + 300)
                 b.wait("the window is wide", "innerWidth > 700")
@@ -3983,27 +4398,11 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [page_height, create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, completed, pauses, rename_tag, delete_tag, subtasks, phase_moves, template_lines, offline, mobile, theme, guide, password, logout]
+SCENARIOS = [page_height, create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, completed, pauses, rename_tag, delete_tag, subtasks, phase_moves, template_lines, offline, devices, leaving, thrown_out, other_data, mobile, theme, guide, password, logout]
 
 
 # ---- without a server (--local) -----------------------------------------------
 
-# Every record that the app has stored, as {"table key": text}.
-RECORDS = """new Promise((done, fail) => {
-    const request = indexedDB.open('bocka');
-    request.onerror = () => fail(request.error);
-    request.onsuccess = () => {
-        const found = {};
-        const work = request.result.transaction('records');
-        work.objectStore('records').openCursor().onsuccess = (event) => {
-            const cursor = event.target.result;
-            if (!cursor) return;
-            found[cursor.key.join(' ')] = cursor.value;
-            cursor.continue();
-        };
-        work.oncomplete = () => { request.result.close(); done(found); };
-    };
-})"""
 BANNER = "text(document.querySelector('.error-banner'))"
 SERVER_ERROR = "Something went wrong. Try again."
 
@@ -4621,7 +5020,7 @@ def test(options, undo):
     if options.local:
         t = LocalRun(app, browser, data, (binary, site, tool), undo)
     else:
-        t = Run(app, browser, data)
+        t = Run(app, browser, data, undo)
     if options.local or t.run("setup", setup):
         for scenario in options.scenarios:
             t.run(scenario.__name__, scenario)

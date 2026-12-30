@@ -100,7 +100,7 @@ fn add_views(owner: &mut Steps, count: usize) {
                 created_at: hour_ago(i),
                 pinned_at: None,
             };
-            book.views.insert(&new_handle().unwrap(), view);
+            book.views.insert(&new_handle("test", "").unwrap(), view);
         }
     });
 }
@@ -119,7 +119,7 @@ fn add_events(owner: &mut Steps, count: usize) {
                 created_at: hour_ago(i),
                 pinned_at: None,
             };
-            book.events.insert(&new_handle().unwrap(), event);
+            book.events.insert(&new_handle("test", "").unwrap(), event);
         }
     });
 }
@@ -138,7 +138,8 @@ fn add_templates(owner: &mut Steps, for_tasks: usize, for_events: usize) {
                 subtasks: Vec::new(),
                 created_at: hour_ago(i),
             };
-            book.task_templates.insert(&new_handle().unwrap(), template);
+            book.task_templates
+                .insert(&new_handle("test", "").unwrap(), template);
         }
         for i in 1..=for_events {
             let template = EventTemplate {
@@ -150,7 +151,7 @@ fn add_templates(owner: &mut Steps, for_tasks: usize, for_events: usize) {
                 created_at: hour_ago(i),
             };
             book.event_templates
-                .insert(&new_handle().unwrap(), template);
+                .insert(&new_handle("test", "").unwrap(), template);
         }
     });
 }

@@ -52,7 +52,7 @@ pub(crate) async fn look<T: Send + 'static>(
 
 /// Removes the records of one kind that `which` picks, without a trace and without looking
 /// after what refers to them.
-pub(crate) async fn remove_rows<R: Serialize + DeserializeOwned + 'static>(
+pub(crate) async fn remove_rows<R: Clone + Serialize + DeserializeOwned + 'static>(
     storage: &Storage,
     rows: fn(&mut Book) -> &mut Records<R>,
     which: impl Fn(&R) -> bool + Send + 'static,
@@ -175,7 +175,7 @@ pub(crate) async fn add_task(storage: &Storage, task: Task) -> String {
             let newest = book.tasks.iter().map(|(_, task)| task.created_at).max();
             task.created_at = clock::now().max(newest.unwrap_or(0) + 1);
         }
-        let id = new_handle().unwrap();
+        let id = new_handle("test", "").unwrap();
         book.tasks.insert(&id, task);
         id
     };
@@ -281,7 +281,7 @@ pub(crate) async fn add_many(
     change(storage, move |book| {
         let hour_ago = clock::now() - 60 * MINUTE;
         let add = |i| {
-            let id = new_handle().unwrap();
+            let id = new_handle("test", "").unwrap();
             let mut task = make(i);
             if task.created_at == 0 {
                 task.created_at = hour_ago - i * SECOND;
@@ -458,7 +458,7 @@ pub(crate) async fn insert_tag(storage: &Storage, name: &str) -> String {
     let name = name.to_owned();
     change(storage, move |book| {
         let newest = book.tags.iter().map(|(_, tag)| tag.created_at).max();
-        let id = new_handle().unwrap();
+        let id = new_handle("test", "").unwrap();
         let tag = Tag {
             name,
             created_at: clock::now().max(newest.unwrap_or(0) + 1),
@@ -619,7 +619,7 @@ pub(crate) async fn seed_views(storage: &Storage, n: i64) {
                 created_at: clock::now() - 60 * MINUTE + i,
                 pinned_at: None,
             };
-            book.views.insert(&new_handle().unwrap(), view);
+            book.views.insert(&new_handle("test", "").unwrap(), view);
         }
     })
     .await;
@@ -639,7 +639,7 @@ pub(crate) async fn seed_events(storage: &Storage, n: i64) {
                 created_at: clock::now() - 60 * MINUTE + i,
                 pinned_at: None,
             };
-            book.events.insert(&new_handle().unwrap(), event);
+            book.events.insert(&new_handle("test", "").unwrap(), event);
         }
     })
     .await;
@@ -672,7 +672,7 @@ impl DataFile {
     }
 
     /// Where it is.
-    fn path(&self) -> std::path::PathBuf {
+    pub(crate) fn path(&self) -> std::path::PathBuf {
         self.0.path.join("bocka.redb")
     }
 

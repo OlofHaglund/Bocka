@@ -92,9 +92,9 @@ impl Book {
         self.find_tags(&new.tags)?;
         self.check_repeating(&new.pauses)?;
         self.check_new_view(Creating::Event, now.at)?;
-        self.check_name_is_free(&new.name, None)?;
+        let id = new_handle("event", &new.name)?;
         let event = Event {
-            name: new.name,
+            name: self.free_name(new.name, None)?,
             start: new.start,
             end: new.end,
             tags: sorted(new.tags),
@@ -102,7 +102,6 @@ impl Book {
             created_at: free_moment(now.at, self.events.iter().map(|(_, e)| e.created_at)),
             pinned_at: None,
         };
-        let id = new_handle()?;
         self.events.insert(&id, event.clone());
         // A date the owner put inside the period of another event is left alone.
         let is_inside = |id: &&String| {
@@ -247,7 +246,7 @@ impl Book {
         self.find_tags(&new.tags)?;
         self.check_repeating(&new.pauses)?;
         let old = self.events.get(&id).cloned().ok_or_else(view_gone)?;
-        self.check_name_is_free(&new.name, Some(&old.name))?;
+        let name = self.free_name(new.name, Some(&old.name))?;
         let before = self.repeating(&old.paused);
         let is_same_period = (old.start, old.end) == (new.start, new.end);
         let (released, kept): (Vec<String>, Vec<String>) = before
@@ -261,7 +260,7 @@ impl Book {
         let changed = changed.filter(|task| !is_same_period || !kept.contains(task));
         let concerned: Vec<String> = released.into_iter().chain(changed).collect();
         let event = Event {
-            name: new.name,
+            name,
             start: new.start,
             end: new.end,
             tags: sorted(new.tags),

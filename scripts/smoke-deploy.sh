@@ -31,6 +31,10 @@
 # for every docs/*.md with the version of Cargo.toml; every scenario opens /doc
 # over HTTP with and without a login.
 #
+# The pages of the tasks are made in the browser, so the HTML has none of them: the script
+# creates tasks as a device does (`POST /sync`, design/sync.md) and reads them in the
+# backup (`GET /settings/backup.json`). Every scenario checks that the pages stay empty.
+#
 # The kube scenario also logs in, changes the password, writes a task, sends
 # rejected input and logs out, and then searches the logs (before and after the
 # restart) for every password, session token, hash and task text it used. A finding names the kind of value, never the value.
@@ -41,8 +45,8 @@
 # docker compose, podman-compose, docker-compose) works.
 #
 # Isolation: throwaway passwords and an env file live in a `mktemp -d` directory,
-# never the project .env. Host ports 38000 (compose), 38001 (kube) and 38002
-# (run) are used, not 3000. Everything the script creates (pod, containers, volumes,
+# never the project .env. Host ports 28000 (compose), 28001 (kube) and 28002
+# (run) are used, not 3000: below 32768, where Linux takes the ports of outgoing connections. Everything the script creates (pod, containers, volumes,
 # the stopped container used to list the image filesystem) is removed by the EXIT
 # trap. A scenario refuses to start when resources with the names it uses already
 # exist, so it never touches something that is not its own.
@@ -58,9 +62,9 @@ cd "$ROOT"
 IMAGE="localhost/bocka:dev"
 SKIP_BUILD=0
 ONLY=""
-COMPOSE_PORT=38000
-KUBE_PORT=38001
-RUN_PORT=38002
+COMPOSE_PORT=28000
+KUBE_PORT=28001
+RUN_PORT=28002
 KUBE_POD="bocka-pod"
 KUBE_APP="bocka-pod-app"
 KUBE_VOLUME="bocka-file"
@@ -195,10 +199,29 @@ volume_checks() {
     pass DP001-A2 "$1: the volume holds only bocka.redb, mode 0600, owner 10001"
   else fail DP001-A2 "$1: expected only bocka.redb with -rw------- of 10001 in the volume, found: $(tr '\n' ' ' <<<"$list")"; fi
 }
-# page BASE TOKEN: the page with all tasks.
-page() { curl -s --max-time 20 -H "Cookie: session=$2" "$1/?view=all"; }
-# has_task BASE TOKEN TITLE: the page of all tasks shows a task with this title.
-has_task() { page "$1" "$2" | grep -F -e "$3" >/dev/null; }
+# has_task BASE TOKEN TITLE: the backup, which needs the session, has a task with this title.
+has_task() {
+  curl -s --max-time 20 -H "Cookie: session=$2" "$1/settings/backup.json" >"$WORK/backup.json" || true
+  grep -qE "\"title\": *\"$3\"" "$WORK/backup.json"
+}
+# private_pages WHERE BASE TOKEN TITLE: with the session the pages answer 200, may not be
+# stored, are made in the browser and have no text of the task TITLE, which exists. Without
+# it they lead to /login.
+private_pages() {
+  local where="$1" base="$2" token="$3" title="$4" path t bad=""
+  has_task "$base" "$token" "$title" || bad+=" no task $title to look for;"
+  for path in / '/?view=all' /settings /templates; do
+    t="$(curl -s -D "$WORK/page.hdr" -o "$WORK/page.html" -w '%{http_code}' --max-time 20 -H "Cookie: session=$token" "$base$path" || true)"
+    [ "$t" = 200 ] || bad+=" $path gave $t;"
+    tr -d '\r' <"$WORK/page.hdr" | grep -qix 'cache-control: private, no-store' || bad+=" $path is not private, no-store;"
+    grep -q '<html[^>]* data-sync' "$WORK/page.html" || bad+=" $path is not a page of the app;"
+    ! grep -qF -e "$title" "$WORK/page.html" || bad+=" $path has the title of a task;"
+    t="$(get_status "$base" "$path")"
+    case "$t" in "3"??" /login") ;; *) bad+=" $path without a session gave '$t';" ;; esac
+  done
+  [ -z "$bad" ] && pass APP010-A1 "$where: /, /settings and /templates have no task, are private, no-store and need the session" \
+    || fail APP010-A1 "$where:$bad"
+}
 # still_there WHERE BASE TOKEN: the setup, the session and the task are still there.
 still_there() {
   local t
@@ -226,14 +249,41 @@ http_setup() { # base
     || { echo "setup did not redirect to /: $(head -3 <<<"$hdr" | tr '\r\n' '  ')" >&2; return 1; }
   tr -d '\r' <<<"$hdr" | sed -n 's/^[Ss]et-[Cc]ookie: session=\([^;]*\).*/\1/p' | head -1
 }
-http_create_task() { # base token title
-  local base="$1" token="$2" html action
-  html="$(curl -s --max-time 20 -H "Cookie: session=$token" "$base/")"
-  action="$(grep -o '/api/create_task[0-9A-Za-z_]*' <<<"$html" | head -1)"
-  [ -n "$action" ] || { echo "no create_task form on /" >&2; return 1; }
-  curl -s -o /dev/null --max-time 20 -H "Origin: $base" -H 'Accept: text/html' \
-    -H "Cookie: session=$token" --data-urlencode "title=$3" --data-urlencode 'due_date=' \
-    --data-urlencode 'start_date=' --data-urlencode 'view=all' "$base$action"
+# sync_post BASE TOKEN VERSION DEVICE FILE CURSOR OPS: one request of a device; FILE and
+# CURSOR are JSON. The answer is in sync.json; prints its status.
+sync_post() {
+  curl -s -o "$WORK/sync.json" -w '%{http_code}' --max-time 20 -H "Origin: $1" -H 'Content-Type: application/json' \
+    -H "Cookie: session=$2" --data-binary "{\"version\":\"$3\",\"device\":\"$4\",\"file\":$5,\"cursor\":$6,\"done\":0,\"now\":$(date +%s%6N),\"zone\":\"UTC\",\"ops\":[$7]}" \
+    "$1/sync" || true
+}
+# sync_change BASE TOKEN OP: a new device gets everything and then sends the change OP, the
+# JSON of src/sync/op.rs. Succeeds if the server made the change; sync.json has its answer.
+sync_change() {
+  local device file cursor op code
+  device="$(cat /proc/sys/kernel/random/uuid)"
+  code="$(sync_post "$1" "$2" "$APP_VERSION" "$device" null null "")"
+  file="$(grep -oE '"file":"[^"]+"' "$WORK/sync.json" | head -1 | cut -d: -f2 || true)"
+  cursor="$(grep -oE '"cursor":\{[^}]*\}' "$WORK/sync.json" | head -1 | cut -d: -f2- || true)"
+  [ "$code" = 200 ] && [ -n "$file" ] && [ -n "$cursor" ] || { echo "the first sync gave $code"; return 1; }
+  op="$(sed 's/[\\"]/\\&/g' <<<"$3")"
+  code="$(sync_post "$1" "$2" "$APP_VERSION" "$device" "$file" "$cursor" \
+    "{\"seq\":1,\"at\":$(date +%s%6N),\"zone\":\"UTC\",\"seed\":\"$(cat /proc/sys/kernel/random/uuid)\",\"op\":\"$op\"}")"
+  [ "$code" = 200 ] && grep -qF '"done":1,"refused":[]' "$WORK/sync.json" && return 0
+  echo "the change was not made: $code $(grep -oE '"done":[0-9]+,"refused":\[[^]]*\]' "$WORK/sync.json" || true)"
+  return 1
+}
+# create_task_op TITLE: the change that creates a task.
+create_task_op() { printf '{"CreateTask":{"title":"%s","due_date":"","start_date":"","view":"all"}}' "$1"; }
+http_create_task() { sync_change "$1" "$2" "$(create_task_op "$3")"; } # base token title
+# version_checks WHERE BASE TOKEN: the app has the version of the checkout: it only syncs with
+# devices of its own version.
+version_checks() {
+  local device t other
+  device="$(cat /proc/sys/kernel/random/uuid)"
+  t="$(sync_post "$2" "$3" "$APP_VERSION" "$device" null null "")"
+  other="$(sync_post "$2" "$3" "0.0.0-other" "$device" null null "")"
+  [ "$t $other" = "200 409" ] && pass APP010 "$1: /sync takes version $APP_VERSION and refuses another" \
+    || fail APP010 "$1: /sync gave $t to version $APP_VERSION and $other to another, expected 200 and 409"
 }
 
 # ---- log search (AU002-A5, AU006-A6, AU007-A5) -----------------------------
@@ -282,15 +332,33 @@ remember_password_hash() {
 remember_push_key() {
   remember "private push key" "$(data_file "$KUBE_VOLUME" | grep -aoE '"private":"[^"]+"' | head -1 | cut -d'"' -f4 || true)"
 }
-# form BASE PAGE FUNCTION TOKEN FIELD=VALUE...: posts to the form action of FUNCTION
-# on PAGE as the browser does; prints the path it redirects to. NEW_TOKEN_FILE gets
-# the new session token, if the answer sets one.
+# function_path BASE TOKEN NAME: the address of a server function. It ends in a number made by
+# the build, which the delivered WebAssembly file has. Digits that follow it there by chance
+# are cut off one by one, until the address exists: a GET is then not allowed (405).
+function_path() {
+  local wasm path i
+  if [ ! -s "$WORK/app.wasm" ]; then
+    wasm="$(curl -s --max-time 20 "$1/login" | grep -o '/pkg/[^"]*\.wasm' | head -1 || true)"
+    [ -z "$wasm" ] || curl -sf --max-time 60 --compressed -o "$WORK/app.wasm" "$1$wasm" || true
+  fi
+  path="$(LC_ALL=C grep -oa "/api/$3[0-9][0-9]*" "$WORK/app.wasm" 2>/dev/null | head -1 || true)"
+  for ((i = 0; i < 8 && ${#path} > 0; i++)); do
+    [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H "Cookie: session=$2" "$1$path" || true)" = 405 ] && { echo "$path"; return 0; }
+    path="${path%?}"
+  done
+}
+# form BASE FUNCTION TOKEN FIELD=VALUE...: posts to a server function as a form of the
+# browser does; prints the path it redirects to. NEW_TOKEN_FILE gets the new session token,
+# if the answer sets one. The login form is in the HTML of its page.
 NEW_TOKEN_FILE="$WORK/new-token"
 form() {
-  local base="$1" page="$2" name="$3" token="$4" action f args=()
-  shift 4
-  action="$(curl -s --max-time 20 -H "Cookie: session=$token" "$base$page" | grep -o "/api/${name}[0-9][0-9]*" | head -1 || true)"
-  [ -n "$action" ] || { echo "no $name form on $page"; return 0; }
+  local base="$1" name="$2" token="$3" action f args=()
+  shift 3
+  : >"$NEW_TOKEN_FILE"
+  if [ "$name" = login ]; then
+    action="$(curl -s --max-time 20 "$base/login" | grep -o "/api/login[0-9][0-9]*" | head -1 || true)"
+  else action="$(function_path "$base" "$token" "$name")"; fi
+  [ -n "$action" ] || { echo "no address of $name"; return 0; }
   for f in "$@"; do args+=(--data-urlencode "$f"); done
   curl -s -D "$WORK/form.hdr" -o /dev/null --max-time 30 -X POST -H "Origin: $base" -H 'Accept: text/html' \
     -H "Cookie: session=$token" "${args[@]}" "$base$action" || true
@@ -303,28 +371,25 @@ answered() {
   # shellcheck disable=SC2254
   case "$4" in $3) pass "$1" "$2" ;; *) fail "$1" "$2: led to '$4', expected '$3'" ;; esac
 }
-# save_description BASE TOKEN TASK TEXT: the detail dialog's save function. It is in
-# no form, so its path is read from the WebAssembly file. Digits that follow the path
-# there by chance are cut off one by one.
+# save_description BASE TOKEN TITLE TEXT: a device describes the task TITLE; the text is then
+# in the data file. The handle of the task is in the answer that sync.json still has.
 save_description() {
-  local base="$1" token="$2" wasm action i
-  wasm="$(curl -s --max-time 20 "$base/login" | grep -o '/pkg/[^"]*\.wasm' | head -1 || true)"
-  curl -s --max-time 60 -o "$WORK/app.wasm" "$base$wasm" || true
-  action="$(LC_ALL=C grep -oa '/api/update_task_description[0-9][0-9]*' "$WORK/app.wasm" | head -1 || true)"
-  for ((i = 0; i < 5; i++)); do
-    curl -s -o /dev/null --max-time 20 -H "Origin: $base" -H 'Accept: application/json' -H "Cookie: session=$token" \
-      --data-urlencode "task=$3" --data-urlencode "description=$4" "$base$action" || true
-    in_data "$KUBE_VOLUME" "\"$4\"" && return 0
-    action="${action%?}"
-  done
-  echo "the description is not in the data file (path $action, task $3)"
-  return 1
+  local task
+  task="$(grep -oE "\"table\":\"tasks\",\"key\":\"[0-9a-f-]{36}\",\"text\":\"\{[^}]*$3" "$WORK/sync.json" | tail -1 | cut -d'"' -f8 || true)"
+  [ -n "$task" ] || { echo "the answer has no task with the title"; return 1; }
+  sync_change "$1" "$2" "{\"UpdateTaskDescription\":{\"task\":\"$task\",\"description\":\"$4\"}}" || return 1
+  in_data "$KUBE_VOLUME" "$4" || { echo "the description is not in the data file"; return 1; }
+}
+# is_refused BASE TOKEN OP: a device sends a change that the rules don't allow.
+is_refused() {
+  ! sync_change "$1" "$2" "$3" >/dev/null || { echo "the change was made"; return 1; }
+  grep -qE '"done":1,"refused":\[\{"seq":1,"code":"[a-z_]+"\}\]' "$WORK/sync.json"
 }
 # use_app BASE TOKEN: everything that handles a secret or the owner's text, with the
 # session TOKEN of the setup. Two wrong passwords, far below the login limit (10).
 use_app() {
-  local base="$1" token="$2" to task title description rejected wrong wrong_current
-  wrong="$(rand)"; wrong_current="$(rand)"; title="title$(rand)"; description="description$(rand)"; rejected="rejected$(rand)"
+  local base="$1" token="$2" to title synced description rejected wrong wrong_current
+  wrong="$(rand)"; wrong_current="$(rand)"; title="title$(rand)"; synced="synced$(rand)"; description="description$(rand)"; rejected="rejected$(rand)"
   remember "owner password" "$PASSWORD"
   remember "wrong login password" "$wrong"
   remember "wrong current password" "$wrong_current"
@@ -332,6 +397,7 @@ use_app() {
   # shellcheck disable=SC2016
   remember "argon2 hash" '$argon2'
   remember "task title" "$title"
+  remember "task title of a device" "$synced"
   remember "task description" "$description"
   remember "rejected input" "$rejected"
   remember_password_hash "first password digest"
@@ -339,30 +405,36 @@ use_app() {
   remember_session "setup session" "$token"
 
   answered AU002-A5 "log search: a login with a wrong password is refused" '/login?error=invalid' \
-    "$(form "$base" /login login '' username=owner "password=$wrong")"
-  answered AU002-A5 "log search: login" / "$(form "$base" /login login '' username=owner "password=$PASSWORD")"
+    "$(form "$base" login '' username=owner "password=$wrong")"
+  answered AU002-A5 "log search: login" / "$(form "$base" login '' username=owner "password=$PASSWORD")"
   token="$(cat "$NEW_TOKEN_FILE")"
   remember_session "login session" "$token"
   answered AU007-A5 "log search: a password change with a wrong current password is refused" '/settings?error=current_wrong' \
-    "$(form "$base" /settings change_password "$token" username=owner "current=$wrong_current" "password=$NEW_PASSWORD" "repeat=$NEW_PASSWORD")"
+    "$(form "$base" change_password "$token" username=owner "current=$wrong_current" "password=$NEW_PASSWORD" "repeat=$NEW_PASSWORD")"
   answered AU007-A5 "log search: password change" '/settings?notice=password_changed' \
-    "$(form "$base" /settings change_password "$token" username=owner "current=$PASSWORD" "password=$NEW_PASSWORD" "repeat=$NEW_PASSWORD")"
+    "$(form "$base" change_password "$token" username=owner "current=$PASSWORD" "password=$NEW_PASSWORD" "repeat=$NEW_PASSWORD")"
   token="$(cat "$NEW_TOKEN_FILE")"
   remember_session "changed session" "$token"
   remember_password_hash "second password digest"
 
   answered AU002-A5 "log search: create a task" '/?view=all' \
-    "$(form "$base" / create_task "$token" "title=$title" due_date= start_date= view=all)"
-  # The handle is in the id of the title button.
-  task="$(page "$base" "$token" | grep -oE "id=\"task-title-[0-9a-f-]{36}\"[^>]*>[^<]*(<[^>]*>)*$title" | tail -1 | sed -E 's/^id="task-title-([0-9a-f-]{36})".*/\1/' || true)"
-  check AU002-A5 "log search: save a description" save_description "$base" "$token" "$task" "$description"
+    "$(form "$base" create_task "$token" "title=$title" due_date= start_date= view=all)"
+  check AU002-A5 "log search: a device creates a task" http_create_task "$base" "$token" "$synced"
+  check AU002-A5 "log search: a device saves a description" save_description "$base" "$token" "$synced" "$description"
+  private_pages kube "$base" "$token" "$synced"
+  check AU002-A5 "log search: both tasks are in the backup" bash -c "grep -q '$title' '$WORK/backup.json' && grep -q '$synced' '$WORK/backup.json'"
   # Longer than a title may be, and a backup file that is not JSON.
-  to="$(form "$base" / create_task "$token" "title=$rejected$(printf 'x%.0s' {1..300})" "due_date=$rejected" start_date= view=all)"
+  to="$(form "$base" create_task "$token" "title=$rejected$(printf 'x%.0s' {1..300})" "due_date=$rejected" start_date= view=all)"
   answered AU002-A5 "log search: an invalid task is refused" '/?view=all&error=*' "$to"
+  check AU002-A5 "log search: an invalid task of a device is refused" is_refused "$base" "$token" \
+    "$(create_task_op "$rejected$(printf 'x%.0s' {1..300})")"
+  to="$(sync_post "$base" "$token" "$APP_VERSION" "$rejected" null null "\"$rejected\"")"
+  [ "$to" = 400 ] && pass AU002-A5 "log search: a malformed request of a device is refused" \
+    || fail AU002-A5 "log search: a malformed request to /sync gave $to, expected 400"
   to="$(curl -s -o /dev/null -w '%{redirect_url}' --max-time 30 -H "Origin: $base" -H "Cookie: session=$token" \
     -F "password=$NEW_PASSWORD" -F "file={\"$rejected\": $rejected;filename=backup.json" "$base/settings/restore" || true)"
   answered AU002-A5 "log search: an invalid backup file is refused" '/settings?error=*' "${to#"$base"}"
-  answered AU002-A5 "log search: logout" /login "$(form "$base" /settings logout "$token" endpoint=)"
+  answered AU002-A5 "log search: logout" /login "$(form "$base" logout "$token" endpoint=)"
 }
 # save_logs RUN: keeps the log of the app; waits for the app's last line.
 save_logs() {
@@ -389,6 +461,8 @@ search_logs() {
   done
   check AU007-A5 "app log 1 has the lines of setup and password change" has_lines "$WORK/app.1.log" \
     "setup completed" "password change refused (current_wrong)" "password changed"
+  check AU002-A5 "app log 1 has the lines of the sync" has_lines "$WORK/app.1.log" \
+    "sync: made=1 older=0 refused=0" "sync: change refused: code=" "sync refused: malformed request"
   while IFS=$'\t' read -r kind value; do
     n=$((n + 1))
     { cat "$WORK/app.1.log"; printf 'planted: "%s".\n' "$value"; } >"$WORK/planted.log"
@@ -675,9 +749,10 @@ kube_checks() {
   if token="$(http_setup "$base")" && [ -n "$token" ]; then pass DP001-A6 "setup completed over HTTP (form action + Origin)"
   else fail DP001-A6 "setup over HTTP failed"; return; fi
   guide_http_checks kube "$base" "$token"
-  http_create_task "$base" "$token" smoke-task || true
-  check DP001-A6 "task created over HTTP is on the page" has_task "$base" "$token" smoke-task
-  check DP001-A6 "task created over HTTP is in the data file of the volume" in_data "$KUBE_VOLUME" '"smoke-task"'
+  version_checks kube "$base" "$token"
+  check DP001-A6 "kube: a device creates a task with /sync" http_create_task "$base" "$token" smoke-task
+  check DP001-A6 "the task is in the backup" has_task "$base" "$token" smoke-task
+  check DP001-A6 "the task is in the data file of the volume" in_data "$KUBE_VOLUME" '"smoke-task"'
   t="$(get_status "$base" /)"
   case "$t" in *"/setup") fail DP001-A6 "after setup GET / still redirects to /setup ($t)" ;; *) pass DP001-A6 "after setup GET / does not redirect to /setup ($t)" ;; esac
 
@@ -700,14 +775,14 @@ kube_checks() {
   # A second log after the restart (the throttle counts 3 failures by now, of 10).
   t="$(rand)"; remember "wrong login password 2" "$t"
   answered AU002-A5 "log search: a wrong login after the restart is refused" '/login?error=invalid' \
-    "$(form "$base" /login login '' username=owner "password=$t")"
+    "$(form "$base" login '' username=owner "password=$t")"
   answered AU002-A5 "log search: login after the restart" / \
-    "$(form "$base" /login login '' username=owner "password=$NEW_PASSWORD")"
+    "$(form "$base" login '' username=owner "password=$NEW_PASSWORD")"
   token="$(cat "$NEW_TOKEN_FILE")"
   remember_session "session after the restart" "$token"
   check DP001-A6 "task survives the restart" has_task "$base" "$token" smoke-task
   answered AU002-A5 "log search: logout after the restart" /login \
-    "$(form "$base" /settings logout "$token" endpoint=)"
+    "$(form "$base" logout "$token" endpoint=)"
 
   # reset-password through exec
   if out="$(podman exec "$KUBE_APP" bocka reset-password 2>&1)" && grep -q 'Password cleared' <<<"$out"; then
@@ -778,8 +853,10 @@ compose_checks() {
   if token="$(http_setup "$base")" && [ -n "$token" ]; then pass DP001-A6 "setup completed over HTTP"
   else fail DP001-A6 "setup over HTTP failed"; return; fi
   guide_http_checks compose "$base" "$token"
-  http_create_task "$base" "$token" smoke-task || true
-  check DP001-A6 "task created over HTTP is on the page" has_task "$base" "$token" smoke-task
+  version_checks compose "$base" "$token"
+  check DP001-A6 "compose: a device creates a task with /sync" http_create_task "$base" "$token" smoke-task
+  check DP001-A6 "the task is in the backup" has_task "$base" "$token" smoke-task
+  private_pages compose "$base" "$token" smoke-task
 
   compose down >"$WORK/c2.log" 2>&1 || true
   [ -z "$(compose_container app)" ] && pass DP001-A6 "compose down removed the container" || fail DP001-A6 "the container is still there after compose down"
@@ -843,8 +920,10 @@ run_checks() {
   if token="$(http_setup "$base")" && [ -n "$token" ]; then pass DP001-A6 "run: setup completed over HTTP"
   else fail DP001-A6 "run: setup over HTTP failed"; return; fi
   guide_http_checks run "$base" "$token"
-  http_create_task "$base" "$token" smoke-task || true
-  check DP001-A6 "run: task created over HTTP is on the page" has_task "$base" "$token" smoke-task
+  version_checks run "$base" "$token"
+  check DP001-A6 "run: a device creates a task with /sync" http_create_task "$base" "$token" smoke-task
+  check DP001-A6 "run: the task is in the backup" has_task "$base" "$token" smoke-task
+  private_pages run "$base" "$token" smoke-task
 
   # Killed right after the change: what the app has answered must be in the file.
   podman kill "$RUN_CTR" >/dev/null 2>&1 || true

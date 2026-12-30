@@ -44,3 +44,5 @@ With Docker, write `docker` instead of `podman`. Open http://localhost:3000 and 
 A backup from a Bocka with a server can be restored in one without, and the other way around. Download it under **Settings → Backup**, and choose it under **Settings → Restore** in the other.
 
 If you turn on `LOCAL_ONLY` for a Bocka that already has tasks on the server, it does not start, because those tasks would no longer be shown. Its log says what to do.
+
+If you change a Bocka without stored data to one with, at the same address, your browser still has its tasks. Bocka then asks what to do with them. Press **Download backup**, then **Use the server's data**, and restore the backup in the settings.

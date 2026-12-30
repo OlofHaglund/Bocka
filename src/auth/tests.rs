@@ -11,6 +11,7 @@
 //! [`while_checking`] has what changes during a password check, and [`stored_records`] the
 //! records in the storage: together or not at all, unreadable ones, limits.
 //! [`origin_guard`] checks that every state-changing endpoint has the `Origin` check.
+//! [`sync`] has `POST /sync` and the pages for a browser that works on a copy (APP010).
 //!
 //! Time travel: stored timestamps of sessions and attempts are moved back
 //! ([`time_travel`]). "Not hashed" checks use the verification counter of the
@@ -29,6 +30,7 @@ mod origin_guard;
 mod sessions;
 mod setup;
 mod stored_records;
+mod sync;
 mod while_checking;
 
 use std::sync::Arc;

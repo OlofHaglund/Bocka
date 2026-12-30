@@ -172,7 +172,8 @@ pub(super) async fn seed_task_templates(storage: &Storage, n: i64) {
     };
     change(storage, move |book| {
         for i in 1..=n {
-            book.task_templates.insert(&new_handle().unwrap(), make(i));
+            book.task_templates
+                .insert(&new_handle("test", "").unwrap(), make(i));
         }
     })
     .await;
@@ -191,7 +192,8 @@ pub(super) async fn seed_event_templates(storage: &Storage, n: i64) {
     };
     change(storage, move |book| {
         for i in 1..=n {
-            book.event_templates.insert(&new_handle().unwrap(), make(i));
+            book.event_templates
+                .insert(&new_handle("test", "").unwrap(), make(i));
         }
     })
     .await;
@@ -226,7 +228,7 @@ pub(super) async fn tags_at(storage: &Storage, n: i64, prefix: &'static str, at:
                 created_at: at,
                 pinned_at: None,
             };
-            book.tags.insert(&new_handle().unwrap(), tag);
+            book.tags.insert(&new_handle("test", "").unwrap(), tag);
         }
     })
     .await;

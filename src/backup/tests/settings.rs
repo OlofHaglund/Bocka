@@ -38,7 +38,7 @@ async fn page(
 /// Eight sections in order, the gear link is current, the download link, the restore
 /// form with its warning, headers `private, no-store`.
 #[tokio::test]
-async fn the_page_has_eight_sections_in_order() {
+async fn the_page_has_its_sections_in_order() {
     let storage = Storage::in_memory();
     let (router, token) = owner(&storage).await;
     let reply = page(&router, &token, "").await;
@@ -58,6 +58,7 @@ async fn the_page_has_eight_sections_in_order() {
             .unwrap_or_else(|| panic!("{needle} missing"))
     };
     let order = [
+        at(">Where your tasks are<"),
         at(">Backup<"),
         at(">Restore<"),
         at(">Change password<"),
@@ -69,9 +70,9 @@ async fn the_page_has_eight_sections_in_order() {
     ];
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
     assert!(html.contains("Download all tasks, tags, views and events as a JSON file."));
-    let download = tag_with(html, "href=\"/settings/backup.json\"").unwrap();
-    assert!(download.contains("download"), "{download}");
-    assert!(html.contains("Download backup"));
+    // The browser makes the file from its copy, so it also works without a connection.
+    assert!(html.contains("<button type=\"button\">Download backup</button>"));
+    assert!(!html.contains("/settings/backup.json"));
     assert!(
         html.contains("action=\"/settings/restore\""),
         "restore form"
@@ -374,8 +375,7 @@ async fn change_password_checks_still_hold() {
     );
 }
 
-/// APP004: the page has a "Log out" button posting to `logout`; pressing it ends only
-/// this session, the old cookie is unauthenticated everywhere and `/` goes to
+/// APP004: the page has a "Log out" button; what it sends to `logout` ends only this session, the old cookie is unauthenticated everywhere and `/` goes to
 /// `/login`; other sessions keep working.
 #[tokio::test]
 async fn logout_ends_only_this_session() {
@@ -383,11 +383,8 @@ async fn logout_ends_only_this_session() {
     let (router, token) = owner(&storage).await;
     let other = new_session(&storage).await.token;
     let html = page(&router, &token, "").await.body;
-    let form = html.find(Logout::PATH).expect("logout form action");
-    let button = html[form..]
-        .find("Log out")
-        .expect("Log out button after the action");
-    assert!(button < 600, "button belongs to the form");
+    // Sent by the script (APP010), as `settings_page_shows_logout_others_and_its_notice` checks.
+    assert!(html.contains(">Log out<"));
     let reply = send(&router, Call::post(Logout::PATH, "").session(&token)).await;
     assert!(redirects_to(&reply, "/login"), "{}", reply.location());
     let cleared = reply

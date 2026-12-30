@@ -777,7 +777,7 @@ fn add_completed(owner: &mut Steps, at: i64, offsets: &[i64]) {
                 completed_at: Some((at + offset) * SECOND),
                 ..Task::default()
             };
-            book.tasks.insert(&new_handle().unwrap(), task);
+            book.tasks.insert(&new_handle("test", "").unwrap(), task);
         }
     });
 }

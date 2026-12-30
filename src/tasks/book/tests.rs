@@ -7,8 +7,8 @@
 //! [`planning`] (views, events, templates, and renaming and deleting tags at the limits;
 //! [`forms`] has their request values), [`reminders`] (also notifications and the owner's time
 //! zone), [`backup`] (the backup file and its restore), [`zones`] (time zones), [`stored`]
-//! (the text of the records) and [`saving`] (what is saved and when). [`world`] makes random
-//! data.
+//! (the text of the records), [`saving`] (what is saved and when) and [`syncing`] (long random
+//! sequences on several devices that sync). [`world`] makes random data.
 
 mod backup;
 mod forms;
@@ -19,6 +19,7 @@ mod planning;
 mod reminders;
 mod saving;
 mod stored;
+mod syncing;
 mod undoing;
 mod world;
 mod zones;

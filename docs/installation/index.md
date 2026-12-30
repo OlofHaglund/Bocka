@@ -28,7 +28,7 @@ Bocka limits failed logins by itself. If your reverse proxy can also limit the n
 
 ## Good to know
 
-- **Short breaks:** While you restart or upgrade it, it can't be reached.
+- **Short breaks:** While you restart or upgrade it, open devices go on working and send their changes afterwards. Reload Bocka on them after an upgrade.
 - **Notifications** are sent through the service of your browser: Google, Mozilla, Apple or Microsoft. The content is encrypted, but they can see your server's address and when a notification is sent, and how big it is. Your server must be able to reach them over HTTPS. Browsers that use another service can't get notifications.
 - **No shell:** the container has no shell, so you can't log in to it to look around. Use the container's logs. You can still run Bocka's own commands, such as `bocka reset-password`.
 

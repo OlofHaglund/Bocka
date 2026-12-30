@@ -1,5 +1,5 @@
-//! The service worker of a Bocka without a server, `public/sw-local.js` (APP010,
-//! `design/local-first.md` "Local only, as built"): it stores the app's own files and nothing
+//! The service worker `public/sw-local.js` (APP010, `design/local-first.md` "Local only, as
+//! built"), which `sw.js` includes when there is a server (`design/sync.md`): it stores the app's own files and nothing
 //! else (APP010-A1, A3). Checked by reading its source, as in [`super::pwa`]; what it does is
 //! tested by `scripts/browser-test.py --local`.
 
@@ -49,17 +49,23 @@ fn only_files_of_the_app_are_stored() {
             "if(url.origin===self.location.origin&&url.pathname.startsWith('/pkg/'))\
              files.add(url.pathname);",
             "caches.open(CACHE)",
-            "cache.addAll([...files].map((path)=>newRequest(path,{cache:'no-cache'})))",
+            "constfresh=awaitPromise.all([...files].map(async(path)=>{\
+             constanswer=awaitfetch(newRequest(path,{cache:'no-cache'}));",
+            // Without a session the server leads to the login page, which is not stored.
+            "if(!answer.ok||answer.redirected)thrownewError(path);",
+            // All have arrived and are good before the first one is stored.
+            "return[path,answer];}));",
+            "for(const[path,answer]offresh)awaitcache.put(path,answer);",
             // What this version doesn't use any more goes.
             "if(!files.has(newURL(stored.url).pathname))awaitcache.delete(stored);",
         ],
     );
-    for once in [".addAll(", "files.add(", "newSet("] {
+    for once in [".put(", "files.add(", "newSet("] {
         assert_eq!(code.matches(once).count(), 1, "{once}");
     }
     for other in [
-        ".put(",
-        "cache.add(",
+        "cache.add",
+        "caches.put",
         ".clone(",
         "['put']",
         "['add']",
@@ -79,11 +85,12 @@ fn only_files_of_the_app_are_stored() {
     assert!(!code.contains("indexedDB"));
     // An answer is only passed on, never kept.
     let answer = part(&code, "asyncfunctionanswer(");
-    assert!(!answer.contains("cache.add") && !answer.contains("cache.delete"));
+    assert!(!answer.contains("cache.put") && !answer.contains("cache.delete"));
 }
 
 /// Only stored files answer a request, and only of the app's own address: other methods and
-/// other origins are left alone, and every page is the same stored document, except the guide.
+/// other origins and the download of a backup are left alone, and every page is the same stored
+/// document, except the guide.
 #[test]
 fn other_requests_are_left_alone() {
     let code = code();
@@ -93,6 +100,7 @@ fn other_requests_are_left_alone() {
             "if(request.method!=='GET')returnnull;",
             "if(url.origin!==self.location.origin)returnnull;",
             "if(request.mode!=='navigate')returnurl.pathname;",
+            "if(url.pathname==='/settings/backup.json')returnnull;",
             "url.pathname==='/doc'||url.pathname.startsWith('/doc/');",
             "returnisGuide?OFFLINE_PAGE:HOME;",
         ],
@@ -115,14 +123,16 @@ fn other_requests_are_left_alone() {
         ],
     );
     // No request of its own but for the files, and nothing to another address.
-    assert_eq!(code.matches("fetch(").count(), 2);
+    assert_eq!(code.matches("fetch(").count(), 3);
+    assert_eq!(code.matches("fetch(request)").count(), 2);
+    assert_eq!(code.matches("respondWith(").count(), 1);
     for other in ["://", "XMLHttpRequest", "sendBeacon", "WebSocket"] {
         assert!(!code.contains(other), "{other}");
     }
 }
 
-/// Activation deletes the stores of other versions, also that of `sw.js` after a change from a
-/// server with data.
+/// Activation deletes the stores of other versions, also the one with the offline page that
+/// `sw.js` had before the sync.
 #[test]
 fn other_stores_are_deleted() {
     let code = code();
@@ -136,7 +146,7 @@ fn other_stores_are_deleted() {
     );
     assert_eq!(code.matches("caches.open(").count(), 2);
     assert_eq!(code.matches("caches.open(CACHE)").count(), 2);
-    assert!(!worker("/sw.js").contains(&"bocka-app-1".to_owned()));
+    assert!(code.contains("constCACHE='bocka-app-1';"));
 }
 
 /// There are no notifications without a server.

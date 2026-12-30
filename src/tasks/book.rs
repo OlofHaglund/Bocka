@@ -5,9 +5,13 @@
 //! server and the devices. [`read`] and [`change`] load it in a transaction of the storage;
 //! [`change`] saves the records that changed, and only if the work succeeded.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use serde::{Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
 
 use super::{
     error::TaskError,
@@ -52,17 +56,17 @@ pub struct Records<R: 'static> {
     table: &'static Table<R>,
     /// The records as they are now.
     rows: BTreeMap<String, R>,
-    /// The handles of added, changed and removed records.
-    changed: BTreeSet<String>,
+    /// Added, changed and removed records as they were before; `None` for an added one.
+    before: BTreeMap<String, Option<R>>,
 }
 
-impl<R: Serialize + DeserializeOwned> Records<R> {
+impl<R: Clone + Serialize + DeserializeOwned> Records<R> {
     /// No records, whatever is stored.
     fn empty(table: &'static Table<R>) -> Self {
         Self {
             table,
             rows: BTreeMap::new(),
-            changed: BTreeSet::new(),
+            before: BTreeMap::new(),
         }
     }
 
@@ -71,13 +75,13 @@ impl<R: Serialize + DeserializeOwned> Records<R> {
         Ok(Self {
             table,
             rows: tx.all(table)?.into_iter().collect(),
-            changed: BTreeSet::new(),
+            before: BTreeMap::new(),
         })
     }
 
     /// Writes what changed.
     fn save(&self, tx: &mut impl Write) -> Result<(), StorageError> {
-        for id in &self.changed {
+        for id in self.before.keys() {
             match self.rows.get(id) {
                 Some(row) => tx.put(self.table, id, row)?,
                 None => {
@@ -95,22 +99,43 @@ impl<R: Serialize + DeserializeOwned> Records<R> {
 
     /// The record `id`, to change it.
     pub fn get_mut(&mut self, id: &str) -> Option<&mut R> {
-        let row = self.rows.get_mut(id)?;
-        self.changed.insert(id.to_owned());
-        Some(row)
+        self.note(id);
+        self.rows.get_mut(id)
     }
 
     /// Adds or replaces the record `id`.
     pub fn insert(&mut self, id: &str, row: R) {
-        self.changed.insert(id.to_owned());
+        self.note(id);
         self.rows.insert(id.to_owned(), row);
     }
 
     /// Removes the record `id`.
     pub fn remove(&mut self, id: &str) -> Option<R> {
-        let row = self.rows.remove(id)?;
-        self.changed.insert(id.to_owned());
-        Some(row)
+        self.note(id);
+        self.rows.remove(id)
+    }
+
+    /// Remembers the record `id` as it is, before its first change.
+    fn note(&mut self, id: &str) {
+        if !self.before.contains_key(id) {
+            let row = self.rows.get(id).cloned();
+            self.before.insert(id.to_owned(), row);
+        }
+    }
+
+    /// What was touched since the last save: the handle, the record before, and as it is now.
+    #[cfg(feature = "ssr")]
+    pub(crate) fn touched(&self) -> impl Iterator<Item = (&str, Option<&R>, Option<&R>)> {
+        let now = |id: &String| self.rows.get(id);
+        self.before
+            .iter()
+            .map(move |(id, before)| (id.as_str(), before.as_ref(), now(id)))
+    }
+
+    /// The places of the touched records in the storage.
+    fn places(&self) -> impl Iterator<Item = (&'static str, String)> {
+        let table = self.table.name();
+        self.before.keys().map(move |id| (table, id.clone()))
     }
 
     /// Every handle and record, in the order of the handles.
@@ -150,7 +175,13 @@ pub struct Book {
     /// Notifications of actions that wait to be sent, by the handle of their task.
     pub notifications: Records<Notification>,
     /// The settings: one record, [`SETTINGS_ID`].
-    settings: Records<Settings>,
+    pub(crate) settings: Records<Settings>,
+    /// Changes of another device are being added (`design/sync.md`): the limits are doubled,
+    /// those per minute don't count, and a name that is taken gets a number.
+    pub(crate) is_merging: bool,
+    /// While merging: the handles that existing tags would have got as new ones, each with the
+    /// handle of the tag.
+    pub(crate) tag_aliases: Vec<(String, String)>,
 }
 
 /// The names of all tables.
@@ -163,6 +194,18 @@ pub const TABLES: [&str; 9] = [
     EVENT_TEMPLATES.name(),
     DELETED_TASKS.name(),
     NOTIFICATIONS.name(),
+    SETTINGS.name(),
+];
+
+/// The tables that every device has a copy of.
+pub const SYNCED: [&str; 8] = [
+    TASKS.name(),
+    TAGS.name(),
+    VIEWS.name(),
+    EVENTS.name(),
+    TASK_TEMPLATES.name(),
+    EVENT_TEMPLATES.name(),
+    DELETED_TASKS.name(),
     SETTINGS.name(),
 ];
 
@@ -179,6 +222,8 @@ impl Book {
             deleted_tasks: Records::empty(&DELETED_TASKS),
             notifications: Records::empty(&NOTIFICATIONS),
             settings: Records::empty(&SETTINGS),
+            is_merging: false,
+            tag_aliases: Vec::new(),
         }
     }
 
@@ -195,6 +240,8 @@ impl Book {
             deleted_tasks: Records::load(tx, &DELETED_TASKS)?,
             notifications: Records::load(tx, &NOTIFICATIONS)?,
             settings: Records::load(tx, &SETTINGS)?,
+            is_merging: false,
+            tag_aliases: Vec::new(),
         })
     }
 
@@ -209,6 +256,39 @@ impl Book {
         self.deleted_tasks.save(tx)?;
         self.notifications.save(tx)?;
         self.settings.save(tx)
+    }
+
+    /// The places of all records touched since the last save.
+    pub(crate) fn places(&self) -> Vec<(&'static str, String)> {
+        self.tasks
+            .places()
+            .chain(self.tags.places())
+            .chain(self.views.places())
+            .chain(self.events.places())
+            .chain(self.task_templates.places())
+            .chain(self.event_templates.places())
+            .chain(self.deleted_tasks.places())
+            .chain(self.notifications.places())
+            .chain(self.settings.places())
+            .collect()
+    }
+
+    /// Counts what was saved as unchanged again, to go on with the same book.
+    pub(crate) fn forget_changes(&mut self) {
+        self.tasks.before.clear();
+        self.tags.before.clear();
+        self.views.before.clear();
+        self.events.before.clear();
+        self.task_templates.before.clear();
+        self.event_templates.before.clear();
+        self.deleted_tasks.before.clear();
+        self.notifications.before.clear();
+        self.settings.before.clear();
+    }
+
+    /// How many of `count` records count towards a limit.
+    pub(crate) fn counted(&self, count: usize) -> usize {
+        if self.is_merging { count / 2 } else { count }
     }
 
     /// The settings, or their defaults.
@@ -259,7 +339,7 @@ pub async fn change<T: Send + 'static>(
         .write(|tx| {
             let mut book = Book::load(tx)?;
             let value = work(&mut book)?;
-            book.save(tx)?;
+            crate::sync::times::save(&book, tx, crate::clock::now())?;
             Ok(value)
         })
         .await
@@ -297,21 +377,81 @@ impl Moment<'_> {
     }
 }
 
-/// A new random handle: a UUID (version 4) with 122 random bits.
-pub(crate) fn new_handle() -> Result<String, TaskError> {
+thread_local! {
+    /// The handles made while a call runs in [`with_seed`].
+    static SEED: RefCell<Option<Seed>> = const { RefCell::new(None) };
+}
+
+/// What new handles are made from.
+struct Seed {
+    /// A random text.
+    text: String,
+    /// How many were made for each kind and name.
+    counts: BTreeMap<String, u32>,
+    /// All that were made.
+    made: Vec<String>,
+}
+
+/// Runs `work`, whose new handles depend only on `seed` and on what they are for. So a change
+/// made again on the server gives its records the handles they have on the device
+/// (`design/sync.md` "The queue"). Also returns the handles that were made.
+pub(crate) fn with_seed<T>(seed: &str, work: impl FnOnce() -> T) -> (T, Vec<String>) {
+    /// Ends it, also after a panic.
+    struct End;
+    impl Drop for End {
+        fn drop(&mut self) {
+            SEED.set(None);
+        }
+    }
+    SEED.set(Some(Seed {
+        text: seed.to_owned(),
+        counts: BTreeMap::new(),
+        made: Vec::new(),
+    }));
+    let _end = End;
+    let value = work();
+    let made = SEED.take().map(|seed| seed.made).unwrap_or_default();
+    (value, made)
+}
+
+/// The next 16 bytes for the seed, if there is one.
+fn seeded_bytes(kind: &str, name: &str) -> Option<[u8; 16]> {
+    SEED.with_borrow_mut(|seed| {
+        let seed = seed.as_mut()?;
+        let purpose = format!("{kind}\0{name}");
+        let count = seed.counts.entry(purpose.clone()).or_default();
+        *count += 1;
+        let hash = Sha256::digest(format!("{}\0{purpose}\0{count}", seed.text));
+        hash[..16].try_into().ok()
+    })
+}
+
+/// A new handle for a record of this `kind` and `name`: a UUID (version 4) with 122 random
+/// bits, or those of the seed ([`with_seed`]).
+pub(crate) fn new_handle(kind: &str, name: &str) -> Result<String, TaskError> {
     let mut bytes = [0u8; 16];
-    crate::random::fill(&mut bytes).map_err(|e| TaskError::Internal(format!("randomness: {e}")))?;
+    match seeded_bytes(kind, name) {
+        Some(seeded) => bytes = seeded,
+        None => crate::random::fill(&mut bytes)
+            .map_err(|e| TaskError::Internal(format!("randomness: {e}")))?,
+    }
     bytes[6] = bytes[6] & 0x0f | 0x40;
     bytes[8] = bytes[8] & 0x3f | 0x80;
     let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok(format!(
+    let handle = format!(
         "{}-{}-{}-{}-{}",
         &hex[..8],
         &hex[8..12],
         &hex[12..16],
         &hex[16..20],
         &hex[20..]
-    ))
+    );
+    SEED.with_borrow_mut(|seed| {
+        if let Some(seed) = seed {
+            seed.made.push(handle.clone());
+        }
+    });
+    Ok(handle)
 }
 
 /// `now`, or the next moment that none of `taken` has. Lists are sorted by the time of

@@ -10,7 +10,7 @@ use super::{
         records::{Tag, Task},
         zone::Zone,
     },
-    NOW,
+    Moment, NOW,
     forms::{EventValues, PlanValues, TemplateValues, ViewValues},
     moment,
     pair::{Change, Names, New, Steps, assert_same, assert_valid, forget_ended_pauses},
@@ -27,7 +27,7 @@ fn sorted<'a>(names: impl Iterator<Item = &'a String>) -> Vec<String> {
 }
 
 /// Makes the random changes of one sequence.
-struct Changes<'a> {
+pub struct Changes<'a> {
     random: &'a mut Random,
     book: Book,
     names: Names,
@@ -47,7 +47,37 @@ struct Changes<'a> {
     was_delete: bool,
 }
 
-impl Changes<'_> {
+impl<'a> Changes<'a> {
+    /// The next change of `book` at `now`. `number` is that of the change, `deletes` how many
+    /// deletes there were, and `was_delete` whether the latest change was one.
+    pub fn new(
+        random: &'a mut Random,
+        book: Book,
+        now: Moment<'_>,
+        number: usize,
+        (deletes, was_delete): (usize, bool),
+    ) -> Self {
+        let names = Names::of(&book);
+        let named = |ids: Vec<&str>| {
+            let names: Vec<String> = ids.iter().map(|id| names.name(id)).collect();
+            sorted(names.iter())
+        };
+        Self {
+            tags: sorted(book.tags.iter().map(|(_, tag)| &tag.name)),
+            events: sorted(book.events.iter().map(|(_, event)| &event.name)),
+            views: sorted(book.views.iter().map(|(_, view)| &view.name)),
+            templates: named(book.task_templates.iter().map(|(id, _)| id).collect()),
+            plans: named(book.event_templates.iter().map(|(id, _)| id).collect()),
+            names,
+            today: now.today(),
+            book,
+            number,
+            deletes,
+            was_delete,
+            random,
+        }
+    }
+
     /// The task called `name`.
     fn task(&self, name: &str) -> Option<&Task> {
         self.book.tasks.get(&self.names.id(name))
@@ -61,9 +91,9 @@ impl Changes<'_> {
         }
     }
 
-    /// A random task, or sometimes a handle that no task has.
+    /// A random task, or sometimes, and when there are none, a handle that no task has.
     fn any_task(&mut self) -> String {
-        match self.random.chance(3) {
+        match self.random.chance(3) || self.names.tasks.is_empty() {
             true => self.random.handle(),
             false => self.random.pick(&self.names.tasks).clone(),
         }
@@ -265,7 +295,7 @@ impl Changes<'_> {
     }
 
     /// A change of what the detail view shows.
-    fn of_details(&mut self) -> Change {
+    pub fn of_details(&mut self) -> Change {
         match self.random.between(0, 11) {
             0 => Change::Title(self.any_task(), self.title("typed")),
             1 => {
@@ -465,7 +495,7 @@ impl Changes<'_> {
     }
 
     /// A change or use of templates, or of a tag everywhere.
-    fn of_templates(&mut self) -> Change {
+    pub fn of_templates(&mut self) -> Change {
         let (templates, plans) = (self.templates.clone(), self.plans.clone());
         let new_or = |random: &mut Random, name| match random.chance(70) {
             true => String::new(),
@@ -550,7 +580,7 @@ impl Changes<'_> {
     }
 
     /// Any change.
-    fn next(&mut self) -> Change {
+    pub fn next(&mut self) -> Change {
         // Later the token has mostly expired.
         if self.was_delete && self.random.chance(60) {
             return Change::Undo(self.deletes - 1);
@@ -654,7 +684,7 @@ fn run_sequences(seeds: std::ops::Range<u64>, start: (&'static str, &str), is_fu
 
 /// Makes the random data one that the app can have: a rule only ends together with its task,
 /// no event is without tags and no view without a condition.
-fn tidy(book: &mut Book) {
+pub fn tidy(book: &mut Book) {
     let ids = |ids: Vec<&str>| ids.into_iter().map(str::to_owned).collect::<Vec<_>>();
     for id in ids(book.tasks.iter().map(|(id, _)| id).collect()) {
         let task = book.tasks.get_mut(&id).unwrap();
@@ -791,25 +821,13 @@ fn run_sequence(
     for number in 0..steps {
         now += pause(&mut random);
         let book = owner.book();
-        let names = Names::of(&book);
-        let named = |ids: Vec<&str>| {
-            let names: Vec<String> = ids.iter().map(|id| names.name(id)).collect();
-            sorted(names.iter())
-        };
-        let mut changes = Changes {
-            tags: sorted(book.tags.iter().map(|(_, tag)| &tag.name)),
-            events: sorted(book.events.iter().map(|(_, event)| &event.name)),
-            views: sorted(book.views.iter().map(|(_, view)| &view.name)),
-            templates: named(book.task_templates.iter().map(|(id, _)| id).collect()),
-            plans: named(book.event_templates.iter().map(|(id, _)| id).collect()),
-            names,
-            book: book.clone(),
-            today: moment(now, &calendar).today(),
+        let mut changes = Changes::new(
+            &mut random,
+            book.clone(),
+            moment(now, &calendar),
             number,
-            deletes: owner.deletes(),
-            was_delete,
-            random: &mut random,
-        };
+            (owner.deletes(), was_delete),
+        );
         // First some actions, timers and templates, so that the changes after them have
         // something to do.
         let change = match number {
@@ -902,7 +920,7 @@ pub fn add_tasks(owner: &mut Steps, count: i64, prefix: &str, completed: bool, h
                 completed_at: completed.then_some((NOW - 1800) * SECOND),
                 ..Task::default()
             };
-            book.tasks.insert(&new_handle().unwrap(), task);
+            book.tasks.insert(&new_handle("test", "").unwrap(), task);
         }
     });
 }
@@ -916,7 +934,7 @@ pub fn add_tags(owner: &mut Steps, count: i64, prefix: &str, ago: i64) {
                 created_at: (NOW - ago) * SECOND - count + i,
                 pinned_at: None,
             };
-            book.tags.insert(&new_handle().unwrap(), tag);
+            book.tags.insert(&new_handle("test", "").unwrap(), tag);
         }
     });
 }

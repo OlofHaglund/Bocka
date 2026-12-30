@@ -19,6 +19,7 @@ use super::{
     event_dialog::{EventDialog, EventDialogState},
     left_pane::{LeftPane, MenuButton, PANE_ID},
     pinning::{PinError, Pinning},
+    sync_notice::SyncNotice,
     tag_chips::TypedText,
     tag_dialogs::{TagDialog, TagDialogState},
     template_dialogs::{EventTemplateDialog, TaskTemplateDialog},
@@ -68,7 +69,10 @@ pub fn TemplatesPage() -> impl IntoView {
     let deleting = Deleting::new(refresh);
     let pinning = Pinning::new(refresh);
     let saving = TemplateSaving::new();
-    let templates = Resource::new(move || (reload.get(), saving.saved()), |_| list_templates());
+    let templates = Resource::new(
+        move || (reload.get(), saving.saved(), refresh.get()),
+        |_| list_templates(),
+    );
     let view_dialog = ViewDialogState::new(refresh);
     let tag_dialog = TagDialogState::new(refresh);
     let event_dialog = EventDialogState::new(refresh);
@@ -146,6 +150,7 @@ pub fn TemplatesPage() -> impl IntoView {
             </Transition>
             <div class="task-page settings-page templates-page">
                 <div class="pane-bar"><MenuButton menu_open=menu_open/></div>
+                <SyncNotice/>
                 <h1>"Templates"</h1>
                 <Transition fallback=|| view! { <p class="muted">"Loading templates…"</p> }>
                     {lists}

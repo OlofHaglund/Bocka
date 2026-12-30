@@ -449,7 +449,7 @@ async fn the_list_is_quick_at_the_limits() {
                 created_at: 1,
                 ..Task::default()
             };
-            book.tasks.insert(&new_handle().unwrap(), task);
+            book.tasks.insert(&new_handle("test", "").unwrap(), task);
         }
     })
     .await;

@@ -588,9 +588,9 @@ dialog.modal::backdrop { background: var(--backdrop); }
 .old-events .muted { white-space: nowrap; }
 .settings-page .warning { color: var(--error); }
 /* Without a server (APP010): the notice about the backup on the home page. */
-.backup-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
-.backup-notice span { flex: 1 1 16rem; }
-.backup-notice button { margin: 0; }
+.backup-notice, .sync-notice { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.backup-notice span, .sync-notice span { flex: 1 1 16rem; }
+.backup-notice button, .sync-notice button, .sync-notice .button-link { margin: 0; }
 /* Completed tasks in the settings (TK016). */
 .settings-page #keep-completed { display: block; min-height: 2.75rem; margin: 0.25rem 0 0.5rem; padding: 0.5rem; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 4px; }
 .completed-list summary { cursor: pointer; font-weight: 600; padding: 0.5rem 0; }

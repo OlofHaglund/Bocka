@@ -108,8 +108,9 @@ async fn broken_parents_are_refused_at_their_position() {
         "recurrence",
         rule("weekly", None, None, Some(1), None, None, "2026-11-09"),
     );
-    let mut fifty_one = vec![task(1, "parent")];
-    fifty_one.extend((0..51).map(|i| child(200 + i, &format!("kid {i}"), 1)));
+    // Twice the limit of the app (APP010).
+    let mut too_many = vec![task(1, "parent")];
+    too_many.extend((0..101).map(|i| child(200 + i, &format!("kid {i}"), 1)));
     let cases: Vec<(&str, Vec<Value>, &str, &str)> = vec![
         (
             "self",
@@ -135,7 +136,7 @@ async fn broken_parents_are_refused_at_their_position() {
             "subtask_depth",
             "tasks[0]",
         ),
-        ("51", fifty_one, "subtask_limit", "tasks[51]"),
+        ("101", too_many, "subtask_limit", "tasks[101]"),
         (
             "recurring",
             vec![task(1, "parent"), recurring_kid],

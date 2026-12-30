@@ -12,7 +12,7 @@ the team unless marked otherwise.
 - **Server:** one `redb` file. `Storage::read` sees one unchanging state;
   `Storage::write` saves everything or nothing, also after an error or a panic, and runs
   one at a time. That replaces the Postgres locks.
-- **Device (not built):** in one IndexedDB transaction, read the tables into a `Memory`,
+- **Device:** in one IndexedDB transaction, read the tables into a `Memory`,
   run the logic, and write its changes only if it succeeded. This avoids two traps the test
   found: IndexedDB saves a transaction the code left halfway, and refuses to go on after
   waiting for something else.
@@ -124,14 +124,15 @@ Chosen by the team (2026-12-30), so that the pages work the same with and withou
 - **The protocol of the server function decides where it is answered:** in the browser,
   `Asks`, `Changes` and `Submits` run the call on the device when the page was made for that,
   and send it to the server otherwise. A call without a version for the device doesn't
-  compile.
+  compile, nor does a changing one that is missing in `Op`, which the queue needs
+  ([sync.md](sync.md) "The queue").
 - An error is only its code in both cases, so the pages show the same texts.
 - The functions for push notifications have no version for the device: they need a server.
 
 ## On a device
 
-`src/device/`, in use with `LOCAL_ONLY=true` (what the app then looks like:
-[local-first.md](local-first.md), "Local only, as built").
+`src/device/`: all data with `LOCAL_ONLY=true` ([local-first.md](local-first.md), "Local only,
+as built"), otherwise a copy of the server's ([sync.md](sync.md)).
 
 - **One IndexedDB store** (`records` in the database `bocka`) has the text of every record
   under `[table, key]`, the same text as on the server. A new table needs no new version of
@@ -142,8 +143,9 @@ Chosen by the team (2026-12-30), so that the pages work the same with and withou
 - **The version of the records** is stored with the first change. Data of a newer version is
   refused, not changed.
 - **Days and time zones** come from the browser, so the time zone data isn't in the download.
-- **The page is made in the browser.** The server sends the same empty document, marked with
-  `data-local`, for every page and has no data, no login and no server functions.
+- **The page is made in the browser.** The server sends the same empty document for every page,
+  marked with `data-local` without a server's data (then there is no login and there are no
+  server functions) or `data-sync` with it.
 - **Download:** the rules and backup make the WebAssembly file 4.1 MB instead of 3.2 MB
   (compressed: 1.55 instead of 1.21 MB), measured with the release build on 2026-12-30.
 - **Speed** with 2,000 tasks (the limit), 450 of them open, in Firefox on a fast computer: the

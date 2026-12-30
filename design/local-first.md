@@ -1,6 +1,6 @@
-# Local-first (draft)
+# Local-first
 
-**A draft from December 2026. Steps 1 to 3 are built and part of version 0.5.0. Sync is next.** It describes what it would take to run Bocka on the device, with the server as an addition. The user story is [APP010](../user-stories/APP010-Local-First.md). What the owner has decided is listed first. Everything else is a suggestion by the team.
+**From December 2026. All steps are built: 1 to 3 in version 0.5.0, sync in 0.6.0, described in [sync.md](sync.md).** It describes what it would take to run Bocka on the device, with the server as an addition. The user story is [APP010](../user-stories/APP010-Local-First.md). What the owner has decided is listed first. Everything else is a suggestion by the team.
 
 ## Decided by the owner
 
@@ -161,8 +161,8 @@ Step 1, December 2026: a throwaway program outside the repository. The logic (sa
    - ~~The packaging (one container and a volume for `DATA_FILE`) and the move for existing installations~~ (done).
    - ~~Converting the last tests, and removing the SQL modules, `sqlx` and `scripts/db.sh`~~ (done).
 3. **Local only** (built; not tried in Chrome, Safari or on a phone): the same interface on IndexedDB, pages rendered on the device, the configuration setting, backup and restore.
-4. **Sync:** connecting a server, conflicts, more than one device, changes that wait while the server is offline.
-5. **One way:** instances with sync use the device's data as well, and pages rendered on the server are removed.
+4. **Sync** (built, [sync.md](sync.md)): connecting a server, conflicts, more than one device, changes that wait while the server is offline.
+5. **One way** (built together with sync): instances with sync use the device's data as well, and pages rendered on the server are removed.
 
 The work can stop after any of these steps with a working app. Step 3 covers using Bocka without hosting it. Working while the server is offline needs steps 4 and 5.
 
