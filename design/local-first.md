@@ -1,6 +1,6 @@
 # Local-first (draft)
 
-**A draft from December 2026. Steps 1 to 3 are built, on a branch.** It describes what it would take to run Bocka on the device, with the server as an addition. The user story is [APP010](../user-stories/APP010-Local-First.md). What the owner has decided is listed first. Everything else is a suggestion by the team.
+**A draft from December 2026. Steps 1 to 3 are built and part of version 0.5.0. Sync is next.** It describes what it would take to run Bocka on the device, with the server as an addition. The user story is [APP010](../user-stories/APP010-Local-First.md). What the owner has decided is listed first. Everything else is a suggestion by the team.
 
 ## Decided by the owner
 
@@ -166,10 +166,9 @@ Step 1, December 2026: a throwaway program outside the repository. The logic (sa
 
 The work can stop after any of these steps with a working app. Step 3 covers using Bocka without hosting it. Working while the server is offline needs steps 4 and 5.
 
-## Still to settle
+## Decided for sync (owner, 2026-12-30)
 
-Before step 4, each with a suggestion by the team:
-
+- **One way:** with sync the browser always works from its own copy, and syncing runs beside it. Pages rendered on the server are removed. Steps 4 and 5 are therefore built together. The tasks are stored on every device that is logged in; logging out deletes them there.
 - Two devices create a tag with the same name: they become one tag, on all the tasks.
 - A limit is passed by the merge (such as 50 subtasks): the records are kept, and no more can be added.
 - Two devices make A and B subtasks of each other: the later change is undone.
