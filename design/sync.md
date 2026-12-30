@@ -28,7 +28,7 @@ Calls are sent, never records. So the server accepts nothing that the rules woul
 
 ## Clocks
 
-The request has the device's time. The server moves the times of the changes by the difference to its own clock. A time is never later than now, earlier than a year ago or before the device's previous change. A correction of more than a minute is logged.
+The request has the device's time. The server moves the times of the changes by the difference to its own clock, if that is more than 5 seconds. A time is never later than now, earlier than a year ago or before the device's previous change. A correction of more than a minute is logged.
 
 ## Getting changes
 
@@ -63,7 +63,7 @@ At the start, right after a change, when the window gets focus or the connection
 - `/login` and `/setup` are made by the server. All other pages are one empty page with `<html data-sync>`, and the browser makes the content.
 - The task functions under `/api/` remain for pages that are still open from an earlier version. They write to the same copy and field times. The tests also use them, with a router that renders the pages, to check the markup.
 - **Service worker:** `sw.js` has the notifications and takes the storing of the app's files from `sw-local.js`. An answer that was redirected is never stored: `/` leads to the login page without a session.
-- **What the owner sees:** nothing while all is well. A line at the top when the server can't be reached and changes are waiting, when a login or a new version is needed, or when a change could not be kept. The settings say where the tasks are, when they were last synced, how many changes wait, and when each device last synced.
+- **What the owner sees:** nothing while all is well. A line at the top when the server can't be reached and changes are waiting, when a login or a new version is needed, or when a change could not be kept. The settings say where the tasks are, when they were last synced, how many changes wait, and when each device that is logged in last synced.
 - **Backup** is made on the device, so it also has the changes that wait. Restore stays on the server and needs the password.
 
 ## Logging out

@@ -207,7 +207,12 @@ fn refresh(tx: &mut impl Write, key: &str, now: i64) -> Result<Option<Authentica
 
 /// True when `token` has a session that has not expired. Changes nothing.
 pub fn is_live(tx: &impl Read, token: &str, now: i64) -> Result<bool, StorageError> {
-    let session = tx.get(&SESSIONS, &key(token))?;
+    is_live_key(tx, &key(token), now)
+}
+
+/// [`is_live`] for the [`key`] of a token.
+pub fn is_live_key(tx: &impl Read, key: &str, now: i64) -> Result<bool, StorageError> {
+    let session = tx.get(&SESSIONS, key)?;
     Ok(session.is_some_and(|session| session.is_live(now)))
 }
 

@@ -12,7 +12,7 @@ pub struct DeviceSeen {
     pub synced_at: i64,
 }
 
-/// The devices that synced in the last 90 days, the latest first. `device` is the id of the
+/// The devices that are logged in and have synced, the latest first. `device` is the id of the
 /// one that asks. Read-only; needs a session.
 #[server]
 pub async fn list_devices(device: String) -> Result<Vec<DeviceSeen>, ServerFnError> {

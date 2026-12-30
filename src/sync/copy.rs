@@ -39,8 +39,6 @@ struct State {
     device: String,
     /// The number of the last change that was put in the queue.
     last_seq: u64,
-    /// The time of that change.
-    last_at: i64,
     /// The number of the last change that the server handled.
     done: u64,
     /// The data file the copy is from; `None` before the first sync.
@@ -93,7 +91,6 @@ fn state(tx: &impl Read) -> Result<State, TaskError> {
     Ok(State {
         device: new_handle("device", "")?,
         last_seq: 0,
-        last_at: 0,
         done: 0,
         file: None,
         cursor: None,
@@ -139,22 +136,19 @@ pub fn change<O>(
     call: impl FnOnce(&mut Book, Moment<'_>) -> Result<O, TaskError>,
 ) -> Result<O, TaskError> {
     let mut state = state(tx)?;
-    // The order of the times is that of the numbers, also when the clock was set back.
-    let at = now.at.max(state.last_at);
     let mut book = Book::load(tx)?;
     let seed = new_handle("seed", "")?;
-    let (answer, made) = with_seed(&seed, || call(&mut book, Moment { at, ..now }));
+    let (answer, made) = with_seed(&seed, || call(&mut book, now));
     let answer = answer?;
     if book.places().is_empty() {
         return Ok(answer);
     }
-    save(tx, &mut book, at)?;
+    save(tx, &mut book, now.at)?;
     state.last_seq += 1;
-    state.last_at = at;
     let op = serde_json::to_string(&op).map_err(|_| StorageError::Corrupt(QUEUE.name()))?;
     let waiting = Waiting {
         seq: state.last_seq,
-        at,
+        at: now.at,
         zone: zone.to_owned(),
         seed,
         made,
@@ -250,9 +244,10 @@ pub fn receive(
     if state.cursor.as_ref() != asked || (!answer.full && answer.done < state.done) {
         return Ok(Taken::Outdated);
     }
-    let is_changed = answer.full || !answer.records.is_empty() || !answer.refused.is_empty();
+    let mut is_changed = false;
     // Nothing new leaves the copy as it is, with the waiting changes in it.
-    if is_changed || answer.done > state.done {
+    if answer.full || !answer.records.is_empty() || answer.done > state.done {
+        let before = texts(tx)?;
         put_back_originals(tx)?;
         if answer.full {
             for table in TABLES {
@@ -272,6 +267,9 @@ pub fn receive(
             }
         }
         make_again(tx, answer.done, answer.aliases, calendar)?;
+        // Mostly these are the changes of this device, which it shows already. Drawing the
+        // lists again would only take the focus away.
+        is_changed = before != texts(tx)?;
     }
     let codes = answer.refused.into_iter().map(|refused| refused.code);
     state.refused.extend(codes);
@@ -283,6 +281,14 @@ pub fn receive(
     state.synced_at = Some(now);
     tx.put(&STATE, STATE_KEY, &state)?;
     Ok(Taken::Copied(is_changed))
+}
+
+/// Everything the pages show, to compare.
+fn texts(tx: &impl ReadText) -> Result<Vec<Vec<(String, String)>>, StorageError> {
+    SYNCED
+        .into_iter()
+        .map(|table| tx.all_texts(table))
+        .collect()
 }
 
 /// Undoes the waiting changes: the records are again as the server had them.

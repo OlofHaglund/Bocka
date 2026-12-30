@@ -70,7 +70,9 @@ async fn sync(
             return StatusCode::BAD_REQUEST.into_response();
         }
     };
-    let work = move |tx: &mut _| server::receive(tx, request, clock::now());
+    let session = session::token_from_headers(&headers).map(|token| session::key(&token));
+    let session = session.unwrap_or_default();
+    let work = move |tx: &mut _| server::receive(tx, request, &session, clock::now());
     match state.storage.write(work).await {
         Ok(answer) => Json(answer).into_response(),
         Err(e) => {

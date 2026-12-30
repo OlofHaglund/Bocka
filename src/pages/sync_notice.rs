@@ -182,7 +182,7 @@ pub fn SyncSection() -> impl IntoView {
                 }}
             </p>
             <Show when=move || devices.with(|list| !list.is_empty())>
-                <h3>"Devices that synced in the last 90 days"</h3>
+                <h3>"Devices that are logged in"</h3>
                 <ul class="device-list">{move || devices.get().into_iter().map(line).collect_view()}</ul>
             </Show>
         </section>

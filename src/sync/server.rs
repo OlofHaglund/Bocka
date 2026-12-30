@@ -13,7 +13,8 @@ use super::{
     times,
 };
 use crate::{
-    clock::{DAY, MINUTE},
+    auth::session,
+    clock::{DAY, MINUTE, SECOND},
     storage::{Read, StorageError, Table, Write, file::Writing},
     tasks::{
         book::{Book, Moment, zone::Zone},
@@ -29,10 +30,14 @@ const RESTORED: Table<i64> = Table::new("restored");
 /// The key of the only record of [`RESTORED`].
 const RESTORED_KEY: &str = "at";
 
+/// The difference between two clocks that is not corrected.
+const CLOCK_TOLERANCE: i64 = 5 * SECOND;
 /// The oldest time a change can have: older ones count as this old.
 const OLDEST: i64 = 365 * DAY;
 /// A device that didn't sync for this long is forgotten. No session lasts that long.
 const FORGET_DEVICE: i64 = 2 * 365 * DAY;
+/// Most devices that are remembered; the one that was away longest makes room.
+const MAX_DEVICES: usize = 100;
 /// How long removed records are remembered.
 const REMEMBER_REMOVED: i64 = 90 * DAY;
 /// The time of the last contact is saved when it is this old, to not write at every contact.
@@ -51,6 +56,8 @@ struct Device {
     last_at: i64,
     /// The last contact.
     synced_at: i64,
+    /// The key of its session. The settings show the device while that lives.
+    session: String,
     /// Handles the device gave to tags that exist under another one, with that one and the
     /// number of the change, until the device knows them.
     aliases: Vec<(String, String, u64)>,
@@ -66,8 +73,13 @@ enum Outcome {
     Refused(&'static str),
 }
 
-/// Handles one request. An error undoes all of it, and the device sends it again.
-pub fn receive(tx: &mut Writing, request: Request, now: i64) -> Result<Answer, TaskError> {
+/// Handles one request of the session with the key `session`. An error undoes all of it, and the device sends it again.
+pub fn receive(
+    tx: &mut Writing,
+    request: Request,
+    session: &str,
+    now: i64,
+) -> Result<Answer, TaskError> {
     let file = tx.file()?;
     let known: Option<Device> = tx.get(&DEVICES, &request.device)?;
     let is_new = known.is_none();
@@ -82,6 +94,7 @@ pub fn receive(tx: &mut Writing, request: Request, now: i64) -> Result<Answer, T
     let count = device.aliases.len();
     device.aliases.retain(|(_, _, seq)| *seq > request.done);
     let mut has_news = is_new
+        || device.session != session
         || device.aliases.len() != count
         || device.synced_at < now - CONTACT_INTERVAL
         || device.synced_at > now;
@@ -91,8 +104,12 @@ pub fn receive(tx: &mut Writing, request: Request, now: i64) -> Result<Answer, T
         has_news |= news > 0;
         refused = make_changes(tx, &request, &mut device, now)?;
     }
+    if is_new {
+        make_room(tx)?;
+    }
     if has_news {
         device.synced_at = now;
+        device.session = session.to_owned();
         tx.put(&DEVICES, &request.device, &device)?;
     }
     let run = tx.run().to_owned();
@@ -118,6 +135,16 @@ pub fn receive(tx: &mut Writing, request: Request, now: i64) -> Result<Answer, T
     })
 }
 
+/// Forgets the devices that were away longest, so that there is room for a new one.
+fn make_room(tx: &mut Writing) -> Result<(), StorageError> {
+    let mut devices = tx.all(&DEVICES)?;
+    devices.sort_by_key(|(_, device)| std::cmp::Reverse(device.synced_at));
+    for (id, _) in devices.iter().skip(MAX_DEVICES - 1) {
+        tx.remove(&DEVICES, id)?;
+    }
+    Ok(())
+}
+
 /// Makes the changes of the request that were not made before, each saved by itself, and
 /// remembers the time zone. Returns the refused ones.
 fn make_changes(
@@ -128,7 +155,10 @@ fn make_changes(
 ) -> Result<Vec<Refused>, TaskError> {
     let restored_at = tx.get(&RESTORED, RESTORED_KEY)?;
     // Compared at the moment the request arrives, so its way here counts as difference too.
-    let clock_error = now.saturating_sub(request.now);
+    // A small one is left alone: then the device already has the records as they are here.
+    let clock_error = Some(now.saturating_sub(request.now));
+    let clock_error = clock_error.filter(|error| error.saturating_abs() > CLOCK_TOLERANCE);
+    let clock_error = clock_error.unwrap_or(0);
     if clock_error.saturating_abs() > MINUTE && !request.ops.is_empty() {
         warn!(
             "sync: the clock of the device differs by {} minutes",
@@ -273,15 +303,14 @@ pub fn cleanup(tx: &mut Writing, now: i64) -> Result<(), StorageError> {
     Ok(())
 }
 
-/// When each device synced last, the latest first, with its id. Without those that have not
-/// for longer than a session lasts unused.
+/// When each device that is logged in synced last, the latest first, with its id.
 pub fn devices(tx: &impl Read, now: i64) -> Result<Vec<(String, i64)>, StorageError> {
-    let mut devices: Vec<(String, i64)> = tx
-        .all(&DEVICES)?
-        .into_iter()
-        .map(|(id, device)| (id, device.synced_at))
-        .filter(|(_, synced_at)| *synced_at > now - 90 * DAY)
-        .collect();
+    let mut devices = Vec::new();
+    for (id, device) in tx.all(&DEVICES)? {
+        if session::is_live_key(tx, &device.session, now)? {
+            devices.push((id, device.synced_at));
+        }
+    }
     devices.sort_by_key(|(_, synced_at)| std::cmp::Reverse(*synced_at));
     Ok(devices)
 }

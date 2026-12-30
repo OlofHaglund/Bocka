@@ -124,6 +124,7 @@ impl<R: Clone + Serialize + DeserializeOwned> Records<R> {
     }
 
     /// What was touched since the last save: the handle, the record before, and as it is now.
+    #[cfg(feature = "ssr")]
     pub(crate) fn touched(&self) -> impl Iterator<Item = (&str, Option<&R>, Option<&R>)> {
         let now = |id: &String| self.rows.get(id);
         self.before
