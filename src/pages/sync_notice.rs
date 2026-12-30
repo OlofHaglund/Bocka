@@ -1,17 +1,15 @@
 //! What the owner sees of the sync (`design/sync.md` "Pages"): a line at the top of the page
 //! when something needs attention, and the sections of the settings.
 
-use leptos::{prelude::*, task::spawn_local};
+use leptos::prelude::*;
+#[cfg(feature = "hydrate")]
+use leptos::task::spawn_local;
 
 use super::{
     browser, local,
     sync_state::{self, Connection, SyncState},
 };
-use crate::{
-    clock::SECOND,
-    sync::api::{DeviceSeen, list_devices},
-    tasks::messages::task_error_message,
-};
+use crate::{clock::SECOND, tasks::messages::task_error_message};
 
 /// "1 change waits" or "3 changes wait".
 fn waiting_text(count: usize) -> String {
@@ -137,32 +135,10 @@ fn OtherData() -> impl IntoView {
     }
 }
 
-/// The settings section that says where the tasks are, whether they are synced, and which
-/// devices sync.
+/// The settings section that says where the tasks are, and whether they are synced.
 #[component]
 pub fn SyncSection() -> impl IntoView {
     let state = sync_state::signal();
-    let own = state.clone();
-    let devices = RwSignal::new(Vec::<DeviceSeen>::new());
-    let id = Memo::new(move |_| own.get().copy.device);
-    Effect::new(move |_| {
-        if let Some(id) = id.get() {
-            spawn_local(async move {
-                // Without a connection the list stays empty.
-                if let Ok(seen) = list_devices(id).await {
-                    devices.set(seen);
-                }
-            });
-        }
-    });
-    let line = |device: DeviceSeen| {
-        let name = if device.is_this {
-            "This device"
-        } else {
-            "Another device"
-        };
-        view! { <li>{name}": "{ago(device.synced_at)}</li> }
-    };
     view! {
         <section aria-labelledby="place-heading">
             <h2 id="place-heading">"Where your tasks are"</h2>
@@ -181,10 +157,6 @@ pub fn SyncSection() -> impl IntoView {
                     format!("{synced} {waiting}")
                 }}
             </p>
-            <Show when=move || devices.with(|list| !list.is_empty())>
-                <h3>"Devices that are logged in"</h3>
-                <ul class="device-list">{move || devices.get().into_iter().map(line).collect_view()}</ul>
-            </Show>
         </section>
     }
 }

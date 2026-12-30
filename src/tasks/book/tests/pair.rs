@@ -342,6 +342,11 @@ pub fn assert_same(one: &Book, other: &Book, what: &str) {
 /// to the rules that each change has to keep. Only the picture of how a task of an action
 /// looked at first may have old tags: that task was changed since, so it stays.
 pub fn assert_valid(book: &Book) {
+    assert_valid_within(book, 1);
+}
+
+/// [`assert_valid`] for a book whose limits are `factor` times as high: the sync doubles them.
+pub fn assert_valid_within(book: &Book, factor: usize) {
     let has_task = |id: &String| assert!(book.tasks.get(id).is_some(), "a task that is gone");
     let has_tag = |id: &String| assert!(book.tags.get(id).is_some(), "a tag that is gone");
     let mut subtasks: BTreeMap<&String, usize> = BTreeMap::new();
@@ -349,7 +354,7 @@ pub fn assert_valid(book: &Book) {
         task.tags.iter().for_each(has_tag);
         let unique: BTreeSet<_> = task.tags.iter().collect();
         assert_eq!(unique.len(), task.tags.len());
-        assert!(task.tags.len() <= 10, "too many tags: {task:?}");
+        assert!(task.tags.len() <= factor * 10, "too many tags: {task:?}");
         assert!(
             task.start.is_none() || task.due.is_none() || task.start <= task.due,
             "starts after it is due: {task:?}"
@@ -373,10 +378,11 @@ pub fn assert_valid(book: &Book) {
             has_task(&by.undone_with);
         }
     }
-    assert!(subtasks.values().all(|count| *count <= 50));
-    assert!(book.tasks.len() <= 2000 && book.tags.len() <= 100);
-    assert!(book.views.len() <= 20 && book.events.len() <= 100);
-    assert!(book.task_templates.len() <= 100 && book.event_templates.len() <= 20);
+    assert!(subtasks.values().all(|count| *count <= factor * 50));
+    assert!(book.tasks.len() <= factor * 2000 && book.tags.len() <= factor * 100);
+    assert!(book.views.len() <= factor * 20 && book.events.len() <= factor * 100);
+    assert!(book.task_templates.len() <= factor * 100);
+    assert!(book.event_templates.len() <= factor * 20);
     let mut keys = BTreeSet::new();
     for (_, tag) in book.tags.iter() {
         assert!(keys.insert(name_key(&tag.name)), "two tags {}", tag.name);

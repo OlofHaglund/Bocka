@@ -7,7 +7,6 @@
 
 use serde::{Deserialize, Serialize};
 
-pub mod api;
 pub mod copy;
 #[cfg(feature = "ssr")]
 pub mod http;
@@ -15,6 +14,8 @@ pub mod op;
 pub mod replay;
 #[cfg(feature = "ssr")]
 pub mod server;
+#[cfg(test)]
+pub(crate) mod tests;
 #[cfg(feature = "ssr")]
 pub mod times;
 

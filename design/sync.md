@@ -47,8 +47,8 @@ JSON, at most 1 MiB and 100 changes. The Origin check comes first, then the sess
 | 200 | The changes, the number of the last one that was handled, and the refused ones with their code |
 | 401 `{"ended": false}` | No session or an expired one. The data stays and the app asks for a login |
 | 401 `{"ended": true}` | The session was ended elsewhere: "Log out on all other devices", a new password or `reset-password`. The device deletes its data |
-| 403, 400 | Foreign origin, unreadable |
-| 409 | The app on the device is another version than the server. Its changes wait until the page is loaded again |
+| 403, 400 | Foreign origin, invalid |
+| 409 | The app on the device is another version than the server, or the request isn't readable, which another version could cause. Its changes wait until the page is loaded again |
 
 A change that can't be read is refused by itself and never holds up the queue. Refusals are logged with their code.
 
@@ -63,7 +63,7 @@ At the start, right after a change, when the window gets focus or the connection
 - `/login` and `/setup` are made by the server. All other pages are one empty page with `<html data-sync>`, and the browser makes the content.
 - The task functions under `/api/` remain for pages that are still open from an earlier version. They write to the same copy and field times. The tests also use them, with a router that renders the pages, to check the markup.
 - **Service worker:** `sw.js` has the notifications and takes the storing of the app's files from `sw-local.js`. An answer that was redirected is never stored: `/` leads to the login page without a session.
-- **What the owner sees:** nothing while all is well. A line at the top when the server can't be reached and changes are waiting, when a login or a new version is needed, or when a change could not be kept. The settings say where the tasks are, when they were last synced, how many changes wait, and when each device that is logged in last synced.
+- **What the owner sees:** nothing while all is well. A line at the top when the server can't be reached and changes are waiting, when a login or a new version is needed, or when a change could not be kept. The settings say where the tasks are, when they were last synced and how many changes wait. There is no list of devices (owner decision, [settings.md](settings.md)).
 - **Backup** is made on the device, so it also has the changes that wait. Restore stays on the server and needs the password.
 
 ## Logging out

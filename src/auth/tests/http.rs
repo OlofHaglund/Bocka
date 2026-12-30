@@ -1053,8 +1053,10 @@ async fn logout_others_without_a_valid_session_changes_nothing() {
     }
 }
 
-/// The settings page has both buttons in forms posting to their function with the
-/// hidden `endpoint` field, and shows the confirmation only for its notice code.
+/// The settings page has both buttons, and shows the confirmation only for its notice code.
+/// "Log out on all other devices" posts to its function with the hidden `endpoint` field.
+/// "Log out" is sent by the script after what waits (APP010), so it has no address of its own,
+/// and says that the tasks are deleted from the device.
 #[tokio::test]
 async fn settings_page_shows_logout_others_and_its_notice() {
     let storage = Storage::in_memory();
@@ -1063,16 +1065,22 @@ async fn settings_page_shows_logout_others_and_its_notice() {
     let html = send(&router, Call::get("/settings").session(&token))
         .await
         .body;
-    for (path, button) in [
-        (Logout::PATH, "Log out</button>"),
-        (LogoutOthers::PATH, "Log out on all other devices"),
-    ] {
-        let start = html.find(path).expect("form action");
-        let form = &html[start..start + html[start..].find("</form>").unwrap()];
-        assert!(form.contains(button), "{form}");
-        assert!(form.contains("type=\"hidden\""), "{form}");
-        assert!(form.contains("name=\"endpoint\""), "{form}");
-    }
+    let section = html.split("id=\"logout-heading\"").nth(1).unwrap();
+    let section = section.split("</section>").next().unwrap();
+    let forms: Vec<&str> = section.split("<form").skip(1).collect();
+    let [own, others] = forms[..] else {
+        panic!("two forms: {section}");
+    };
+    assert!(own.contains(">Log out<"), "{own}");
+    assert!(own.contains("Your tasks are deleted from it"), "{own}");
+    assert!(
+        !own.contains("action=") && !html.contains(Logout::PATH),
+        "{own}"
+    );
+    assert!(others.contains(LogoutOthers::PATH), "{others}");
+    assert!(others.contains("Log out on all other devices"), "{others}");
+    assert!(others.contains("type=\"hidden\""), "{others}");
+    assert!(others.contains("name=\"endpoint\""), "{others}");
     assert!(!html.contains(NOTICE));
     let after = send(
         &router,

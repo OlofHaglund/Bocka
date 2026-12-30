@@ -46,19 +46,16 @@ fn task_line(
     }
 }
 
-/// The section. `refresh` is the page's counter for the pane, raised after a change.
+/// The section. `refresh` is the page's counter for its data, raised after a change.
 #[component]
 pub fn CompletedSection(refresh: RwSignal<u32>) -> impl IntoView {
-    let reload = RwSignal::new(0u32);
-    let list = Resource::new(move || reload.get(), |_| list_completed());
+    let list = Resource::new(move || refresh.get(), |_| list_completed());
+    // Kept here, because the list is drawn again after every change, also of another device.
+    let is_open = RwSignal::new(false);
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let note = RwSignal::new(None::<&'static str>);
     let undo = RwSignal::new(None::<String>);
-    let changed = move || {
-        reload.update(|n| *n += 1);
-        refresh.update(|n| *n += 1);
-    };
     let run = move |work: std::pin::Pin<Box<dyn Future<Output = Result<(), ServerFnError>>>>| {
         if busy.get_untracked() {
             return;
@@ -70,7 +67,7 @@ pub fn CompletedSection(refresh: RwSignal<u32>) -> impl IntoView {
                 error.set(Some(error_code(&e)));
             }
             busy.set(false);
-            changed();
+            refresh.update(|n| *n += 1);
         });
     };
     let on_reopen = Callback::new(move |id: String| {
@@ -132,7 +129,11 @@ pub fn CompletedSection(refresh: RwSignal<u32>) -> impl IntoView {
                     "Tasks you checked more than a month ago are removed for good. Download a backup first if you want to keep them."
                 }}
             </p>
-            <details class="completed-list">
+            <details class="completed-list" open=is_open.get_untracked()
+                on:toggle=move |ev| {
+                    let details: leptos::web_sys::Element = event_target(&ev);
+                    is_open.set(details.has_attribute("open"));
+                }>
                 <summary>{heading}</summary>
                 {more}
                 {lines}

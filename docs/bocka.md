@@ -14,3 +14,4 @@ Bocka is a heavily opinionated to-do list for everyday life. Designed around the
 - Custom views
 - Events
 - Can be installed as an app on phone and computer
+- Works on several devices, also without a connection

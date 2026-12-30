@@ -124,10 +124,10 @@ pub fn LeftPane(
             <ul class="pane-list">{defaults}{custom}{event_links}</ul>
             <h2>"Tags"</h2>
             <ul class="pane-list">{tag_links}</ul>
-            <button type="button" class="secondary" on:click=move |_| on_create_view.run(())>
+            <button type="button" id="create-view" class="secondary" on:click=move |_| on_create_view.run(())>
                 "Create new View"
             </button>
-            <button type="button" class="secondary" on:click=move |_| on_create_event.run(())>
+            <button type="button" id="create-event" class="secondary" on:click=move |_| on_create_event.run(())>
                 "Create new Event"
             </button>
             <div class="pane-footer">

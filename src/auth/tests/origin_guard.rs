@@ -68,11 +68,18 @@ const CHECKS: [(&str, &str); 7] = [
 
 /// The axum routes that are not a plain `get(handler)`, and the text their handler
 /// has to start with.
-const OTHER_ROUTES: [(&str, &str, &str); 1] = [(
-    "/settings/restore",
-    "async fn restore(",
-    "let headers = req.headers().clone(); if let Err(e) = request::check_origin(&headers) {",
-)];
+const OTHER_ROUTES: [(&str, &str, &str); 2] = [
+    (
+        "/settings/restore",
+        "async fn restore(",
+        "let headers = req.headers().clone(); if let Err(e) = request::check_origin(&headers) {",
+    ),
+    (
+        "/sync",
+        "async fn sync(",
+        "if let Err(e) = request::check_origin(&headers) {",
+    ),
+];
 
 /// The source on one line: no `//` comments, every run of white space is one space.
 fn flatten(source: &str) -> String {
@@ -334,7 +341,9 @@ fn an_ask_gets_data_that_it_cannot_change() {
 #[test]
 fn every_other_route_checks_the_origin() {
     let files = sources();
-    let found: Vec<String> = files.iter().flat_map(|f| other_routes(f)).collect();
+    let mut found: Vec<String> = files.iter().flat_map(|f| other_routes(f)).collect();
+    // The order of the files in a folder is not fixed.
+    found.sort();
     assert_eq!(
         found,
         OTHER_ROUTES.map(|(path, ..)| path),

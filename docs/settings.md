@@ -11,8 +11,12 @@ Open the settings with the gear icon at the bottom of the left pane.
 
 Bocka does not make backups by itself, so download one regularly and keep it on another device.
 
-- **Download backup** saves a file with all your tasks, tags, views, events and templates. Anyone who gets the file can read everything in it, so store it somewhere safe. Your password is not in the file.
-- **Restore** replaces everything in Bocka with what is in the file. Choose the file, enter your current password and press **Restore**. This cannot be undone, so download a fresh backup first if you are unsure. Restore into the same version of Bocka as the backup came from, or a newer one: an older version may refuse the file, for example if it has sub tags.
+- **Download backup** saves a file with all your tasks, tags, views, events and templates. Anyone who gets the file can read everything in it, so store it somewhere safe. Your password is not in the file. The backup also has changes that this device has not sent to the server yet.
+- **Restore** replaces everything in Bocka with what is in the file. Choose the file, enter your current password and press **Restore**. All your devices get the restored tasks. Changes that another device made before that and has not sent yet are lost. This cannot be undone, so download a fresh backup first if you are unsure. Restore into the same version of Bocka as the backup came from, or a newer one: an older version may refuse the file, for example if it has sub tags.
+
+## Where your tasks are
+
+Here you see when this device last synced with the server and how many changes wait to be sent. More about that in [Several devices and offline](devices.md).
 
 ## Notifications
 
@@ -28,8 +32,8 @@ Completed tasks are removed for good one month after you check them. A task with
 
 A device stays logged in until it has not been used for 90 days, and at most for a year.
 
-- **Log out** logs out the device you are using. It also stops its notifications, which come back when you log in again if they were on.
-- **Log out on all other devices** is for a lost or sold device. Every device except the one you are using has to log in again, and they stop getting notifications.
+- **Log out** logs out the device you are using and deletes your tasks from it; they stay on the server. If there are changes that can't be sent right now, Bocka asks first. It also stops the device's notifications, which come back when you log in again if they were on.
+- **Log out on all other devices** is for a lost or sold device. Every device except the one you are using has to log in again, and they stop getting notifications. They delete their copy of your tasks the next time they reach the server. Changes they have not sent yet are lost.
 
 If someone else may know your password, change it instead under **Change password**. That also logs out all other devices.
 

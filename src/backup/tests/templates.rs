@@ -709,10 +709,10 @@ async fn hostile_template_values_are_refused() {
             "event_templates[1]",
         ),
         (
-            "101 task templates",
+            "201 task templates",
             Box::new(|f: &mut Value| {
-                let list: Vec<Value> = (0..101)
-                    .map(|i| json!({"id": id(700 + i), "text": format!("t{i}")}))
+                let list: Vec<Value> = (0..201)
+                    .map(|i| json!({"id": id(7000 + i), "text": format!("t{i}")}))
                     .collect();
                 f["task_templates"] = json!(list);
             }),
@@ -720,9 +720,9 @@ async fn hostile_template_values_are_refused() {
             "",
         ),
         (
-            "21 event templates",
+            "41 event templates",
             Box::new(|f: &mut Value| {
-                let list: Vec<Value> = (0..21).map(|i| json!({"id": id(900 + i), "name": format!("e{i}"), "length_days": 1, "tags": [id(1)]})).collect();
+                let list: Vec<Value> = (0..41).map(|i| json!({"id": id(9000 + i), "name": format!("e{i}"), "length_days": 1, "tags": [id(1)]})).collect();
                 f["event_templates"] = json!(list);
             }),
             "template_limit",

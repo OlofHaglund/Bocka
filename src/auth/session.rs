@@ -207,12 +207,7 @@ fn refresh(tx: &mut impl Write, key: &str, now: i64) -> Result<Option<Authentica
 
 /// True when `token` has a session that has not expired. Changes nothing.
 pub fn is_live(tx: &impl Read, token: &str, now: i64) -> Result<bool, StorageError> {
-    is_live_key(tx, &key(token), now)
-}
-
-/// [`is_live`] for the [`key`] of a token.
-pub fn is_live_key(tx: &impl Read, key: &str, now: i64) -> Result<bool, StorageError> {
-    let session = tx.get(&SESSIONS, key)?;
+    let session = tx.get(&SESSIONS, &key(token))?;
     Ok(session.is_some_and(|session| session.is_live(now)))
 }
 
@@ -242,8 +237,9 @@ pub fn was_ended(tx: &impl Read, token: &str) -> Result<bool, StorageError> {
 /// Deletes every session except the one for `token`; returns how many.
 pub fn delete_others(tx: &mut impl Write, token: &str, now: i64) -> Result<usize, StorageError> {
     let keep = key(token);
-    for (key, session) in tx.all(&SESSIONS)? {
-        if key != keep && session.is_live(now) {
+    // Expired ones too: their devices still have a copy.
+    for (key, _) in tx.all(&SESSIONS)? {
+        if key != keep {
             tx.put(&ENDED, &key, &now)?;
         }
     }

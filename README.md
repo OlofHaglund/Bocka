@@ -148,7 +148,7 @@ Install the app
 - [ ] Android (Chrome): **Add to Home screen** or **Install app**. Bocka opens from its icon, in a window without an address bar.
 - [ ] iPhone or iPad (Safari): **Share**, then **Add to Home Screen**. The same.
 - [ ] Computer (Chrome or Edge): the install icon in the address bar. The same.
-- [ ] In the installed app on a phone: turn on airplane mode and open Bocka. It shows "You are offline". Turn airplane mode off and press **Try again**: your tasks are back.
+- [ ] In the installed app on a phone: turn on airplane mode and open Bocka. Your tasks are there. Create one, turn airplane mode off, and it shows on another device.
 - [ ] After an update of the server, the installed app shows the new version without being installed again.
 
 Notifications (on a phone and on a computer; on iPhone and iPad only in the installed app)

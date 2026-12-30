@@ -12,4 +12,4 @@ When your server is running, Bocka can be installed on your phone or computer so
 - **iPhone and iPad (Safari):** tap **Share**, then **Add to Home Screen**. Notifications on iPhone and iPad only work when Bocka is installed this way.
 - **Computer (Chrome, Edge):** click the install icon in the address bar.
 
-Bocka needs a connection to your server. Without one it shows "You are offline" with a **Try again** button. Your tasks are not stored on the device.
+The app also opens without a connection, once you have opened it before. See [Several devices and offline](../devices.md).

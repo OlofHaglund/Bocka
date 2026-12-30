@@ -52,7 +52,8 @@ The login throttle, also used by setup and change password, checks first and rec
 - "Today" is a calendar day in the owner's time zone. Dates are stored without a zone (`date`), instants as `timestamptz`.
 - The browser sets a cookie `tz` with its IANA zone name (`Intl.DateTimeFormat().resolvedOptions().timeZone`; `Path=/; Max-Age=31536000; SameSite=Lax; Secure`). It is not HttpOnly, because script writes it. It is not a credential and never grants access.
 - The server accepts the cookie value only if it is at most 64 characters and exactly the name of a zone in the time zone data of the program (`tasks::book::zone`). Without a usable cookie it takes the zone the owner was in last, and `UTC` before there is one (`Book::zone_or_stored`).
-- The server computes today once per request and tells the browser (for prefilling forms) in the same response, so both agree.
+- With sync the device works out today by itself, and sends its zone with its changes and when a page opens ([sync.md](sync.md)). The cookie is used by the server functions and the restore.
+- A server function computes today once per request and tells the browser (for prefilling forms) in the same response, so both agree.
 - The cookie is written by script, so the first page after the zone changes, or on a new device, uses the zone the owner was in last until the page has fetched the list again. The owner can also set the cookie to any valid zone and so move "today"; that changes only their own view. Both accepted.
 - Tests need a clock: the rules get the time as an argument (`Moment`).
 

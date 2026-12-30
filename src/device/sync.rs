@@ -252,7 +252,8 @@ pub async fn take_server_data() {
         warn!("cannot delete the data: {e}");
         return;
     }
-    IS_READY.set(None);
+    // So the next answer is shown, also when the server has nothing.
+    IS_READY.set(Some(false));
     soon();
 }
 

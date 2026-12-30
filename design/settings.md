@@ -16,13 +16,14 @@ The settings page (APP001–APP007, APP009). It replaces the inactive settings i
 
 | Section | Content |
 |---|---|
-| Backup (APP001) | Text "Download all tasks, tags, views and events as a JSON file." and a "Download backup" link. |
+| Where your tasks are (APP010) | That the server and every device have them, the last sync, and how many changes wait ([sync.md](sync.md)). |
+| Backup (APP001) | Text "Download all tasks, tags, views and events as a JSON file." and a "Download backup" button. Made on the device, so it also has the changes that wait. |
 | Restore (APP002) | A file field (`.json`), the current password, the warning "Restoring replaces all tasks, tags, views and events with the ones in the file. This cannot be undone.", and a "Restore" button. |
 | Change password (APP003) | The AU007 form (current, new, repeat). |
 | Notifications (APP005, APP006) | "Notifications on this device" with a switch (On/Off) and a status line. |
 | Appearance (APP007) | "Theme" with three choices: System (default), Light, Dark. |
 | Old events (EV005) | The events hidden from the pane, and "Remove hidden events". |
-| Log out (APP004) | Text "Log out on this device." and a "Log out" button (the existing `logout` server function); under it "Log out on all other devices". |
+| Log out (APP004) | Text "Log out on this device.", that it deletes the tasks there, and a "Log out" button (the existing `logout` server function); under it "Log out on all other devices". |
 | About (APP009) | "Bocka version 0.3.0" (the running version) and a link to its documentation (DOC001). |
 
 Banners at the top of the right pane, as on `/`: `?notice=` (password
@@ -64,6 +65,9 @@ changed, backup restored with counts) and `?error=` codes.
 
 ## Log out (APP004)
 
+With sync, logging out also deletes the device's copy, and asks first when changes can't be
+sent ([sync.md](sync.md) "Logging out"). The rest is as before:
+
 The existing `logout` function (Origin check, deletes this session and this
 browser's push subscription, clears the cookie) behind a button; it ends only this device's session (owner: "log
 out from my client"). Then `/login`.
@@ -76,8 +80,8 @@ under it is for a lost device: it ends every other session and deletes every
 push subscription except this browser's, and returns to the
 settings page with "Logged out on all other devices." The page sends this
 browser's push address in a hidden field; without one no subscription is kept.
-No password and no confirmation: nothing is lost, the other devices only have to
-log in again. There is no list of devices (owner decision). A login otherwise
+No password and no confirmation: the other devices only have to log in again. They delete
+their copy at the next contact; only changes they have not sent are lost. There is no list of devices (owner decision). A login otherwise
 lasts 90 days after its last use and at most a year; that is accepted.
 
 ## Notifications on this device (APP005, APP006)

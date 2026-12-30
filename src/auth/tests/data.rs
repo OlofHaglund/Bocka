@@ -672,7 +672,7 @@ impl DataFile {
     }
 
     /// Where it is.
-    fn path(&self) -> std::path::PathBuf {
+    pub(crate) fn path(&self) -> std::path::PathBuf {
         self.0.path.join("bocka.redb")
     }
 

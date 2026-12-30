@@ -721,35 +721,35 @@ async fn limits_are_enforced() {
         &router,
         &token,
         &before,
-        bytes(&file(vec![], many(2001, true), vec![], vec![])),
+        bytes(&file(vec![], many(4001, true), vec![], vec![])),
         TaskError::TotalReached.code(),
-        "2001 tasks",
+        "4001 tasks",
     )
     .await;
     refused(
         &router,
         &token,
         &before,
-        bytes(&file(vec![], many(501, false), vec![], vec![])),
+        bytes(&file(vec![], many(1001, false), vec![], vec![])),
         TaskError::LimitReached.code(),
-        "501 active",
+        "1001 active",
     )
     .await;
-    let tags: Vec<Value> = (0..101).map(|i| tag(1000 + i, &format!("t{i}"))).collect();
+    let tags: Vec<Value> = (0..201).map(|i| tag(1000 + i, &format!("t{i}"))).collect();
     refused(
         &router,
         &token,
         &before,
         bytes(&file(tags, vec![], vec![], vec![])),
         TaskError::from(TagError::Limit).code(),
-        "101 tags",
+        "201 tags",
     )
     .await;
     for (views, events, want) in [
-        (21, 0, ViewError::Limit),
-        (21, 100, ViewError::Limit),
-        (0, 101, ViewError::EventLimit),
-        (20, 101, ViewError::EventLimit),
+        (41, 0, ViewError::Limit),
+        (41, 200, ViewError::Limit),
+        (0, 201, ViewError::EventLimit),
+        (40, 201, ViewError::EventLimit),
     ] {
         refused(
             &router,
@@ -761,9 +761,9 @@ async fn limits_are_enforced() {
         )
         .await;
     }
-    // 500 active plus completed ones up to 2000 is fine.
-    let mut tasks = many(500, false);
-    tasks.extend((500..2000).map(|i| {
+    // 1000 active plus completed ones up to 4000 is fine.
+    let mut tasks = many(1000, false);
+    tasks.extend((1000..4000).map(|i| {
         let mut t = bare(i);
         t["completed_at"] = "2026-01-02T00:00:00Z".into();
         t
@@ -775,7 +775,7 @@ async fn limits_are_enforced() {
     .await;
     assert!(
         ok.location()
-            .ends_with("tasks=2000&tags=0&views=0&events=0"),
+            .ends_with("tasks=4000&tags=0&views=0&events=0"),
         "{}",
         ok.location()
     );

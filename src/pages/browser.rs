@@ -37,7 +37,29 @@ export function close_modal(el) {
   el.close();
   const opener = el.__opener;
   el.__opener = null;
-  if (opener && opener.focus && document.contains(opener)) opener.focus();
+  if (!opener || !opener.focus) return;
+  if (document.contains(opener)) opener.focus();
+  if (opener.id) keep_focus(opener.id);
+}
+// The lists are drawn again after a dialog, with new elements: the one with the same id gets
+// the focus, unless the owner does something else first.
+function keep_focus(id) {
+  const until = performance.now() + 2000;
+  let is_over = false;
+  const stop = () => { is_over = true; };
+  const events = ['pointerdown', 'keydown'];
+  events.forEach((name) => window.addEventListener(name, stop, { capture: true, once: true }));
+  const look = () => {
+    const now = document.activeElement;
+    if (now && now !== document.body && now.id !== id) is_over = true;
+    if (is_over || performance.now() > until) {
+      events.forEach((name) => window.removeEventListener(name, stop, { capture: true }));
+      return;
+    }
+    if (!now || now === document.body) document.getElementById(id)?.focus();
+    setTimeout(look, 30);
+  };
+  look();
 }
 export function blur_active() {
   const el = document.activeElement;

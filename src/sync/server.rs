@@ -13,7 +13,6 @@ use super::{
     times,
 };
 use crate::{
-    auth::session,
     clock::{DAY, MINUTE, SECOND},
     storage::{Read, StorageError, Table, Write, file::Writing},
     tasks::{
@@ -56,8 +55,6 @@ struct Device {
     last_at: i64,
     /// The last contact.
     synced_at: i64,
-    /// The key of its session. The settings show the device while that lives.
-    session: String,
     /// Handles the device gave to tags that exist under another one, with that one and the
     /// number of the change, until the device knows them.
     aliases: Vec<(String, String, u64)>,
@@ -73,13 +70,8 @@ enum Outcome {
     Refused(&'static str),
 }
 
-/// Handles one request of the session with the key `session`. An error undoes all of it, and the device sends it again.
-pub fn receive(
-    tx: &mut Writing,
-    request: Request,
-    session: &str,
-    now: i64,
-) -> Result<Answer, TaskError> {
+/// Handles one request. An error undoes all of it, and the device sends it again.
+pub fn receive(tx: &mut Writing, request: Request, now: i64) -> Result<Answer, TaskError> {
     let file = tx.file()?;
     let known: Option<Device> = tx.get(&DEVICES, &request.device)?;
     let is_new = known.is_none();
@@ -94,7 +86,6 @@ pub fn receive(
     let count = device.aliases.len();
     device.aliases.retain(|(_, _, seq)| *seq > request.done);
     let mut has_news = is_new
-        || device.session != session
         || device.aliases.len() != count
         || device.synced_at < now - CONTACT_INTERVAL
         || device.synced_at > now;
@@ -109,7 +100,6 @@ pub fn receive(
     }
     if has_news {
         device.synced_at = now;
-        device.session = session.to_owned();
         tx.put(&DEVICES, &request.device, &device)?;
     }
     let run = tx.run().to_owned();
@@ -301,16 +291,4 @@ pub fn cleanup(tx: &mut Writing, now: i64) -> Result<(), StorageError> {
         }
     }
     Ok(())
-}
-
-/// When each device that is logged in synced last, the latest first, with its id.
-pub fn devices(tx: &impl Read, now: i64) -> Result<Vec<(String, i64)>, StorageError> {
-    let mut devices = Vec::new();
-    for (id, device) in tx.all(&DEVICES)? {
-        if session::is_live_key(tx, &device.session, now)? {
-            devices.push((id, device.synced_at));
-        }
-    }
-    devices.sort_by_key(|(_, synced_at)| std::cmp::Reverse(*synced_at));
-    Ok(devices)
 }

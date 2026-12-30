@@ -1367,7 +1367,6 @@ fn the_service_worker_has_no_injection_sinks_and_opens_only_the_root() {
         "eval(",
         "new Function",
         "Function(",
-        "importScripts",
         "XMLHttpRequest",
         "setTimeout(\"",
         "location.href",
@@ -1378,6 +1377,9 @@ fn the_service_worker_has_no_injection_sinks_and_opens_only_the_root() {
     ] {
         assert!(!code.contains(sink), "sw.js contains {sink}");
     }
+    // Only the other half of the worker is loaded.
+    assert_eq!(code.matches("importScripts").count(), 1);
+    assert!(code.contains("importScripts('/sw-local.js');"));
     let opens: Vec<&str> = code
         .match_indices("openWindow(")
         .map(|(i, _)| &code[i..])

@@ -69,7 +69,10 @@ pub fn TemplatesPage() -> impl IntoView {
     let deleting = Deleting::new(refresh);
     let pinning = Pinning::new(refresh);
     let saving = TemplateSaving::new();
-    let templates = Resource::new(move || (reload.get(), saving.saved()), |_| list_templates());
+    let templates = Resource::new(
+        move || (reload.get(), saving.saved(), refresh.get()),
+        |_| list_templates(),
+    );
     let view_dialog = ViewDialogState::new(refresh);
     let tag_dialog = TagDialogState::new(refresh);
     let event_dialog = EventDialogState::new(refresh);
