@@ -2,6 +2,8 @@
 
 How Bocka looks, in the whole app. The owner asked for a complete overhaul and for normal, neutral colours; the rest is chosen by the team. The colours are the tokens at the top of `style/main.css`.
 
+The app follows the owner's design language (`AGENTS.md` "Design"). This file has what that leaves open, and where Bocka deviates from it and why. No deviations so far.
+
 - **Colours:** a white page, a light grey left pane and one accent, blue, for what can be pressed or is chosen. Red is only for overdue dates, errors and deleting. The dark theme has the same roles in dark greys. Text has a contrast of at least 4.5:1.
 - **Lines, not boxes:** tasks are rows with a thin line between them, and subtasks the same, indented. Only what lies over the page has a box with a shadow: dialogs, menus, lists and the calendar.
 - **Writing on a line:** the field for a new task and the title in the detail view are large text on a line. The line gets blue and thicker with the focus, instead of the outline that all other controls have.

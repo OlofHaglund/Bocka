@@ -2,7 +2,7 @@
 
 Instructions for AI coding agents (and humans) working on this repository.
 This file is self-contained: everything needed to work on the project is here
-or in the files it links to.
+or in the files it links to, except the owner's design language ("Design" below).
 
 ## Project Summary
 
@@ -92,6 +92,14 @@ Work is split into three roles. One agent may take several roles, except that
   change production code. A test that finds a bug stays, marked
   `#[ignore = "BUG: <what is wrong>"]`, and is reported; every fixed bug keeps
   its test as a regression test.
+
+## Design
+
+Follow the design language in `~/Documents/Design-Language/` (start with its `README.md`, then only the files relevant to the task). It is the owner's shared reference and is not part of this repository; without access to it, follow `design/visual-design.md`.
+
+- What is **Set** there applies to every change of how the app looks, behaves or words things. What is **Open** is decided here: keep to `design/visual-design.md`, and tell the owner about new choices.
+- Write deviations in `design/visual-design.md`, with the reason. Don't edit the design language from this project; propose changes to the owner.
+- It never overrides the security rules, such as the Content-Security-Policy (`design/conventions.md`): no fonts, styles or images from other servers.
 
 ## Working Guidelines
 
