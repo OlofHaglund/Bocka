@@ -1096,13 +1096,17 @@ class Run:
         self.b.type(what, field, new)
 
     def pick_date(self, field, date):
-        """Picks a day of this month or the next in a calendar of the open dialog."""
+        """Picks a day in a calendar of the open dialog: of the month it opens on, or of the
+        one before or after."""
         b = self.b
         b.click(f"the {field} button", f"document.getElementById('{field}_button')")
         day = "dialog().querySelector(`.calendar-day[aria-label=\"${a}\"]`)"
         b.wait("the calendar", "dialog().querySelector('.calendar')")
         if not b.js(day, date.isoformat()):
-            b.click("the next month", "dialog().querySelector('.calendar [aria-label=\"Next month\"]')")
+            # The calendar opens on the month of the date in the field.
+            first = b.js("dialog().querySelector('.calendar-day').ariaLabel")
+            way = "Previous month" if date.isoformat() < first else "Next month"
+            b.click(way, "dialog().querySelector(`.calendar [aria-label=\"${a}\"]`)", way)
         b.click(f"the day {date}", day, date.isoformat())
         b.wait("the calendar is closed", "!dialog().querySelector('.calendar')")
 
