@@ -14,6 +14,7 @@ pub mod delay_api;
 pub mod delete_api;
 pub mod event_api;
 pub mod messages;
+pub mod order_api;
 pub mod phases;
 pub mod pin_api;
 pub mod recurrence;

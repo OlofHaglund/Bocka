@@ -1,7 +1,8 @@
 //! The page side of subtasks (TK009, `design/subtasks.md`): the confirmation
 //! "Are all subtasks done?" shown before a parent with open subtasks is checked
 //! (from a row or from the detail view), and the Subtasks section of the detail
-//! view (the list with checkboxes and titles, and the "Add subtask" field).
+//! view (the list with checkboxes and titles, and the "Add subtask" field), and the "Create
+//! subtask" dialog of the context menu.
 //!
 //! The flag `complete_subtasks` is only ever sent after "Yes, complete all" was
 //! chosen. Titles are text nodes only; element ids are built from handles.
@@ -13,7 +14,7 @@ use super::{
     tag_suggest::{Suggest, TagTitleInput},
 };
 use crate::tasks::{
-    api::{SubtaskItem, error_code, set_task_completed},
+    api::{SubtaskItem, TaskRef, error_code, set_task_completed},
     messages::task_error_message,
     subtask_api::create_subtask,
 };
@@ -71,6 +72,93 @@ pub fn ConfirmSubtasks(state: SubtaskConfirm) -> impl IntoView {
                     state.open.set(false);
                 }>"No"</button>
             </div>
+        </Modal>
+    }
+}
+
+/// The state of the "Create subtask" dialog. `Copy`, like the other page state.
+#[derive(Clone, Copy)]
+pub struct NewSubtask {
+    /// Whether the dialog is open.
+    open: RwSignal<bool>,
+    /// The task that gets the subtask.
+    parent: RwSignal<Option<TaskRef>>,
+    /// The title as typed.
+    title: RwSignal<String>,
+    /// The error shown in the dialog, by code.
+    error: RwSignal<Option<String>>,
+    /// A subtask is being created.
+    is_busy: StoredValue<bool>,
+    /// The page's counter that makes the list fetch again.
+    refresh: RwSignal<u32>,
+}
+
+impl NewSubtask {
+    /// A closed dialog. `refresh` is the page's refetch counter.
+    pub fn new(refresh: RwSignal<u32>) -> Self {
+        Self {
+            open: RwSignal::new(false),
+            parent: RwSignal::new(None),
+            title: RwSignal::new(String::new()),
+            error: RwSignal::new(None),
+            is_busy: StoredValue::new(false),
+            refresh,
+        }
+    }
+
+    /// Opens the dialog for a subtask of `parent`.
+    pub fn ask(self, parent: TaskRef) {
+        self.title.set(String::new());
+        self.error.set(None);
+        self.parent.set(Some(parent));
+        self.open.set(true);
+    }
+
+    /// Creates the subtask and closes the dialog, or shows the error in it.
+    fn create(self) {
+        let title = self.title.get_untracked();
+        let Some(parent) = self.parent.get_untracked() else {
+            return;
+        };
+        if title.trim().is_empty() || self.is_busy.get_value() {
+            return;
+        }
+        self.is_busy.set_value(true);
+        spawn_local(async move {
+            let result = create_subtask(parent.id, title).await;
+            self.is_busy.set_value(false);
+            match result {
+                Ok(_) => self.open.set(false),
+                Err(e) => self.error.set(Some(error_code(&e))),
+            }
+            self.refresh.update(|n| *n += 1);
+        });
+    }
+}
+
+/// The "Create subtask" dialog of the context menu (TK009): the parent's title (a text node)
+/// and a title field with `#tag` autocomplete. Enter or the button creates the subtask.
+#[component]
+pub fn NewSubtaskDialog(state: NewSubtask) -> impl IntoView {
+    let suggest = Suggest::new();
+    let create = Callback::new(move |()| state.create());
+    view! {
+        <Modal open=state.open label="Create subtask" inner_open=suggest.open>
+            <h2>"Create subtask"</h2>
+            <p class="muted new-subtask-parent">
+                "in: "{move || state.parent.get().map(|parent| parent.title)}
+            </p>
+            <div class="new-subtask-field">
+                <label class="visually-hidden" for="menu-subtask">"Title"</label>
+                <TagTitleInput id="menu-subtask" list_id="menu-subtask-list" value=state.title
+                    suggest=suggest placeholder="Title" autofocus=true
+                    on_input=Callback::new(move |()| state.error.set(None))
+                    on_enter=create/>
+            </div>
+            {move || state.error.get().map(|code| view! {
+                <p class="field-error" role="alert">{task_error_message(&code)}</p>
+            })}
+            <button type="button" on:click=move |_| create.run(())>"Create subtask"</button>
         </Modal>
     }
 }

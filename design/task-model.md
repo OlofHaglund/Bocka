@@ -140,3 +140,16 @@ the team:
   is the owner's.
 - Server functions: `list_completed` (read-only), `set_keep_completed` (`keep_invalid`),
   `reopen_task`; Origin guard and session as usual.
+
+## Order
+
+The owner can change the order of the tasks (TK017). Chosen by the team:
+
+- **One order for all lists.** A task has one place, not one per view: moved up in Today, it is also further up in All.
+- **`position`** is a place on the scale of the times of creation and counts instead of `created_at`. A task that was never moved has none. So new tasks still come on top.
+- `move_task(task, other, newer)` puts a task right next to another one, halfway to the next. Where there is no room, the tasks after it move by a millisecond each. A task moved to the top gets the time of the move.
+- **Views** show the highest place first, the subtasks of a parent the lowest first. So the page translates "above" to newer or older. A subtask has one place for both.
+- Only within one list: the rows of a view, one phase section of an event, or the subtasks of one parent.
+- Not affected: completed tasks, which are sorted by when they were checked, and the lists of tasks to choose from in dialogs.
+- **Sync:** the place is a field of its own, `place`. A move next to a task that was deleted meanwhile is dropped without a message.
+- Saving an event as a template takes the order of the view.

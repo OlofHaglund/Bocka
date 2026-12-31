@@ -10,6 +10,10 @@
 //! <phase>" in the context menu calls `set_task_event_phase` for the event of the
 //! view; the banner "Moved to <phase>." offers Undo.
 //!
+//! It also changes the order (TK017, `design/task-model.md` "Order"): a drop near the top or
+//! bottom edge of a row of the same list puts the task there, as "Move up" and "Move down"
+//! in the context menu do. `move_task` stores it.
+//!
 //! Every change of a parent goes through `set_task_parent`, which checks every rule again on
 //! the server, so a stale page can only be refused, never break a rule. The
 //! highlight of valid targets is a hint built from what the page knows. Titles are
@@ -24,6 +28,7 @@ use crate::tasks::{
     api::{TaskRef, error_code},
     event_api::set_task_event_phase,
     messages::task_error_message,
+    order_api::move_task,
     phases::Phase,
     subtask_api::{list_parent_candidates, set_task_parent},
     subtasks::MAX_SUBTASKS,
@@ -40,6 +45,50 @@ const PICKER_MAX: usize = 50;
 /// The id of the dialog's filter field.
 const FILTER_ID: &str = "parent-filter";
 
+/// The part of a row, at its top and at its bottom, where a drop puts a task next to it
+/// instead of making it a subtask.
+const EDGE: f64 = 0.3;
+
+/// The list a row is in: tasks change places only within one (TK017).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Spot {
+    /// For a row under its parent, the parent's handle.
+    pub nested_in: Option<String>,
+    /// The phase section of an event view, as the list has it.
+    pub section: Option<String>,
+}
+
+/// The handles of the rows next to a row in its list.
+#[derive(Clone, Debug, Default)]
+struct Neighbours {
+    /// The row above it.
+    above: Option<String>,
+    /// The row below it.
+    below: Option<String>,
+}
+
+/// Where on a row a drop lands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// Right above it.
+    Above,
+    /// On it: the task becomes a subtask.
+    On,
+    /// Right below it.
+    Below,
+}
+
+impl Place {
+    /// What [`Connecting::hovered`] is over this place of the row `id`.
+    pub fn key(self, id: &str) -> String {
+        match self {
+            Self::Above => format!("above:{id}"),
+            Self::On => id.to_owned(),
+            Self::Below => format!("below:{id}"),
+        }
+    }
+}
+
 /// The task being dragged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dragged {
@@ -53,6 +102,8 @@ pub struct Dragged {
     /// Its phase in the event of the view (EV007); `None` outside an event view
     /// and for a subtask, which no phase section accepts.
     pub phase: Option<Phase>,
+    /// The list it is in.
+    pub spot: Spot,
 }
 
 /// What a row knows about itself as a drop target.
@@ -64,16 +115,19 @@ pub struct Target {
     pub is_subtask: bool,
     /// The row's task has [`MAX_SUBTASKS`] subtasks already.
     pub full: bool,
+    /// The list the row is in.
+    pub spot: Spot,
 }
 
 impl Target {
-    /// A row's target facts from its handle, subtask state and subtask count.
-    pub fn new(id: String, is_subtask: bool, subtasks_total: u32) -> Self {
+    /// A row's target facts from its handle, subtask state, subtask count and list.
+    pub fn new(id: String, is_subtask: bool, subtasks_total: u32, spot: Spot) -> Self {
         let full = usize::try_from(subtasks_total).unwrap_or(usize::MAX) >= MAX_SUBTASKS;
         Self {
             id,
             is_subtask,
             full,
+            spot,
         }
     }
 }
@@ -118,11 +172,14 @@ enum MoveBanner {
 pub struct Connecting {
     /// The task being dragged, if any.
     dragged: RwSignal<Option<Dragged>>,
-    /// During a touch drag: the target under the finger (a handle, or `zone`).
+    /// The target under the pointer ([`Place::key`], or for a finger also `zone` or a
+    /// phase section).
     hover: RwSignal<String>,
-    /// The titles of the rows that can be targets, by handle (for the banner of a
-    /// touch drop, which only knows the handle).
-    titles: StoredValue<HashMap<String, String>>,
+    /// The titles and facts of the rows that can be targets, by handle (for a touch
+    /// drop, which only knows the handle, and the banner).
+    rows: StoredValue<HashMap<String, (String, Target)>>,
+    /// The handles of the rows above and below each row in its list.
+    neighbours: StoredValue<HashMap<String, Neighbours>>,
     /// The banner, if any.
     banner: RwSignal<Option<MoveBanner>>,
     /// The task the "Make subtask of…" dialog is for.
@@ -141,7 +198,8 @@ impl Connecting {
         Self {
             dragged: RwSignal::new(None),
             hover: RwSignal::new(String::new()),
-            titles: StoredValue::new(HashMap::new()),
+            rows: StoredValue::new(HashMap::new()),
+            neighbours: StoredValue::new(HashMap::new()),
             banner: RwSignal::new(None),
             picker_task: RwSignal::new(None),
             picker_open: RwSignal::new(false),
@@ -156,11 +214,101 @@ impl Connecting {
         self.event.set_value(event);
     }
 
-    /// Remembers the title of the row `id` for the banner.
-    pub fn register(self, id: String, title: String) {
-        self.titles.update_value(|map| {
-            map.insert(id, title);
+    /// Remembers a row by its title and facts.
+    pub fn register(self, title: String, target: Target) {
+        self.rows.update_value(|map| {
+            map.insert(target.id.clone(), (title, target));
         });
+    }
+
+    /// The title of the row `id`.
+    pub fn title_of(self, id: &str) -> String {
+        self.rows
+            .with_value(|map| map.get(id).map(|(title, _)| title.clone()))
+            .unwrap_or_default()
+    }
+
+    /// Remembers the order of the rows of one list.
+    pub fn register_order(self, ids: &[String]) {
+        self.neighbours.update_value(|map| {
+            for (i, id) in ids.iter().enumerate() {
+                let above = i.checked_sub(1).and_then(|above| ids.get(above));
+                let next = Neighbours {
+                    above: above.cloned(),
+                    below: ids.get(i + 1).cloned(),
+                };
+                map.insert(id.clone(), next);
+            }
+        });
+    }
+
+    /// Whether the row `id` has one above and one below it in its list.
+    pub fn steps(self, id: &str) -> (bool, bool) {
+        let next = self.neighbours_of(id);
+        (next.above.is_some(), next.below.is_some())
+    }
+
+    /// The rows next to the row `id`.
+    fn neighbours_of(self, id: &str) -> Neighbours {
+        self.neighbours
+            .with_value(|map| map.get(id).cloned())
+            .unwrap_or_default()
+    }
+
+    /// "Move up" and "Move down" (TK017): the task changes places with the row above or
+    /// below it.
+    pub fn step(self, task: String, up: bool) {
+        let next = self.neighbours_of(&task);
+        if let Some(other) = if up { next.above } else { next.below } {
+            self.place(task, other, up);
+        }
+    }
+
+    /// Puts `task` right above or below the row `other` of the same list. The list
+    /// reloads; a failure shows in the banner.
+    fn place(self, task: String, other: String, above: bool) {
+        let is_nested = self.rows.with_value(|map| {
+            map.get(&other)
+                .is_some_and(|(_, target)| target.spot.nested_in.is_some())
+        });
+        // Views show the newest first, a parent its oldest subtask.
+        let newer = above != is_nested;
+        spawn_local(async move {
+            if let Err(e) = move_task(task, other, newer).await {
+                self.show(MoveBanner::Failed(error_code(&e)));
+            }
+            self.refresh.update(|n| *n += 1);
+        });
+    }
+
+    /// Where a drop on `target` lands, `part` of the way down its row (see
+    /// `browser::row_part`); `None` when it isn't allowed. Untracked, for event handlers.
+    pub fn place_on(self, target: &Target, part: f64) -> Option<Place> {
+        self.dragged
+            .with_untracked(|dragged| dragged.as_ref().and_then(|d| place_at(d, target, part)))
+    }
+
+    /// A drop on `place` of the row `target`.
+    pub fn drop_at(self, target: String, place: Place) {
+        if place == Place::On {
+            return self.drop_on(target);
+        }
+        let Some(dragged) = self.dragged.get_untracked() else {
+            return;
+        };
+        self.cancel();
+        self.place(dragged.id, target, place == Place::Above);
+    }
+
+    /// The row and place that a touch is over, from the `row:` lines of
+    /// `browser::drop_target_at`: the innermost row that takes the drop.
+    pub fn row_at(self, lines: &str) -> Option<(String, Place)> {
+        lines.lines().find_map(|line| {
+            let (id, part) = line.strip_prefix("row:")?.split_once(' ')?;
+            let target = self.rows.with_value(|map| map.get(id).cloned())?.1;
+            let place = self.place_on(&target, part.parse().ok()?)?;
+            Some((target.id, place))
+        })
     }
 
     /// Starts a drag of `dragged`.
@@ -186,12 +334,6 @@ impl Connecting {
     pub fn accepts(self, target: &Target) -> bool {
         self.dragged
             .with(|dragged| dragged.as_ref().is_some_and(|d| allowed(d, target)))
-    }
-
-    /// [`Self::accepts`] without tracking, for event handlers.
-    pub fn accepts_untracked(self, target: &Target) -> bool {
-        self.dragged
-            .with_untracked(|dragged| dragged.as_ref().is_some_and(|d| allowed(d, target)))
     }
 
     /// Whether the phase section `phase` accepts a drop (EV007): a task that is
@@ -249,12 +391,12 @@ impl Connecting {
             .with(|dragged| dragged.as_ref().is_some_and(|d| d.parent.is_some()))
     }
 
-    /// The touch target under the finger (a handle or `zone`), tracked.
+    /// The target under the pointer, tracked.
     pub fn hovered(self) -> String {
         self.hover.get()
     }
 
-    /// Sets the touch target under the finger.
+    /// Sets the target under the pointer.
     pub fn set_hover(self, target: String) {
         if self.hover.get_untracked() != target {
             self.hover.set(target);
@@ -262,15 +404,12 @@ impl Connecting {
     }
 
     /// A drop on the row `parent`: the dragged task becomes its subtask.
-    pub fn drop_on(self, parent: String) {
+    fn drop_on(self, parent: String) {
         let Some(dragged) = self.dragged.get_untracked() else {
             return;
         };
         self.cancel();
-        let title = self
-            .titles
-            .with_value(|map| map.get(&parent).cloned())
-            .unwrap_or_default();
+        let title = self.title_of(&parent);
         self.move_task(dragged.id, parent, title);
     }
 
@@ -362,6 +501,22 @@ fn allowed(dragged: &Dragged, target: &Target) -> bool {
         && !target.is_subtask
         && !target.full
         && dragged.parent.as_deref() != Some(target.id.as_str())
+}
+
+/// Where a drop of `dragged` lands, `part` of the way down the row `target`. Rows of the same
+/// list have an edge at the top and the bottom for changing the order (TK017), and half of the
+/// row each when the task can't become a subtask. More than 1 is over the row's subtasks,
+/// where it can only go below all of them.
+fn place_at(dragged: &Dragged, target: &Target, part: f64) -> Option<Place> {
+    let can_connect = allowed(dragged, target) && part <= 1.0;
+    let can_order = dragged.id != target.id && dragged.spot == target.spot;
+    let edge = if can_connect { EDGE } else { 0.5 };
+    match (can_connect, can_order) {
+        (_, true) if part < edge => Some(Place::Above),
+        (_, true) if part >= 1.0 - edge => Some(Place::Below),
+        (true, _) => Some(Place::On),
+        _ => None,
+    }
 }
 
 /// The page-side rule of a phase section that accepts a drop (see

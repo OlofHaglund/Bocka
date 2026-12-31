@@ -35,7 +35,7 @@ use crate::tasks::{
     },
 };
 
-/// How far in the future `created_at`, `completed_at` and `last_completed_at` may
+/// How far in the future `created_at`, `position`, `completed_at` and `last_completed_at` may
 /// be: one day, for clock differences between machines.
 const FUTURE_SLACK_SECS: i64 = 86_400;
 
@@ -94,6 +94,8 @@ pub struct CheckedTask {
     pub remind: Option<RemindAt>,
     /// Creation instant, if the file has one.
     pub created_at: Option<String>,
+    /// Its place in the lists as an instant, when the owner moved it (TK017).
+    pub position: Option<String>,
     /// Completion instant.
     pub completed_at: Option<String>,
     /// Instant of the latest check of a recurring task.
@@ -405,6 +407,7 @@ fn check_task(
     let remind = validate_remind(task.remind_at.as_deref().unwrap_or(""), due)
         .map_err(|e| BackupError::rule(e, "tasks", index))?;
     let created_at = check_instant(task.created_at.as_deref(), now, "tasks", index)?;
+    let position = check_instant(task.position.as_deref(), now, "tasks", index)?;
     let completed_at = check_instant(task.completed_at.as_deref(), now, "tasks", index)?;
     let last_completed_at = check_instant(task.last_completed_at.as_deref(), now, "tasks", index)?;
     let recurrence = task
@@ -436,6 +439,7 @@ fn check_task(
         start,
         remind,
         created_at,
+        position,
         completed_at,
         last_completed_at,
         tags,

@@ -242,7 +242,7 @@ impl<'a> Changes<'a> {
 
     /// A change of the tags, connections and pins, or a new task.
     fn of_records(&mut self) -> Change {
-        match self.random.between(0, 9) {
+        match self.random.between(0, 11) {
             0..=2 => {
                 let most = *self.random.pick(&[1, 1, 3, 11]);
                 let new = New {
@@ -279,6 +279,10 @@ impl<'a> Changes<'a> {
                     false => String::new(),
                 };
                 Change::SetParent(self.any_task(), parent)
+            }
+            9..=10 => {
+                let (task, other) = (self.any_task(), self.any_task());
+                Change::Move(task, other, self.random.chance(50))
             }
             _ => {
                 let view = match self.random.between(0, 9) {

@@ -255,6 +255,82 @@ fn connect(task: &str, parent: &str) -> Value {
     json!({"SetTaskParent": {"task": task, "parent": parent}})
 }
 
+/// Moving a task next to another one, to the side of the newer ones or not.
+fn place(task: &str, other: &str, newer: bool) -> Value {
+    json!({"MoveTask": {"task": task, "other": other, "newer": newer}})
+}
+
+/// The titles of all tasks as All shows them, from the top.
+fn in_order(book: &Book) -> Vec<String> {
+    let mut tasks: Vec<&Task> = book.tasks.iter().map(|(_, task)| task).collect();
+    tasks.sort_by_key(|task| std::cmp::Reverse(task.order()));
+    tasks.into_iter().map(|task| task.title.clone()).collect()
+}
+
+/// Two devices move the same task: the later move wins, whichever arrives first. Moves of
+/// different tasks both remain, and so do other changes of a moved task (TK017).
+#[tokio::test]
+async fn the_later_move_of_a_task_wins() {
+    for later_arrives_first in [false, true] {
+        let made = ["D", "C", "B", "A"].map(create);
+        let (server, mut one, mut two) = two_devices(&made).await;
+        let [a, b, c, d] = ["A", "B", "C", "D"].map(|title| task_id(&one.book(), title));
+        one.done(place(&d, &a, true), at(10));
+        one.done(place(&c, &a, false), at(11));
+        assert_eq!(in_order(&one.book()), ["D", "A", "C", "B"]);
+        two.done(place(&d, &b, true), at(20));
+        two.done(retitle(&c, "C2"), at(21));
+        assert_eq!(in_order(&two.book()), ["A", "D", "B", "C2"]);
+        if later_arrives_first {
+            two.sync(&server, at(30)).await;
+        }
+        let book = settle(&server, &mut one, &mut two, at(40)).await;
+        assert_eq!(in_order(&book), ["A", "C2", "D", "B"]);
+        assert_eq!(one.status().refused, [""; 0]);
+        assert_eq!(two.status().refused, [""; 0]);
+    }
+}
+
+/// A move next to a task that the other device has deleted meanwhile is dropped without a
+/// message, and the task stays where it was; a move of a deleted task is refused as every
+/// change of one (TK017).
+#[tokio::test]
+async fn a_move_next_to_a_deleted_task_is_dropped() {
+    let made = ["C", "B", "A"].map(create);
+    let (server, mut one, mut two) = two_devices(&made).await;
+    let [a, b, c] = ["A", "B", "C"].map(|title| task_id(&one.book(), title));
+    one.done(json!({"DeleteTask": {"task": a}}), at(10));
+    two.done(place(&c, &a, true), at(20));
+    two.done(retitle(&b, "B2"), at(21));
+    let book = settle(&server, &mut one, &mut two, at(30)).await;
+    assert_eq!(in_order(&book), ["B2", "C"]);
+    assert_eq!(task(&book, "C").position, None);
+    assert_eq!(two.status().refused, [""; 0]);
+
+    one.done(json!({"DeleteTask": {"task": b}}), at(40));
+    two.done(place(&b, &c, false), at(50));
+    let book = settle(&server, &mut one, &mut two, at(60)).await;
+    assert_eq!(in_order(&book), ["C"]);
+    assert_eq!(two.status().refused, ["task_gone"]);
+    // On the device itself a deleted task is an error, and so is a malformed handle anywhere.
+    for other in [a.as_str(), "1", ""] {
+        assert_eq!(two.refused(place(&c, other, true), at(70)), "task_gone");
+    }
+    let move_next_to_nothing = Waiting {
+        seq: 1000,
+        at: at(80),
+        zone: "UTC".into(),
+        seed: "seed".into(),
+        made: Vec::new(),
+        op: place(&c, "1", true).to_string(),
+    };
+    let mut request = two.ask(at(80));
+    request.ops = vec![move_next_to_nothing];
+    let answer = server.answer(&request, at(80)).await;
+    let codes: Vec<&str> = answer.refused.iter().map(|r| r.code.as_str()).collect();
+    assert_eq!(codes, ["task_gone"]);
+}
+
 /// A becomes a subtask of B on one device, and B of A on the other: the later one is undone,
 /// whichever arrives first.
 #[tokio::test]

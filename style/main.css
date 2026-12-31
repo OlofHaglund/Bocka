@@ -965,6 +965,11 @@ button.task-parent {
 .drag-handle:active { cursor: grabbing; }
 .task-list li.drop-target { border-radius: 6px; box-shadow: 0 0 0 1px var(--primary); }
 .task-list li.drop-target.drop-hover { background: var(--tint); box-shadow: 0 0 0 2px var(--primary); }
+/* Changing the order (TK017): a line where the task goes. */
+.task-list li.drop-above { border-radius: 0; box-shadow: 0 -3px 0 0 var(--primary); }
+.task-list li.drop-below { border-radius: 0; box-shadow: 0 3px 0 0 var(--primary); }
+.new-subtask-field { position: relative; margin-bottom: 0.75rem; }
+.new-subtask-parent { overflow-wrap: anywhere; }
 .drop-zone {
   position: sticky;
   top: 0;

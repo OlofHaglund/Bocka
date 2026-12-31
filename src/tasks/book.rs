@@ -34,6 +34,7 @@ pub mod delete;
 pub mod edit;
 pub mod events;
 pub mod list;
+mod order;
 pub mod pins;
 pub mod records;
 pub mod reminders;

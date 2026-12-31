@@ -29,6 +29,7 @@ mod many_pauses;
 mod mobile;
 mod more_actions;
 mod old_events;
+mod order;
 mod overdue;
 mod pages;
 mod phase_moves;

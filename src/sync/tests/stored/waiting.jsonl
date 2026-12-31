@@ -39,3 +39,4 @@
 {"seq":39,"at":1794136590000000,"zone":"UTC","seed":"5166120a-f386-4ffe-8480-7dbafcd2bce7","made":[],"op":"{\"SetKeepCompleted\":{\"keep\":\"never\"}}"}
 {"seq":40,"at":1794136600000000,"zone":"UTC","seed":"1073f430-4121-4b05-9880-2cec3ba75af1","made":["300baf35-6e17-44e3-a0af-53059613e63a"],"op":"{\"DeleteTask\":{\"task\":\"e975a20e-5638-421d-ae38-b237263408a0\"}}"}
 {"seq":41,"at":1794136610000000,"zone":"UTC","seed":"ebe2a1ca-be78-4187-bdf4-a10480e3e4df","made":[],"op":"{\"UndoDeleteTask\":{\"token\":\"300baf35-6e17-44e3-a0af-53059613e63a\"}}"}
+{"seq":42,"at":1794136620000000,"zone":"UTC","seed":"3c0f7c52-8d0e-4b8e-9a55-6d1f0f4c2b17","made":[],"op":"{\"MoveTask\":{\"task\":\"b117b24b-6cd7-4902-9cf3-c7050f327522\",\"other\":\"e975a20e-5638-421d-ae38-b237263408a0\",\"newer\":false}}"}

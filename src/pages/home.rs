@@ -38,7 +38,7 @@ use super::{
     notifications::renew_on_server,
     pinning::{PinError, Pinning},
     reminders::ReminderPopup,
-    subtasks::{ConfirmSubtasks, SubtaskConfirm},
+    subtasks::{ConfirmSubtasks, NewSubtask, NewSubtaskDialog, SubtaskConfirm},
     sync_notice::SyncNotice,
     tag_chips::TagChips,
     tag_dialogs::{TagDialog, TagDialogState},
@@ -52,7 +52,8 @@ use super::{
 use crate::auth::messages::error_message;
 use crate::tasks::{
     api::{
-        CreateTask, PinnedItem, Prefill, SetTaskCompleted, TagView, TaskList, TaskView, list_tasks,
+        CreateTask, PinnedItem, Prefill, SetTaskCompleted, TagView, TaskList, TaskRef, TaskView,
+        list_tasks,
     },
     messages::{task_error_message, task_notice_message},
     phases::Phase,
@@ -196,6 +197,7 @@ pub fn HomePage() -> impl IntoView {
     // Connecting by dragging (TK010), reached by the rows through the context.
     let connecting = Connecting::new(refresh);
     let delaying = Delaying::new(refresh);
+    let new_subtask = NewSubtask::new(refresh);
     provide_context(connecting);
     let saving = TemplateSaving::new();
     let save_event_template = Callback::new(move |event: String| saving.save_event(event));
@@ -272,6 +274,11 @@ pub fn HomePage() -> impl IntoView {
                     saving.save_event(id);
                 }
             })
+            on_step=Callback::new(move |(task, up)| connecting.step(task, up))
+            on_create_subtask=Callback::new(move |id: String| {
+                let title = connecting.title_of(&id);
+                new_subtask.ask(TaskRef { id, title });
+            })
             on_make_subtask=Callback::new(move |task| connecting.pick_parent(task))
             on_make_independent=Callback::new(move |task| connecting.make_independent(task))
             on_move_phase=Callback::new(move |(task, from, to)| connecting.move_phase(task, from, to))
@@ -279,6 +286,7 @@ pub fn HomePage() -> impl IntoView {
             on_delay=Callback::new(move |offer| delaying.choose_day(offer))/>
         <DelayDialog state=delaying today=today/>
         <ParentPicker state=connecting/>
+        <NewSubtaskDialog state=new_subtask/>
         <ConfirmDeleteView deleting=deleting current=shown_view/>
         <TagDialog state=tag_dialog current=shown_view/>
         <ConfirmSubtasks state=subtask_confirm/>

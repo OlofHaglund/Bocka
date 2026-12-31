@@ -71,7 +71,7 @@ through `src/background.rs`.
 - **Not stored, because it follows from the rest:** the parent of a tag (from its name), the
   lowercase name of a tag, and the time of the last change of a task, which nothing used.
 - **Handles** (random UUIDs) are the only ids; the internal numbers are gone.
-- **Order:** lists sort by the time of creation. Records created at the same moment get times
+- **Order:** lists sort by the time of creation, or a task's `position` ([task-model.md](task-model.md) "Order"). Records created at the same moment get times
   one microsecond apart, because there is no internal number to decide.
 - **Time zones** come from a copy of the time zone data in the program (`jiff`), so they no
   longer depend on Postgres or the container. A name must match exactly. A device asks
