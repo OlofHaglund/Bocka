@@ -13,6 +13,7 @@ use crate::tasks::{
     delete_api::{DeleteEvent, DeleteTask, DeleteView, UndoDeleteTask},
     error::TaskError,
     event_api::{CreateEvent, DeleteOldEvents, SetTaskEventPhase, UpdateEvent},
+    order_api::MoveTask,
     pin_api::SetPinned,
     subtask_api::{CreateSubtask, SetTaskParent},
     tag_api::{AddTaskTag, DeleteTag, RemoveTaskTag, RenameTag},
@@ -67,6 +68,7 @@ ops!(
     DeleteTask,
     DeleteTemplate,
     DeleteView,
+    MoveTask,
     RemoveTaskTag,
     RenameTag,
     ReopenTask,
@@ -101,6 +103,8 @@ pub mod field {
     pub const DATES: &str = "dates";
     /// Whether a task is checked.
     pub const DONE: &str = "done";
+    /// The place of a task in the lists.
+    pub const PLACE: &str = "place";
     /// The parent of a subtask.
     pub const PARENT: &str = "parent";
     /// What happens when a task is checked.
@@ -138,6 +142,7 @@ impl Op {
             Self::DelayTask(call) => (&call.task, field::DATES.into()),
             Self::SetTaskCompleted(call) => (&call.task, field::DONE.into()),
             Self::ReopenTask(call) => (&call.task, field::DONE.into()),
+            Self::MoveTask(call) => (&call.task, field::PLACE.into()),
             Self::SetTaskParent(call) => (&call.task, field::PARENT.into()),
             Self::StartTimer(call) => (&call.task, field::TIMER.into()),
             Self::StopTimer(call) => (&call.task, field::TIMER.into()),

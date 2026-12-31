@@ -155,6 +155,10 @@ fn all_changes(book: &Book) -> Vec<(Value, Option<(String, String)>)> {
         (json!({"DeleteTemplate": {"id": template}}), None),
         (json!({"DeleteView": {"view": view}}), None),
         (
+            json!({"MoveTask": {"task": milk, "other": solo, "newer": true}}),
+            set(&milk, "place"),
+        ),
+        (
             json!({"RemoveTaskTag": {"task": milk, "tag": shop}}),
             set(&milk, &format!("tag:{shop}")),
         ),
@@ -291,7 +295,7 @@ async fn every_change_is_in_the_table() {
     names.sort();
     names.dedup();
     assert_eq!(names, names_of_all());
-    assert_eq!(names.len(), 34);
+    assert_eq!(names.len(), 35);
 }
 
 /// For every kind of change: it says which field it sets, that field gets its time, and it is

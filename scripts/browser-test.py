@@ -20,7 +20,7 @@ Firefox with an empty profile over Marionette, the remote protocol built into
 Firefox. A small tool, examples/edit-test-data.rs, which cargo builds at the start of
 every run, changes the data file so that no scenario has to wait for minutes. Clicks, keys and pointer moves are sent as input to the browser, not as
 JavaScript events; JavaScript is used to look at the page, and the one exception
-(dropping with the mouse, see `drag_with_mouse`) is explained there. `description`
+(dragging with the mouse, see `drag_with_mouse` and `drag_to_part`) is explained there. `description`
 also makes the page's requests fail for a moment, and keeps a link from opening.
 `offline`, `leaving` and `other_data` stop the server of this run and start it again.
 With a server the browser works on a copy (APP010), so every page that is loaded waits for a
@@ -3552,6 +3552,308 @@ def subtasks(t):
         b.wait_equal("the open tasks", ["Dragged"], "names(activeRows())")
 
 
+# Where a drop on a row would go, by the class that shows it, on every row that has one.
+SHOWN_DROPS = ("activeRows().flatMap((li) => ['drop-above', 'drop-below', 'drop-hover']"
+               ".filter((name) => li.classList.contains(name)).map((name) => [text(titleOf(li)), name]))")
+# The open tasks as listed, a subtask with its parent.
+ORDER = "names(activeRows()).map((name) => parentName(name) ? `${parentName(name)}/${name}` : name)"
+
+
+def drag_to_part(t, source, target, part, shows, finger=False, on=None):
+    """Drags the handle of a row to the place `part` of the way down the row `target` (0 is
+    its top, 1 its bottom, without its subtasks), with the mouse or a finger. The page must
+    show the drop as the class `shows` on that row (or on the row `on`) and on no other, and
+    then gets the drop. Without `shows` it must show nothing and take no drop.
+
+    What is real input and what is not is explained at `drag_with_mouse` and
+    `drag_to_section`. Besides that, in a drag with the mouse Marionette sends every
+    `dragover` to the middle of what is under the pointer. So after a real one on the row,
+    one at the right height is made in JavaScript. A finger is real input everywhere."""
+    b = t.b
+    kind = "touch" if finger else "mouse"
+    expected = [[on or target, shows]] if shows else []
+    if not finger:
+        b.js("""void (window.__over = null, window.__watching ||= (
+            document.addEventListener('dragover', (ev) => { window.__over = ev; }, true), true))""")
+
+    def move(origin, x, y, duration):
+        return {"type": "pointerMove", "origin": origin, "x": x, "y": y, "duration": duration}
+
+    handle = handle_of(t, source)
+    try:
+        press = [move(handle, 0, 0, 0), {"type": "pointerDown", "button": 0}]
+        if finger:
+            b.pointer(press + [{"type": "pause", "duration": 600}], kind)
+        else:
+            b.pointer(press + [move(handle, 6, 6, 40), move(handle, 12, 12, 40)], kind)
+        # The zone for a subtask moves the rows down when the drag starts.
+        if b.js("parentName(a)", source):
+            b.wait("the zone", ZONE)
+        title = b.wait(f"the row {target!r}", "titleOf(active(a))", target)
+        # From the middle of the title, where the pointer's place is counted from.
+        away = b.js("""((row, part) => {
+            const top = row.getBoundingClientRect().top;
+            const nested = row.querySelector(':scope > .subtask-list');
+            const end = nested ? nested.getBoundingClientRect().top : row.getBoundingClientRect().bottom;
+            const title = titleOf(row).getBoundingClientRect();
+            return Math.round(top + part * (end - top) - (title.top + title.bottom) / 2);
+        })(active(a), b)""", target, part)
+        b.pointer([move(title, 0, away, 100)], kind)
+        if not finger:
+            b.wait("the browser drags over the row", "__over?.isTrusted && active(a).contains(__over.target)", target)
+            accepts = b.js("""((title, away) => {
+                const x = title.left + 5, y = (title.top + title.bottom) / 2 + away;
+                const place = document.elementFromPoint(x, y);
+                window.__send = (name) => {
+                    const ev = new DragEvent(name, {bubbles: true, cancelable: true, clientX: x, clientY: y});
+                    place.dispatchEvent(ev);
+                    return ev.defaultPrevented;
+                };
+                return __send('dragover');
+            })(titleOf(active(a)).getBoundingClientRect(), b)""", target, away)
+            if accepts != bool(shows):
+                raise CheckFailed(f"the page {'accepts' if accepts else 'does not accept'} a drop there")
+        if shows:
+            b.wait_equal("where the drop goes", expected, SHOWN_DROPS)
+            if not finger:
+                b.js("void __send('drop')")
+        else:
+            b.settle()
+            b.wait_equal("no place is shown", expected, SHOWN_DROPS)
+    finally:
+        b.pointer([{"type": "pointerUp", "button": 0}], kind)
+    if not shows and not finger:
+        b.js("void active(a).querySelector('.drag-handle').dispatchEvent(new DragEvent('dragend', {bubbles: true}))",
+             source)
+    b.wait_equal("nothing is marked after the drag", [], SHOWN_DROPS)
+
+
+def order(t):
+    """Changing the order by dragging and with Move up and Move down (TK017)."""
+    b = t.b
+    t.in_new_tag("sorting", "One", "Two", "Three", "Four")
+    moved = "all('.move-banner span').map(text)[0] ?? null"
+
+    def is_now(*expected):
+        """The order at once and after a reload, without a banner."""
+        b.wait_equal("the order", list(expected), ORDER)
+        b.expect("no banner", "!all('.move-banner').some(seen)")
+        b.reload()
+        b.wait_equal("the same after a reload", list(expected), ORDER)
+
+    with t.step("a drop with the mouse near the bottom edge of a row puts the task below it"):
+        b.wait_equal("the newest is first", ["Four", "Three", "Two", "One"], ORDER)
+        drag_to_part(t, "Four", "Two", 0.9, "drop-below")
+        is_now("Three", "Two", "Four", "One")
+    with t.step("near the top edge it goes above"):
+        drag_to_part(t, "One", "Three", 0.1, "drop-above")
+        is_now("One", "Three", "Two", "Four")
+    with t.step("a finger does the same at both edges"):
+        drag_to_part(t, "Four", "Three", 0.1, "drop-above", finger=True)
+        is_now("One", "Four", "Three", "Two")
+        drag_to_part(t, "One", "Two", 0.9, "drop-below", finger=True)
+        is_now("Four", "Three", "Two", "One")
+    with t.step("All has the same order"):
+        here = b.js("location.pathname + location.search")
+        b.go()
+        ours = "names(activeRows()).filter((name) => ['One', 'Two', 'Three', 'Four'].includes(name))"
+        b.wait_equal("the order in All", ["Four", "Three", "Two", "One"], ours)
+        b.go(here)
+    with t.step("in the middle of a row, with the mouse or a finger, the task still becomes a subtask;"
+                " Undo gives it its place back"):
+        for part, finger in ((0.4, False), (0.6, True)):
+            drag_to_part(t, "Four", "Two", part, "drop-hover", finger=finger)
+            b.wait_equal("the banner", "Moved to subtasks of Two.", moved)
+            b.wait_equal("the subtask", ["Three", "Two", "Two/Four", "One"], ORDER)
+            b.click("Undo", "button('Undo')")
+            b.wait_equal("the order after Undo", ["Four", "Three", "Two", "One"], ORDER)
+            b.reload()
+    with t.step("a drop on the row itself changes nothing"):
+        for part in (0.1, 0.5):
+            drag_to_part(t, "Three", "Three", part, None)
+        is_now("Four", "Three", "Two", "One")
+    for source in ("Two", "One"):
+        drag_to_part(t, source, "Three", 0.5, "drop-hover")
+        b.wait_equal("its parent", "Three", "parentName(a)", source)
+    b.reload()
+    with t.step("subtasks change places within their parent, in the list and in its dialog"):
+        b.wait_equal("the oldest is first", ["Four", "Three", "Three/One", "Three/Two"], ORDER)
+        drag_to_part(t, "Two", "One", 0.1, "drop-above")
+        is_now("Four", "Three", "Three/Two", "Three/One")
+        drag_to_part(t, "Two", "One", 0.9, "drop-below", finger=True)
+        is_now("Four", "Three", "Three/One", "Three/Two")
+        drag_to_part(t, "One", "Two", 0.9, "drop-below")
+        is_now("Four", "Three", "Three/Two", "Three/One")
+        t.open_task("Three")
+        b.wait_equal("the subtasks in the dialog", ["Two", "One"],
+                     "all('.subtask-items li', dialog()).map((li) => text(li.querySelector('button')))")
+        t.close_dialog()
+    with t.step("a parent is only moved, in the whole row, and takes its subtasks along"):
+        drag_to_part(t, "Three", "Four", 0.4, "drop-above")
+        is_now("Three", "Three/Two", "Three/One", "Four")
+        drag_to_part(t, "Three", "Four", 0.6, "drop-below", finger=True)
+        is_now("Four", "Three", "Three/Two", "Three/One")
+    t.add_task("Five")
+    with t.step("over the subtasks of a row a task goes below all of them"):
+        for finger in (False, True):
+            drag_to_part(t, "Five", "Two", 0.5, "drop-below", finger=finger, on="Three")
+            is_now("Four", "Three", "Three/Two", "Three/One", "Five")
+            drag_to_part(t, "Five", "Four", 0.1, "drop-above")
+            is_now("Five", "Four", "Three", "Three/Two", "Three/One")
+    t.add_task("Six")
+    drag_to_part(t, "Six", "Five", 0.5, "drop-hover")
+    b.wait_equal("its parent", "Five", "parentName('Six')")
+    with t.step("a subtask takes no place among those of another parent, nor among the tasks"):
+        for finger in (False, True):
+            for part in (0.1, 0.5, 0.9):
+                drag_to_part(t, "Six", "Two", part, None, finger=finger)
+        drag_to_part(t, "Six", "Four", 0.1, "drop-hover")
+        b.wait_equal("it is a subtask of that row", "Four", "parentName('Six')")
+        b.click("Undo", "button('Undo')")
+        b.wait_equal("back", "Five", "parentName('Six')")
+        b.reload()
+        b.wait_equal("the order", ["Five", "Five/Six", "Four", "Three", "Three/Two", "Three/One"], ORDER)
+    with t.step("a repeating task is only moved, in the whole row"):
+        b.type("the create field", "document.getElementById('title')", "Weekly")
+        b.click("the calendar button", "document.getElementById('date-popover-button')")
+        b.click("the due date field", "document.getElementById('due_date_button')")
+        b.click("today", "document.querySelector('.calendar-day.today')")
+        b.wait("the calendar is closed", "!document.querySelector('.calendar')")
+        b.click("Weekly", "all('option', document.getElementById('due_date_repeat_kind')).find((el) => text(el) === 'Weekly')")
+        b.type("the create field", "document.getElementById('title')", ENTER)
+        b.wait("the repeating task", "active('Weekly')?.querySelector('.task-repeat-text')")
+        rest = ["Three", "Three/Two", "Three/One"]
+        drag_to_part(t, "Weekly", "Four", 0.4, "drop-above")
+        is_now("Five", "Five/Six", "Weekly", "Four", *rest)
+        drag_to_part(t, "Weekly", "Four", 0.6, "drop-below", finger=True)
+        is_now("Five", "Five/Six", "Four", "Weekly", *rest)
+    steps = "menuItems().map(text).filter((label) => /^Move (up|down)$/.test(label))"
+    with t.step("the context menu has Move up and Move down only where there is a row, and they work"):
+        for title, items in (("Five", ["Move down"]), ("Four", ["Move up", "Move down"]), ("Three", ["Move up"]),
+                             ("Two", ["Move down"]), ("One", ["Move up"]), ("Six", [])):
+            b.right_click("the row", "titleOf(active(a))", title)
+            b.wait_equal(f"the items for {title}", items, steps)
+            b.press(ESCAPE)
+            b.wait("the menu is closed", "!document.querySelector('.context-menu')")
+        b.right_click("the row", "titleOf(active('Four'))")
+        b.choose("Move down")
+        is_now("Five", "Five/Six", "Weekly", "Four", *rest)
+        b.right_click("the subtask", "titleOf(active('One'))")
+        b.choose("Move up")
+        is_now("Five", "Five/Six", "Weekly", "Four", "Three", "Three/One", "Three/Two")
+    with t.step("they work with the keyboard, the next time from the new place"):
+        for item, times, expected in (
+            ("Move up", 2, ["Four", "Five", "Five/Six", "Weekly"]),
+            ("Move down", 1, ["Five", "Five/Six", "Four", "Weekly"]),
+        ):
+            for _ in range(times):
+                before = b.js(ORDER)
+                b.js("boxOf(active('Four')).focus()")
+                b.press(TAB)
+                b.expect("the title has focus", "document.activeElement === titleOf(active('Four'))")
+                b.press(SHIFT, F10)
+                b.wait("the menu has focus", "menuItems().includes(document.activeElement)")
+                for _ in range(len(b.js("menuItems()"))):
+                    if b.js("text(document.activeElement) === a", item):
+                        break
+                    b.press(DOWN)
+                b.expect("the item has focus", "text(document.activeElement) === a", item)
+                b.press(ENTER)
+                b.wait("the order is another one", f"JSON.stringify({ORDER}) !== a",
+                       json.dumps(before, separators=(",", ":")))
+            is_now(*expected, "Three", "Three/One", "Three/Two")
+    with t.step("a completed task has neither, and a new task is above all"):
+        b.click("its checkbox", "boxOf(active('Four'))")
+        b.wait("it is completed", "done('Four')")
+        b.right_click("the completed row", "titleOf(done('Four'))")
+        b.wait_equal("the items", [], steps)
+        b.press(ESCAPE)
+        drag_to_part(t, "Weekly", "Five", 0.1, "drop-above")
+        b.wait_equal("it is moved to the top", "Weekly", "names(activeRows())[0]")
+        t.add_task("Newest")
+        b.wait_equal("the new task is first", ["Newest", "Weekly", "Five"], "names(activeRows()).slice(0, 3)")
+
+
+def new_subtask(t):
+    """"Create subtask" in the context menu (TK009)."""
+    b = t.b
+    t.in_new_tag("making", "Alone", "Parent")
+    field = "document.getElementById('menu-subtask')"
+
+    def open_dialog(title):
+        b.right_click("the row", "titleOf(active(a))", title)
+        b.choose("Create subtask")
+        b.wait_equal("the dialog", ["Create subtask", f"in: {title}", ""],
+                     f"dialog() && [text(dialog().querySelector('h2')),"
+                     f" text(dialog().querySelector('.new-subtask-parent')), {field}?.value]")
+        b.wait("the title field has the focus", f"document.activeElement === {field}")
+
+    with t.step("Create subtask opens a dialog, and Enter creates the subtask and closes it"):
+        open_dialog("Parent")
+        b.press(ENTER)
+        b.settle()
+        b.expect("without a title nothing happens", "!!dialog() && activeRows().length === 2")
+        b.type("the title", field, "First child" + ENTER)
+        b.wait("the dialog is closed", "!dialog()")
+        b.wait_equal("the tasks", ["Parent", "Parent/First child", "Alone"], ORDER)
+        b.reload()
+        b.wait_equal("the same after a reload", ["Parent", "Parent/First child", "Alone"], ORDER)
+    with t.step("the button does the same, and a #tag from the list goes on the subtask"):
+        open_dialog("Parent")
+        b.type("the title", field, "Second child #mak")
+        b.wait_equal("the tag list", ["making"], "options('menu-subtask-list')")
+        b.press(DOWN)
+        b.press(ENTER)
+        b.wait_equal("the completed text", "Second child #making", field + ".value.trim()")
+        b.expect("nothing is created yet", "!!dialog() && !active('Second child')")
+        b.click("the button", "button('Create subtask', dialog())")
+        b.wait("the dialog is closed", "!dialog()")
+        expected = ["Parent", "Parent/First child", "Parent/Second child", "Alone"]
+        b.wait_equal("the tasks", expected, ORDER)
+        b.reload()
+        b.wait_equal("the same after a reload", expected, ORDER)
+        b.wait_equal("the tags of both", [[], ["making"]],
+                     "['First child', 'Second child'].map((name) => all('.task-tag', active(name)).map(text))")
+    with t.step("a refused title shows its error in the dialog, and a changed one is taken"):
+        open_dialog("Alone")
+        b.type("the title", field, "Bad\u202etitle" + ENTER)
+        b.wait("the error", "seen(dialog()?.querySelector('.field-error'))")
+        b.expect("the dialog has the text still", f"{field}.value.startsWith('Bad')")
+        b.press(CONTROL, "a")
+        b.type("the title", field, "Good")
+        b.wait("the error is gone", "!dialog().querySelector('.field-error')")
+        b.press(ENTER)
+        b.wait("the dialog is closed", "!dialog()")
+        b.wait_equal("its parent", "Alone", "parentName('Good')")
+    with t.step("Escape closes the dialog without a subtask, and the next one starts empty"):
+        open_dialog("Alone")
+        b.type("the title", field, "Never")
+        t.close_dialog()
+        open_dialog("Alone")
+        t.close_dialog()
+        b.reload()
+        b.expect("no such task", "!active('Never') && activeRows().length === 5")
+    with t.step("it is in the menu opened with the keyboard too"):
+        b.js("boxOf(active('Alone')).focus()")
+        b.press(TAB)
+        b.press(SHIFT, F10)
+        b.wait("the menu has focus", "menuItems().includes(document.activeElement)")
+        b.expect("the item", "!!menuItem('Create subtask')")
+        b.press(ESCAPE)
+        b.wait("the menu is closed", "!document.querySelector('.context-menu')")
+    with t.step("a subtask and a completed task don't offer it"):
+        b.right_click("the subtask", "titleOf(active('Good'))")
+        b.expect("not on a subtask", "menuItems().length > 0 && !menuItem('Create subtask')")
+        b.press(ESCAPE)
+        b.click("its checkbox", "boxOf(active('Good'))")
+        b.wait("it is completed", "!active('Good')")
+        b.click("its checkbox", "boxOf(active('Alone'))")
+        b.wait("it is completed", "done('Alone')")
+        b.right_click("the completed row", "titleOf(done('Alone'))")
+        b.expect("not on a completed task", "menuItems().length > 0 && !menuItem('Create subtask')")
+        b.press(ESCAPE)
+
+
 # The phase section of an event view by its word, and the phase a row is shown in.
 SECTION = "document.querySelector(`.phase-section[data-phase=\"${a}\"]`)"
 PHASE_OF = "active(a)?.closest('.phase-section')?.dataset.phase ?? null"
@@ -3732,6 +4034,26 @@ def phase_moves(t):
             b.wait_equal("independent again", "", "active('Keyed') ? parentName('Keyed') : null")
             b.reload()
             b.wait_equal("still in Before", "before", PHASE_OF, "Keyed")
+        with t.step("within a section a drop near an edge changes the order (TK017); a row of another section takes"
+                    " no place next to it, only a subtask"):
+            before = "activeRows().filter((li) => li.closest('[data-phase=\"before\"]')).map((li) => text(titleOf(li)))"
+            b.wait_equal("the tasks in Before", ["Repeater", "Target", "Child", "Keyed"], before)
+            drag_to_part(t, "Keyed", "Target", 0.1, "drop-above")
+            b.wait_equal("the new order", ["Repeater", "Keyed", "Target", "Child"], before)
+            b.reload()
+            b.wait_equal("the same after a reload", ["Repeater", "Keyed", "Target", "Child"], before)
+            for finger in (False, True):
+                # The repeating task can't become a subtask either.
+                drag_to_part(t, "Repeater", "Mover", 0.1, None, finger=finger)
+            drag_to_part(t, "Keyed", "Mover", 0.1, "drop-hover")
+            b.wait_equal("the banner", "Moved to subtasks of Mover.", banner)
+            b.click("Undo", "button('Undo')")
+            b.wait_equal("back in its place", ["Repeater", "Keyed", "Target", "Child"], before)
+            b.right_click("the first row of the section", "titleOf(active('Repeater'))")
+            b.expect("it can't move up", "!menuItem('Move up') && !!menuItem('Move down')")
+            b.press(ESCAPE)
+            b.wait("the menu is closed", "!document.querySelector('.context-menu')")
+            b.reload()
         with t.step("a subtask dragged onto a section changes nothing, with the mouse and with the finger"):
             b.wait_equal("the subtask is under its parent", "Target", "parentName('Child')")
             drag_to_section(t, "Child", "during", accepted=False)
@@ -4437,7 +4759,7 @@ def logout(t):
             raise CheckFailed("the copied cookie still works")
 
 
-SCENARIOS = [page_height, create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, completed, pauses, rename_tag, delete_tag, subtasks, phase_moves, template_lines, offline, devices, leaving, thrown_out, other_data, mobile, theme, guide, password, logout]
+SCENARIOS = [page_height, create, check, repeat, calendar, edit, actions, timers, more_actions, description, tags, menu, delay, views, edit_view, event, any_length, template_subtasks, old_events, completed, pauses, rename_tag, delete_tag, subtasks, order, new_subtask, phase_moves, template_lines, offline, devices, leaving, thrown_out, other_data, mobile, theme, guide, password, logout]
 
 
 # ---- without a server (--local) -----------------------------------------------
@@ -5000,8 +5322,8 @@ def days(t):
 LOCAL_SCENARIOS = [
     # `page_height` before there is much in the settings.
     page_height, shell, stored, tabs, closed, failed_save, newer_format, backup, hostile, notice, no_connection,
-    days, create, check, repeat, edit, tags, menu, delay, views, event, completed, rename_tag, subtasks,
-    mobile, theme,
+    days, create, check, repeat, edit, tags, menu, delay, views, event, completed, rename_tag, subtasks, order,
+    new_subtask, mobile, theme,
 ]
 
 

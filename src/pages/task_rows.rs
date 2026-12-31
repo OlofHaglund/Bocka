@@ -8,12 +8,16 @@
 
 use std::time::Duration;
 
-use leptos::{prelude::*, web_sys::Element};
+use leptos::{
+    prelude::*,
+    wasm_bindgen::JsCast,
+    web_sys::{DragEvent, Element},
+};
 
 use super::{
     browser,
     call_form::CallForm,
-    connecting::{Connecting, Dragged, PHASE_TARGET, Target},
+    connecting::{Connecting, Dragged, PHASE_TARGET, Place, Spot, Target},
     context_menu::{DelayOffer, MenuRequest, MenuTarget},
     date_picker::short_date,
     subtasks::SubtaskConfirm,
@@ -43,6 +47,10 @@ pub fn TaskRows(
     on_menu: Callback<MenuRequest>,
     #[prop(optional)] parent_id: Option<String>,
 ) -> impl IntoView {
+    if let Some(state) = use_context::<Connecting>().filter(|_| !checked) {
+        let ids: Vec<String> = tasks.iter().map(|task| task.id.clone()).collect();
+        state.register_order(&ids);
+    }
     view! {
         <For each=move || tasks.clone() key=|task| task.clone() children=move |task| view! {
             <TaskRow task=task checked=checked view=view.clone() today=today.clone()
@@ -81,7 +89,9 @@ pub fn TaskRows(
 /// a task is dragged gets the class `drop-target` when a drop on it is allowed
 /// as far as the page knows (not itself, not a subtask, not its current parent,
 /// not a parent with 50 subtasks; nothing for a dragged parent or repeating task).
-/// A drop is handled by the innermost row only (`dragover` and `drop` stop there).
+/// A drop is handled by the innermost row that accepts it (`dragover` and `drop` stop there).
+/// Near the edges of a row of the same list the drop changes the order (TK017): the class
+/// `drop-above` or `drop-below` shows the line where the task goes.
 #[component]
 fn TaskRow(
     task: TaskView,
@@ -116,19 +126,33 @@ fn TaskRow(
         .as_deref()
         .and_then(Phase::parse)
         .filter(|_| !checked && !is_subtask);
-    let target = Target::new(id.clone(), is_subtask, subtasks_total);
+    let spot = Spot {
+        nested_in: parent_id.clone(),
+        section: phase.clone(),
+    };
+    let is_nested = parent_id.is_some();
+    let target = Target::new(id.clone(), is_subtask, subtasks_total, spot.clone());
     let dragged = Dragged {
         id: id.clone(),
         parent: parent_id.or_else(|| parent.as_ref().map(|p| p.id.clone())),
         movable: subtasks_total == 0 && recurrence.is_none(),
         phase: own_phase,
+        spot,
     };
     if let Some(state) = connecting {
-        state.register(id.clone(), title.clone());
+        state.register(title.clone(), target.clone());
     }
     let drag_handle = connecting.map(|state| view! { <DragHandle state=state dragged=dragged/> });
     let (target_class, target_over, target_drop) = (target.clone(), target.clone(), target);
-    let hover_id = id.clone();
+    let hovers = |place: Place| {
+        let key = place.key(&id);
+        move || connecting.is_some_and(|state| state.hovered() == key)
+    };
+    let (is_on, is_above, is_below) = (
+        hovers(Place::On),
+        hovers(Place::Above),
+        hovers(Place::Below),
+    );
     let shown_due = due_date.clone().unwrap_or_default();
     let has_open_subtasks = !checked && subtasks_done < subtasks_total;
     let confirm = use_context::<SubtaskConfirm>();
@@ -175,40 +199,66 @@ fn TaskRow(
     let timer_task = id.clone();
     let (view_for_subtasks, today_for_subtasks) = (view.clone(), today.clone());
     let nested_parent = id.clone();
-    let menu_target = MenuTarget::Task {
-        id: id.clone(),
-        subtask: is_subtask,
-        delay,
-        phase: own_phase,
+    // Made when the menu opens: the rows next to this one may have changed.
+    let menu_target = {
+        let id = id.clone();
+        move || {
+            let (up, down) = connecting.map_or((false, false), |state| state.steps(&id));
+            MenuTarget::Task {
+                id: id.clone(),
+                subtask: is_subtask,
+                active: !checked,
+                up,
+                down,
+                delay: delay.clone(),
+                phase: own_phase,
+            }
+        }
     };
     let (mouse_target, key_target) = (menu_target.clone(), menu_target);
     view! {
         <li data-menu=""
             class:drop-target=move || connecting.is_some_and(|state| state.accepts(&target_class))
-            class:drop-hover=move || connecting.is_some_and(|state| state.hovered() == hover_id)
+            class:drop-hover=is_on
+            class:drop-above=is_above
+            class:drop-below=is_below
             on:dragover=move |ev| {
-                if let Some(state) = connecting {
-                    ev.stop_propagation();
-                    if state.accepts_untracked(&target_over) {
-                        browser::allow_drop(&ev);
-                    }
+                let Some(state) = connecting else { return };
+                let place = state.place_on(&target_over, part_of_row(&ev));
+                if place.is_none() && is_nested {
+                    // The parent's row may take it.
+                    return;
+                }
+                ev.stop_propagation();
+                if let Some(place) = place {
+                    browser::allow_drop(&ev);
+                    state.set_hover(place.key(&target_over.id));
+                } else {
+                    state.set_hover(String::new());
+                }
+            }
+            on:dragleave=move |ev| {
+                if let Some(state) = connecting && browser::has_left(&ev) {
+                    state.set_hover(String::new());
                 }
             }
             on:drop=move |ev| {
-                if let Some(state) = connecting {
-                    ev.prevent_default();
-                    ev.stop_propagation();
-                    if state.accepts_untracked(&target_drop) {
-                        state.drop_on(target_drop.id.clone());
-                    } else {
-                        state.cancel();
-                    }
+                let Some(state) = connecting else { return };
+                let place = state.place_on(&target_drop, part_of_row(&ev));
+                if place.is_none() && is_nested {
+                    return;
+                }
+                ev.prevent_default();
+                ev.stop_propagation();
+                match place {
+                    Some(place) => state.drop_at(target_drop.id.clone(), place),
+                    None => state.cancel(),
                 }
             }
             on:contextmenu=move |ev| {
                 // A subtask's row is inside its parent's, which would open its own menu.
                 ev.stop_propagation();
-                on_menu.run(MenuRequest::from_mouse(&ev, mouse_target.clone()));
+                on_menu.run(MenuRequest::from_mouse(&ev, mouse_target()));
             }>
             {drag_handle}
             <CallForm action=check attr:class="task-check">
@@ -231,7 +281,7 @@ fn TaskRow(
                 <button type="button" id=title_id class="task-title secondary"
                     on:click=move |_| open_task.run(handle.clone())
                     on:keydown=move |ev| {
-                        if let Some(request) = MenuRequest::from_key(&ev, key_target.clone()) {
+                        if let Some(request) = MenuRequest::from_key(&ev, key_target()) {
                             on_menu.run(request);
                         }
                     }>
@@ -300,6 +350,12 @@ fn TaskRow(
     .into_any()
 }
 
+/// How far down its row (`browser::row_part`) a drag event is.
+fn part_of_row(ev: &DragEvent) -> f64 {
+    let row = ev.current_target().and_then(|row| row.dyn_into().ok());
+    row.map_or(0.0, |row: Element| browser::row_part(&row, ev.client_y()))
+}
+
 /// How long a finger must rest on the handle before a touch drag starts.
 const LONG_PRESS: Duration = Duration::from_millis(500);
 /// How far (pixels) a finger may move during the long press before it no longer
@@ -316,7 +372,7 @@ const PRESS_SLOP: i32 = 8;
 /// [`LONG_PRESS`] with pointer events starts the drag; the stylesheet gives only
 /// the handle `touch-action: none`, so the list still scrolls everywhere else;
 /// moving the finger shows the target under it (`drop-hover`), lifting it drops
-/// there (a row that is a valid target, the zone, or a phase section of an event
+/// there (on or next to a row that takes it, the zone, or a phase section of an event
 /// view, EV007), anywhere else cancels. A
 /// touch never starts an HTML drag, and the handle opens no context menu.
 #[component]
@@ -373,7 +429,13 @@ fn DragHandle(state: Connecting, dragged: Dragged) -> impl IntoView {
             on:pointermove=move |ev| {
                 if touch_drag.get_value() {
                     ev.prevent_default();
-                    state.set_hover(browser::drop_target_at(ev.client_x(), ev.client_y()));
+                    let target = browser::drop_target_at(ev.client_x(), ev.client_y());
+                    state.set_hover(if target.starts_with("row:") {
+                        let row = state.row_at(&target);
+                        row.map(|(id, place)| place.key(&id)).unwrap_or_default()
+                    } else {
+                        target
+                    });
                 } else if timer.with_value(Option::is_some) {
                     let (x, y) = origin.get_value();
                     if (ev.client_x() - x).abs() > PRESS_SLOP || (ev.client_y() - y).abs() > PRESS_SLOP {
@@ -395,10 +457,12 @@ fn DragHandle(state: Connecting, dragged: Dragged) -> impl IntoView {
                     }
                     return;
                 }
-                match target.as_str() {
-                    "zone" => state.drop_on_zone(),
-                    "" => state.cancel(),
-                    parent => state.drop_on(parent.to_owned()),
+                if target == "zone" {
+                    return state.drop_on_zone();
+                }
+                match state.row_at(&target) {
+                    Some((row, place)) => state.drop_at(row, place),
+                    None => state.cancel(),
                 }
             }
             on:pointercancel=move |_| {

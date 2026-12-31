@@ -96,6 +96,7 @@ fn task_fields(a: &Task, b: &Task) -> Vec<String> {
         (field::DESCRIPTION, a.description != b.description),
         (field::DATES, dates(a) != dates(b)),
         (field::DONE, done(a) != done(b)),
+        (field::PLACE, a.position != b.position),
         (field::PARENT, a.parent != b.parent),
         (field::ACTIONS, a.actions != b.actions),
         (field::TIMER_ACTIONS, a.timer_actions != b.timer_actions),

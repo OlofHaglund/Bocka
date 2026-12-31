@@ -1,5 +1,7 @@
 //! Subtasks (TK009) and connecting a task to another (TK010, `design/subtasks.md`).
 
+use std::cmp::Reverse;
+
 use super::{
     super::{
         api::{SubtaskItem, TaskRef},
@@ -12,14 +14,14 @@ use super::{
 };
 
 impl Book {
-    /// The subtasks of the task `parent`, oldest first.
+    /// The subtasks of the task `parent`, oldest first, or as the owner ordered them (TK017).
     pub fn subtasks_of(&self, parent: &str) -> Vec<(&str, &Task)> {
         let mut found: Vec<_> = self
             .tasks
             .iter()
             .filter(|(_, task)| task.parent.as_deref() == Some(parent))
             .collect();
-        found.sort_by_key(|(_, task)| task.created_at);
+        found.sort_by_key(|(id, task)| (task.order(), Reverse(*id)));
         found
     }
 
@@ -118,7 +120,7 @@ impl Book {
                     && self.subtasks_of(other).len() < MAX_SUBTASKS
             })
             .collect();
-        found.sort_by_key(|(_, task)| std::cmp::Reverse(task.created_at));
+        found.sort_by_key(|(_, task)| Reverse(task.created_at));
         Ok(found
             .into_iter()
             .filter_map(|(id, _)| self.task_ref(id))

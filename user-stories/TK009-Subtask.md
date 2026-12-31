@@ -4,9 +4,12 @@
 
 As a user I want to be able to create subtasks connected to other tasks.
 
+As a user I want to be able to right click on a task and choice an option that is create subtask that will let me create a new subtask connected to the task.
+
 ### Decisions (the developer follows these)
 Design in [subtasks.md](../design/subtasks.md) (Model, Creating, Showing, Checking, Deleting, Backup). Owner decisions: one level; subtasks shown indented under their parent when the parent is in the view, otherwise as a normal row with "in: <parent>"; added from the parent's detail dialog; a parent with open subtasks cannot be checked: the owner is asked "Are all subtasks done?" and Yes completes the parent and the subtasks.
 
+- **From the context menu:** "Create subtask" on an active task that is not a subtask opens a small dialog that calls the same `create_subtask`.
 - **New server function** `create_subtask(parent, title)` (dialog function: Origin guard, session, `instance` lock, every task and tag limit).
 - **Changed:** `set_task_completed` gets `complete_subtasks` (default false) and the error `subtask_open`; `list_tasks` returns subtasks with their parent; `get_task_detail` returns the subtasks or the parent; `update_task_dates` refuses a rule on a subtask (`subtask_recur`); deleting and undo (TK007) include subtasks; backup and restore carry `parent`.
 
@@ -77,6 +80,7 @@ Rating: Impact / Likelihood (L/M/H). Ordered by risk.
 
 ### Validation checks (tests)
 - `create_subtask` creates a subtask with the tags from its title and no dates; listed in the parent's dialog oldest first.
+- "Create subtask" is in the context menu of an active task, not of a subtask or a completed task; the subtask appears under its task, and a refused one shows the error in the dialog.
 - Under a subtask: `subtask_depth`; 51st subtask: `subtask_limit`; at 2000 tasks `task_total`, at 500 active `task_limit`; nothing written.
 - Unknown, malformed (`1`, `abc`) and deleted parent: `task_gone`, identical.
 - A view showing the parent shows its active subtasks indented under it, also ones that do not match the view; a subtask matching a view without its parent is a row with "in: <parent>"; no subtask is listed twice; the parent row shows "1/3".

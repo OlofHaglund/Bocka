@@ -37,9 +37,19 @@ A message shows the new date, with an **Open task** button in case you want to c
 
 Description for the task can be set after the task has been created by clicking on the task title in the task view. The description supports markdown according to the commmonmark specification.
 
+## Changing the order
+
+New tasks come at the top of the list. To change the order, drag a task by its grip (the six dots at its left edge) to the upper or lower edge of another task. A line shows where it goes. On a phone or tablet, press and hold the grip for half a second until the drag starts.
+
+If you drop it on the middle of a task instead, it becomes a [subtask](#subtasks) of that task.
+
+Without dragging: open the task's menu (right-click, a long press on its title, or the Menu key or Shift+F10 on its title) and choose **Move up** or **Move down**.
+
+A task has the same place in all views. Subtasks can change places under their task, and the tasks of an event within their phase.
+
 ## Subtasks
 
-Open a task by clicking its title and type in the **Add subtask** field to add a subtask; press Enter to add it and keep typing the next one. Tags can be added with `#` as in the addition bar. A subtask opens in the same dialog, with a button back to its parent. Subtasks have no recurrence.
+Open a task by clicking its title and type in the **Add subtask** field to add a subtask; press Enter to add it and keep typing the next one. You can also right-click a task in the list (press and hold its title on a phone) and choose **Create subtask**. Tags can be added with `#` as in the addition bar. A subtask opens in the same dialog, with a button back to its parent. Subtasks have no recurrence.
 
 In the lists a task shows how many of its subtasks are done (for example 2/5), and its open subtasks are listed indented under it. A subtask that belongs in a view without its parent is shown on its own with "in:" and the parent's title.
 
@@ -47,7 +57,7 @@ When you check a task with open subtasks you are asked "Are all subtasks done?":
 
 ### Making a task a subtask by dragging
 
-Every open task has a grip (six dots) at its left edge. Drag a task by its grip and drop it on another task to make it a subtask of that task; the tasks you can drop it on are highlighted while you drag. On a phone or tablet, press and hold the grip for half a second until the drag starts, then move your finger to the other task and lift it. Dragging a subtask onto another task moves it there. To make a subtask a task of its own again, drag it onto **Drop here to make it a task of its own**, which appears at the top of the list while you drag a subtask.
+Every open task has a grip (six dots) at its left edge. Drag a task by its grip and drop it on the middle of another task to make it a subtask of that task; the tasks you can drop it on are highlighted while you drag. On a phone or tablet, press and hold the grip for half a second until the drag starts, then move your finger to the other task and lift it. Dragging a subtask onto another task moves it there. To make a subtask a task of its own again, drag it onto **Drop here to make it a task of its own**, which appears at the top of the list while you drag a subtask.
 
 After every move a message says where the task went, with an **Undo** button that puts it back.
 

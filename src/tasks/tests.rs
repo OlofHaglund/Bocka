@@ -31,6 +31,7 @@ mod list;
 mod many_pauses;
 mod more_actions;
 mod old_events;
+mod order;
 mod phases;
 mod phases_unit;
 mod recurrence;

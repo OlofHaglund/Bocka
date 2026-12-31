@@ -70,6 +70,8 @@ pub enum Change {
     Subtask(String, String),
     /// Connects a task to a parent; an empty parent makes it independent.
     SetParent(String, String),
+    /// Moves a task next to another one, to the side of the newer ones or not.
+    Move(String, String, bool),
     /// Pins or unpins `tag:<name>`, `custom:<name>`, `event:<name>` or a default view.
     Pin(String, bool),
     /// Checks a task: the due date shown, and whether its open subtasks are completed too.
@@ -413,11 +415,11 @@ pub fn assert_valid_within(book: &Book, factor: usize) {
     }
 }
 
-/// Takes the tasks that don't repeat any more, out of those named by `is_named`, from what
+/// Takes the tasks that don't repeat any more or are completed, of those `is_named`, from what
 /// the events and event templates pause: a pause of them does nothing, so neither a backup
 /// file nor an undo has it (`design/backup-format.md`).
 pub fn forget_ended_pauses(book: &mut Book, is_named: impl Fn(&str) -> bool) {
-    let ended = |task: &Task| task.active_repeat().is_none();
+    let ended = |task: &Task| task.active_repeat().is_none() || task.completed_at.is_some();
     let ended: BTreeSet<String> = book
         .tasks
         .iter()
@@ -706,6 +708,9 @@ fn with_book(
         Change::RemoveTag(task, tag) => text(book.remove_task_tag(&id(task), &id(tag))?),
         Change::Subtask(parent, title) => text(book.create_subtask(&id(parent), title, at)?),
         Change::SetParent(task, parent) => text(book.set_parent(&id(task), &id(parent))?),
+        Change::Move(task, other, newer) => {
+            text(book.move_task(&id(task), &id(other), *newer, at)?)
+        }
         Change::Pin(view, pinned) => text(book.set_pinned(&names.view(view), *pinned, at)?),
         Change::Check(task, due, subtasks) => {
             text(book.check_task(&id(task), due, *subtasks, now)?)

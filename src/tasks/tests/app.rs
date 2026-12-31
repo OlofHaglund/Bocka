@@ -315,6 +315,21 @@ pub(super) async fn set_parent(
     change(storage, STORED, None, work).await
 }
 
+/// Moves a task right next to `other`, to the side of the newer tasks or of the older ones.
+pub(super) async fn move_task(
+    storage: &Storage,
+    task: &str,
+    other: &str,
+    newer: bool,
+    now: Option<i64>,
+) -> Answer<()> {
+    let (task, other) = (task.to_owned(), other.to_owned());
+    change(storage, STORED, now, move |book, now| {
+        book.move_task(&task, &other, newer, now.at)
+    })
+    .await
+}
+
 /// The tasks that can become the parent of a task.
 pub(super) async fn parent_candidates(storage: &Storage, task: &str) -> Answer<Vec<TaskRef>> {
     let task = task.to_owned();

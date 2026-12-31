@@ -86,6 +86,9 @@ pub struct Task {
     pub remind_at: Option<String>,
     /// Creation instant.
     pub created_at: Option<String>,
+    /// Its place in the lists as an instant, when the owner moved it (TK017); optional.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<String>,
     /// Completion instant, `null` while the task is active.
     pub completed_at: Option<String>,
     /// Instant of the latest check of a recurring task.

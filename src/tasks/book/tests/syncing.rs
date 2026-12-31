@@ -71,6 +71,9 @@ fn call(change: &Change, book: &Book, unknown: &str) -> Option<Op> {
         Change::SetParent(task, parent) => {
             json!({"SetTaskParent": {"task": id(task), "parent": or_new(parent)}})
         }
+        Change::Move(task, other, newer) => {
+            json!({"MoveTask": {"task": id(task), "other": id(other), "newer": newer}})
+        }
         Change::Pin(name, pinned) => {
             json!({"SetPinned": {"view": view(name), "pinned": pinned}})
         }
@@ -348,6 +351,7 @@ async fn run_sequences(seeds: std::ops::Range<u64>, start: (&'static str, &str),
         "SetTaskCompleted",
         "DeleteTask",
         "UpdateTaskDates",
+        "MoveTask",
     ] {
         assert!(counts.contains_key(&format!("{kind} done")), "never {kind}");
     }

@@ -59,6 +59,10 @@ pub struct Task {
     pub reminded_for: Option<CalDate>,
     /// When it was created.
     pub created_at: i64,
+    /// Its place in the lists when the owner moved it (TK017): on the same scale as
+    /// `created_at`, which counts without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position: Option<i64>,
     /// When it was checked; `None` while it is active.
     pub completed_at: Option<i64>,
     /// When a repeating task was last checked.
@@ -86,6 +90,12 @@ pub struct Task {
 }
 
 impl Task {
+    /// What the lists are sorted by (TK017): views with the highest first, the subtasks of a
+    /// parent with the lowest first.
+    pub fn order(&self) -> i64 {
+        self.position.unwrap_or(self.created_at)
+    }
+
     /// The repeat rule, unless it has ended.
     pub fn active_repeat(&self) -> Option<&Repeat> {
         self.repeat.as_ref().filter(|repeat| repeat.active)

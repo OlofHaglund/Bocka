@@ -439,7 +439,7 @@ impl Book {
     }
 
     /// Saves an event as a new template: its name, length, tags and paused tasks, and a line
-    /// for each of its open tasks with their phase, the newest first and each followed by all
+    /// for each of its open tasks with their phase, in the order of the view and each followed by all
     /// its subtasks.
     pub fn save_event_as_template(
         &mut self,
@@ -453,7 +453,7 @@ impl Book {
             .iter()
             .filter(|(_, task)| task.completed_at.is_none() && self.is_in_event(task, &event))
             .collect();
-        tasks.sort_by_key(|(_, task)| Reverse(task.created_at));
+        tasks.sort_by_key(|(_, task)| Reverse(task.order()));
         let mut lines: Vec<String> = Vec::new();
         for (task_id, task) in &tasks {
             // A subtask whose parent is part of the event comes under its parent.

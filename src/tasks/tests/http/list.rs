@@ -385,6 +385,8 @@ async fn no_server_function_or_route_for_inactive_pane_controls() {
         "list_completed",
         "set_keep_completed",
         "reopen_task",
+        // TK017 the order.
+        "move_task",
     ];
     for p in &paths {
         let name = p

@@ -267,11 +267,24 @@ export function drop_target_at(x, y) {
     const section = el.closest('.phase-section.drop-target');
     return section && section.dataset.phase ? 'phase:' + section.dataset.phase : '';
   }
-  if (!row.classList.contains('drop-target')) return '';
-  // The row's own title button (not a nested subtask's) has the id task-title-<handle>.
-  const title = row.querySelector(':scope > form > button.task-title');
+  // The row, and the row it is nested in.
+  const rows = [row, row.parentElement.closest('li')].filter(Boolean);
   const prefix = 'task-title-';
-  return title && title.id.startsWith(prefix) ? title.id.slice(prefix.length) : '';
+  return rows.map((row) => {
+    // The row's own title button (not a nested subtask's) has the id task-title-<handle>.
+    const title = row.querySelector(':scope > form > button.task-title');
+    if (!title || !title.id.startsWith(prefix)) return '';
+    return 'row:' + title.id.slice(prefix.length) + ' ' + row_part(row, y);
+  }).filter(Boolean).join('\n');
+}
+export function row_part(row, y) {
+  const top = row.getBoundingClientRect().top;
+  const nested = row.querySelector(':scope > .subtask-list');
+  const end = (nested || row).getBoundingClientRect()[nested ? 'top' : 'bottom'];
+  return end > top ? (y - top) / (end - top) : 0;
+}
+export function has_left(ev) {
+  return !(ev.relatedTarget && ev.currentTarget.contains(ev.relatedTarget));
 }
 export function focus_id(id) {
   requestAnimationFrame(() => {
@@ -371,12 +384,19 @@ export function focus_id(id) {
         /// the default and sets the move effect.
         pub fn allow_drop(ev: &leptos::web_sys::Event);
         /// The drop target under window pixels `x`, `y` for a touch drag (TK010):
-        /// `zone` over the "make it a task of its own" zone, the handle of the
-        /// innermost row there when it has the class `drop-target` (read from the
-        /// id `task-title-<handle>` of the row's own title button), outside any
+        /// `zone` over the "make it a task of its own" zone; over a row a line
+        /// `row:<handle> <part>` for it, and one for the row it is nested in (the
+        /// handle from the id `task-title-<handle>` of the row's own title button,
+        /// the part from [`row_part`]); outside any
         /// row `phase:<word>` over a phase section with the class `drop-target`
         /// (EV007, from its `data-phase`), else empty.
         pub fn drop_target_at(x: i32, y: i32) -> String;
+        /// How far down window pixel `y` is in a row without its nested list (TK017):
+        /// 0 at the top, 1 at the bottom, more over the nested list.
+        pub fn row_part(row: &Element, y: i32) -> f64;
+        /// Whether a `dragleave` left the element it is handled on, and not only one
+        /// inside it.
+        pub fn has_left(ev: &leptos::web_sys::Event) -> bool;
     }
 }
 
@@ -579,6 +599,14 @@ mod noop {
     /// Never a target outside the browser.
     pub fn drop_target_at(_: i32, _: i32) -> String {
         String::new()
+    }
+    /// Always 0 outside the browser.
+    pub fn row_part(_: &Element, _: i32) -> f64 {
+        0.0
+    }
+    /// Always true outside the browser.
+    pub fn has_left(_: &leptos::web_sys::Event) -> bool {
+        true
     }
     /// Always false outside the browser.
     pub fn text_selected() -> bool {

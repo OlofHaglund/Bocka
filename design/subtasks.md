@@ -56,6 +56,8 @@ Related: [task-model.md](task-model.md), [views.md](views.md),
   top (the parent title as a text node). A subtask's dialog always shows
   "Subtask of <parent>" with that button.
 
+- **From the context menu:** "Create subtask" on an active task that is not a subtask opens a small dialog with a title field, which calls `create_subtask` and closes. An error is shown in it.
+
 ## Showing subtasks in lists
 
 - When a parent is in a view, its **active** subtasks are listed directly
@@ -108,7 +110,8 @@ Related: [task-model.md](task-model.md), [views.md](views.md),
   (class `drop-target`); invalid targets (itself, a subtask, a task whose
   subtask limit is reached; a dragged parent or recurring task has no valid
   target) show no highlight.
-- **Dropping on a task** makes the dragged task its subtask:
+- **Near the edges** (the upper and lower 30 % of a row's own line) a drop changes the order instead (TK017, [task-model.md](task-model.md) "Order"), when both rows are in the same list; a line shows where. A task that can't become a subtask uses half the row each. Over the subtasks of a row it goes below all of them. In the context menu: "Move up" and "Move down".
+- **Dropping on a task** (the middle of its row) makes the dragged task its subtask:
   `set_task_parent(task, parent)` (dialog-style function, Origin guard,
   session; `parent` empty = make independent). On success the list reloads
   and the notice banner says "Moved to subtasks of <parent>." (text node) with
@@ -133,8 +136,8 @@ Related: [task-model.md](task-model.md), [views.md](views.md),
   the row's title button. The task's current parent is not a target
   either (the drop would change nothing). The banner after making a subtask
   independent says "Now a task of its own." with Undo; banners go after 10
-  seconds, like the undo banner of deleting. During a touch drag the target
-  under the finger also gets the class `drop-hover`.
+  seconds, like the undo banner of deleting. The target under the pointer
+  also gets the class `drop-hover`, `drop-above` or `drop-below`.
 - The dialog's list comes from the read-only `list_parent_candidates(task)`
   (session, 401 otherwise): active tasks that are not subtasks, not the task,
   not its current parent and below the subtask limit, newest first. For a task

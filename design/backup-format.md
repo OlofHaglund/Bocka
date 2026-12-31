@@ -128,6 +128,10 @@ version 1, in order; the export leaves it out when it is empty.
 So is its `timer_minutes` (TK013, [timer.md](timer.md)), a number from 1 to 1440. Whether
 a timer runs is not in the file. `title_before` (TK014) is an optional title.
 
+A task's `position` (TK017, [task-model.md](task-model.md) "Order") is an optional instant added
+within version 1: its place in the lists, when the owner moved it. It is checked like
+`pinned_at`. An older app ignores it and sorts by `created_at`.
+
 The `pinned_at` of a tag, view or event (VL004, [views.md](views.md) "Pinning") is
 an optional instant added within version 1: when it was pinned. The export leaves
 it out for one that is not pinned; a file without it restores nothing as pinned. It
@@ -163,8 +167,8 @@ templates; codes `template_*`). Also:
 - Every `id` is a UUID and unique within its list (`backup_ids`); every
   reference (`tags`, `pauses`, `parent`) names a record in the file (`backup_refs`);
   pauses of event templates name tasks with an active rule. An event's pause of a
-  task without one is dropped: version 0.2.0 exported those, the app now leaves them out.
-- Instants are RFC 3339, not before 1970 in UTC; `completed_at` and `created_at` may not be in the
+  task without one, or of a completed task, is dropped: version 0.2.0 exported those, the app now leaves them out.
+- Instants are RFC 3339, not before 1970 in UTC; `completed_at`, `created_at` and `position` may not be in the
   future by more than a day (`backup_values`).
 - A field with the wrong JSON type, or an unknown enum word: `backup_values`.
 - The redirect carries only the error code (conventions). The server log

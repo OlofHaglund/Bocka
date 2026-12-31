@@ -4,7 +4,8 @@
 //! One menu per page, drawn at the pointer (or at the element, for the keyboard)
 //! with the item "Delete" ("Pin" or "Unpin" on a custom view, event or
 //! tag, VL004; "Edit" on a custom view, VL005, and an event, EV003; "Rename" and "Delete" on a tag, TA004; "Save as template" on an event, EV002; "Make
-//! subtask of…" on a task and "Make independent" on a subtask, TK010; "Delay to
+//! subtask of…" on a task, "Create subtask" on an active task that isn't a subtask, TK009,
+//! "Move up" and "Move down" on a row with others next to it, TK017, and "Make independent" on a subtask, TK010; "Delay to
 //! tomorrow" and "Delay to…" on an active task, TK011; "Move to <phase>" on a
 //! task in an event view, EV007). It opens on `contextmenu` (right-click, and long-press
 //! on touch through a small browser helper) and on the `ContextMenu` key or
@@ -56,6 +57,12 @@ pub enum MenuTarget {
         id: String,
         /// The task is a subtask (it gets "Make independent", TK010).
         subtask: bool,
+        /// It is not checked: it can get subtasks (TK009).
+        active: bool,
+        /// There is a row above it in its list (TK017).
+        up: bool,
+        /// There is a row below it in its list.
+        down: bool,
         /// How the task can be delayed (TK011); `None` for a completed row.
         delay: Option<DelayOffer>,
         /// Its phase in the event of the view (EV007); `None` outside an event
@@ -227,8 +234,10 @@ pub fn MenuPopup(
 /// the task's handle. With `on_tomorrow` and `on_delay`, an active task first gets
 /// "Delay to tomorrow" (when it is due before that) and "Delay to…" (TK011). With
 /// `on_move_phase`, a task in an event view then gets "Move to <phase>" for each
-/// other phase in phase order (EV007), which closes the menu and calls it with the
-/// task's handle, its current phase and the chosen one. With
+/// other phase in phase order (EV007). "Move up" and "Move down" (TK017) call `on_step` with
+/// the task's handle and whether it is up, and give the focus back. "Create subtask" calls
+/// `on_create_subtask` with the handle (TK009). "Move to <phase>" gets the task's handle, its
+/// current phase and the chosen one. With
 /// `on_pin`, a custom view, event or tag first gets "Pin" or "Unpin" (VL004), and with
 /// `on_edit_view` a custom view then "Edit" (VL005, called with its handle), as an event
 /// does with `on_edit_event` (EV003). A tag
@@ -244,6 +253,8 @@ pub fn ContextMenu(
     #[prop(optional)] on_rename_tag: Option<Callback<String>>,
     #[prop(optional)] on_delete_tag: Option<Callback<String>>,
     #[prop(optional)] on_template: Option<Callback<MenuTarget>>,
+    #[prop(optional)] on_step: Option<Callback<(String, bool)>>,
+    #[prop(optional)] on_create_subtask: Option<Callback<String>>,
     #[prop(optional)] on_make_subtask: Option<Callback<String>>,
     #[prop(optional)] on_make_independent: Option<Callback<String>>,
     #[prop(optional)] on_tomorrow: Option<Callback<DelayOffer>>,
@@ -289,9 +300,36 @@ pub fn ContextMenu(
                     subtask,
                     delay,
                     phase,
+                    ..
                 } => (Some(id.clone()), *subtask, delay.clone(), *phase),
                 _ => (None, false, None, None),
             };
+            let (parent, steps) = match &target {
+                MenuTarget::Task {
+                    active,
+                    subtask,
+                    up,
+                    down,
+                    ..
+                } => (*active && !subtask, [(*up, true), (*down, false)]),
+                _ => (false, [(false, true), (false, false)]),
+            };
+            let steps = on_step.zip(task.clone()).map(|(callback, id)| {
+                let offered = steps.into_iter().filter(|(is_there, _)| *is_there);
+                offered
+                    .map(|(_, up)| {
+                        let id = id.clone();
+                        view! {
+                            <li role="none">
+                                <button type="button" role="menuitem" on:click=move |_| {
+                                    state.close(true);
+                                    callback.run((id.clone(), up));
+                                }>{if up { "Move up" } else { "Move down" }}</button>
+                            </li>
+                        }
+                    })
+                    .collect_view()
+            });
             let move_phase = on_move_phase
                 .zip(task.clone())
                 .zip(phase)
@@ -354,6 +392,10 @@ pub fn ContextMenu(
             let delete_tag = on_delete_tag
                 .zip(tag)
                 .map(|(callback, id)| item("Delete", callback, id));
+            let create_subtask = on_create_subtask
+                .filter(|_| parent)
+                .zip(task.clone())
+                .map(|(callback, id)| item("Create subtask", callback, id));
             let make_subtask = on_make_subtask
                 .zip(task.clone())
                 .map(|(callback, id)| item("Make subtask of…", callback, id));
@@ -377,7 +419,9 @@ pub fn ContextMenu(
                     {save}
                     {tomorrow}
                     {delay}
+                    {steps}
                     {move_phase}
+                    {create_subtask}
                     {make_subtask}
                     {make_independent}
                     {delete_tag}

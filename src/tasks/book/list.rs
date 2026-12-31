@@ -190,7 +190,7 @@ impl Book {
             }
         }
         for subtasks in children.values_mut() {
-            subtasks.sort_by_key(|(_, task)| task.created_at);
+            subtasks.sort_by_key(|(id, task)| (task.order(), Reverse(*id)));
         }
         let mut active = arrange(
             self,
@@ -263,7 +263,7 @@ impl Book {
         })
     }
 
-    /// The active tasks of a view, the newest first.
+    /// The active tasks of a view, the newest first, or as the owner ordered them (TK017).
     fn active_rows(&self, filter: &Filter<'_>, today: CalDate) -> Vec<TaskView> {
         let mut rows: Vec<Candidate<'_>> = self
             .tasks
@@ -274,7 +274,7 @@ impl Book {
                 task,
                 due: task.due,
                 start: task.start,
-                at: task.created_at,
+                at: task.order(),
             })
             .filter(|row| filter.shows(row, today) && filter.shows_active(row, today))
             .collect();

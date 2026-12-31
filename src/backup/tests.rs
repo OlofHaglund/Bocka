@@ -15,6 +15,7 @@ mod edit_tags;
 mod export;
 mod instant;
 mod more_actions;
+mod order;
 mod phases;
 mod pins;
 mod restore;

@@ -11,7 +11,7 @@ There are four kinds. The three default ones are fixed in code and not stored; t
 View = Today | Tomorrow | All | Tag(handle) | Custom(handle)
 ```
 
-Dates below are days in the time zone of the `tz` cookie. Order inside every view: newest first (tasks of the same moment by handle), at most 500 rows. Every view is a fixed function chosen by the enum variant (`src/tasks/book/list.rs`).
+Dates below are days in the time zone of the `tz` cookie. Order inside every view: newest first (tasks of the same moment by handle), or as the owner ordered them ([task-model.md](task-model.md) "Order"), at most 500 rows. Every view is a fixed function chosen by the enum variant (`src/tasks/book/list.rs`).
 
 | View | URL value | Active tasks shown |
 |---|---|---|

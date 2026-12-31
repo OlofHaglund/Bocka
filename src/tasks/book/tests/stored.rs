@@ -163,6 +163,17 @@ where
     assert_eq!(changes[0].1.as_deref(), Some(text));
 }
 
+/// A task has its place only when it was moved (TK017); [`task_text`] is one without.
+#[test]
+fn the_place_of_a_moved_task_is_stored() {
+    let moved = Task {
+        position: Some(9),
+        ..made()
+    };
+    let text = r#"{"title":"made","description":null,"due":null,"start":null,"remind_at":null,"reminded_for":null,"created_at":1,"position":9,"completed_at":null,"last_completed_at":null,"parent":null,"tags":[],"repeat":null,"phases":{},"actions":[],"timer_actions":[],"timer":null,"original_title":null,"title_change":null,"created_by":null}"#;
+    assert_stored_as(&TASKS, moved, text);
+}
+
 /// The names of tables, fields and values are part of the data of every instance.
 #[test]
 fn the_stored_text_never_changes() {
